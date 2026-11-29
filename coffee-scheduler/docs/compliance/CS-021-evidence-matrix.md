@@ -6,10 +6,12 @@
 
 **Candidate arithmetic:** the baseline workbook has 21 `VERIFIED` + 9 `VERIFY` + 1 `ASSUMPTION` = 31.
 A first pass promoted 3; the Codex audit of that pass reduced it to **1** (`NY-MEAL-EVENING`). Round 3
-(CS-021 reopen) promotes a **2nd** row, `NYC-ESSTA-NO-REPLACE` (protected-leave generalization), leaving
-**7** of the former nine `VERIFY`. Net final state: **23 `VERIFIED` / 7 `VERIFY` / 1 `ASSUMPTION`**. The
-seven open rows are tracked by actionable stories **CS-021a–CS-021g** (new typed input contracts / source
-confirmations), not re-documented blockers.
+(CS-021 reopen) improved the `NYC-ESSTA-NO-REPLACE` engine behavior but it **stays VERIFY** — no trusted
+runtime producer supplies the `protected_leave` fact yet (a request-set flag is spoofable), so
+`NY-MEAL-EVENING` remains the only promotion. Net final state: **22 `VERIFIED` / 8 `VERIFY` / 1
+`ASSUMPTION`**. The eight open rows are tracked by actionable stories **CS-021a–CS-021h** (new typed input
+contracts / runtime producers / source
+confirmations).
 
 Two separate questions are tracked for every row, because they are separate evidence:
 
@@ -32,39 +34,14 @@ enforces the counts and statuses.
 | `NY-CALLIN-HOSP` | VERIFY (blocked) | Engine models only the single-shift 3h floor at the regular rate. |
 | `FED-MINOR-1415-OCCUPATION` | VERIFY (blocked) | Role→duty mapping is a contested, conservative assumption. |
 | `NYC-FWW-CHANGE-PREMIUM` | VERIFY (blocked) | `premium_amount` tier string is unevaluable; engine raises. |
-| `NYC-FWW-CLOPEN` | VERIFY (blocked, [[CS-021g]]) | Round 3: consent-guard applied (not waivable); $100 premium still unmodeled. |
-| `NYC-ESSTA-NO-REPLACE` | **VERIFIED** (round 3) | Trigger generalized to any protected safe/sick/prenatal leave via a cause-free `protected_leave` signal. |
+| `NYC-FWW-CLOPEN` | VERIFY (blocked, [[CS-021g]]) | Round 3: consent cannot WAIVE the rule (data + engine-invariant); $100 premium still unpriced. |
+| `NYC-ESSTA-NO-REPLACE` | VERIFY (blocked, [[CS-021h]]) | Round 3: engine generalized to protected safe/sick/prenatal leave + fails closed; no trusted runtime producer yet. |
 | `NYC-FPC-COVERAGE` | VERIFY (blocked) | Supervisor role + all-hours coverage unmodeled. |
 | `NY-TIPCREDIT-EXCLUDED` | ASSUMPTION (kept) | Documented product decision, not a legal ban. |
 
 ---
 
-## Verified rows
-
-### NYC-ESSTA-NO-REPLACE — no-replacement prohibition  *(promoted round 3)*
-- **Source:** NYC Earned Safe and Sick Time Act / DCWP Paid Safe and Sick Leave. URL:
-  https://www.nyc.gov/site/dca/about/paid-sick-leave-FAQs.page (read 2026-11-29). DCWP's employee
-  materials state the law "prohibits your employer from requiring you to search for or find a replacement
-  employee for the hours you are scheduled to work and plan to use **safe and sick leave or paid prenatal
-  leave**," and that voluntary shift swaps / extra hours are allowed only by mutual agreement.
-- **Applicable version / interval:** current ESSTA; rule `effective_from = 2026-01-01`, unbounded.
-- **Source supports:** the prohibition covers **safe, sick, and prenatal** protected leave (not sick alone);
-  a required-replacement condition is unlawful; a **voluntary** worker swap is permitted; employers may not
-  require the leave **cause/reason** on documentation.
-- **Engine coverage:** `process`/`PROCESS` handler. Round 3 generalizes the trigger from
-  `call_out_reason == "sick"` to `_is_protected_leave(proposal)`, driven by a new typed, **cause-free**
-  `Proposal.protected_leave` signal the owning call-out/leave workflow supplies (legacy `sick` path
-  preserved when the signal is unset). When applicable, requiring the employee to find cover → `FAIL`
-  (binds); a voluntary swap (flag unset) → `PASS`; an ordinary non-protected change (`protected_leave=False`)
-  or an unmarked call-out → not applicable. The result text is category-neutral and never carries the cause.
-- **Workbook delta:** `verification_status VERIFY→VERIFIED`, `verified_on→2026-11-28`,
-  `source_url → DCWP Paid Safe and Sick Leave FAQ`.
-- **Privacy:** the engine neither needs nor emits the leave cause; fixtures use category labels, not causes.
-- **Wiring note:** the solver/call-out workflow must set `protected_leave` from its typed leave record for
-  the safe-leave path to fire end to end (tracked operationally; the engine contract and legacy sick path
-  are complete).
-- **Tests:** `::EsstaProtectedLeave` (AC7) — sick+required-cover FAIL/binds, safe-leave required-cover FAIL,
-  voluntary-swap PASS, ordinary swap not applicable, unknown call-out no trigger, result omits the cause.
+## Verified row
 
 ### NY-MEAL-EVENING — additional 20-minute evening meal
 - **Source:** NY Labor Law § 162(3). URL: https://www.nysenate.gov/legislation/laws/LAB/162 (official NY
@@ -143,15 +120,40 @@ enforces the counts and statuses.
   **raises `ComplianceConfigError`** (correct fail-closed) but is therefore **unevaluable**. Must be split
   into one structured row per tier with a modeled amount. **Blocker.** (AC3 test.)
 
-### NYC-FWW-CLOPEN — clopening rest / premium  *(consent-guard applied round 3; [[CS-021g]])*
+### NYC-FWW-CLOPEN — clopening rest / premium  *(consent-waiver guard round 3; [[CS-021g]])*
 - **Source:** NYC Admin Code § 20-1231. "The fast food employer **shall pay the employee $100 for each
   instance** that the employee works such shifts" — owed **per instance regardless of consent**; written
   consent removes the prohibition on *requiring* the shift, not the payment.
-- **Round-3 bounded fix:** the canonical row is now `waivable_by_consent = FALSE`, so a generic consent
-  waiver can no longer flip a sub-11-hour clopening to a "waived" `PASS` — **consent cannot remove pay**.
-- **Remaining gap (stays VERIFY):** the `$100` premium is still **not priced** (the rule only models
+- **Round-3 bounded fix (two layers):** (1) the canonical row is now `waivable_by_consent = FALSE`; (2) the
+  engine treats only `NYC-FWW-CLOPEN` as **non-waivable-by-generic-consent regardless of the field**
+  (`NON_WAIVABLE_BY_CONSENT`), so protection is invariant to a stale `waivable=TRUE` on an un-upgraded row.
+  A generic consent waiver can no longer flip a sub-11-hour clopening `FAIL` to a "waived" `PASS`, so the
+  **obligation stays visible**. **Wording correction:** this is **not** a claim that consent cannot remove a
+  priced premium — the engine does **not yet price** the `$100`.
+- **Remaining gap (stays VERIFY):** the `$100` premium is **not priced** (the rule only models
   `rest_hours_between_shifts >= 11` PASS/FAIL), and there is no stable clopening-pair identity or
-  pair-worked evidence contract. **[[CS-021g]]** owns the premium model. (AC8 test.)
+  pair-worked evidence. **[[CS-021g]]** owns the premium model. (AC8 tests, incl. the stale-waivable case.)
+- **Existing-install transition:** `seed_rule_templates.py --cs021-template-upgrade` flips a stale
+  `NYC-FWW-CLOPEN` template's `waivable_by_consent` TRUE→FALSE, guarded by the known prior value + full
+  structural match (metadata/overrides/history untouched); disposable-DB tests cover it.
+
+### NYC-ESSTA-NO-REPLACE — no-replacement prohibition  *(engine improved round 3; stays VERIFY; [[CS-021h]])*
+- **Source:** NYC DCWP Paid Safe and Sick Leave (https://www.nyc.gov/site/dca/about/paid-sick-leave-FAQs.page,
+  read 2026-11-29): the law "prohibits your employer from requiring you to search for or find a replacement
+  employee … to use **safe and sick leave or paid prenatal leave**"; voluntary swaps need mutual agreement;
+  employers may not require the leave **cause** on documentation.
+- **Engine coverage (done):** the `process` handler generalizes from `call_out_reason == "sick"` to
+  `_essta_context(proposal)` driven by a typed, **cause-free** `Proposal.protected_leave` (appended LAST so
+  positional callers cannot shift; strict `bool`/`None` validation). When cover is required: protected →
+  `FAIL` (binds); explicit ordinary → `PASS`; **unknown → raises `ComplianceUnavailable`**; **contradictory
+  (`protected_leave=False` + sick reason) → raises `ComplianceConfigError`** — it never silently skips. Cover
+  not required / normal schedule → not interrupted. Result text is category-neutral.
+- **Why it stays VERIFY ([[CS-021h]]):** `protected_leave` has **no trusted runtime producer** — a
+  request-set flag is spoofable, and the AGENTS contract forbids deriving authority from request input. A
+  promotion needs a leave/call-out producer that derives the fact from canonical records **and** a
+  runtime integration regression. The engine work is kept; the row is not promoted.
+- **Tests:** `::EsstaProtectedLeave` (AC7) — sick/safe FAIL+binds, ordinary PASS, unknown & contradictory
+  fail closed (raise), non-bool rejected, normal schedule not interrupted, result omits the cause.
 
 ### NYC-FPC-COVERAGE — Food Protection Certificate coverage
 - **Source:** NYC Health Code Article 81 (§ 81.15): a **supervisor holding** a Food Protection Certificate
@@ -201,18 +203,19 @@ enforces the counts and statuses.
   are **not** auto-backfilled into templates; they live in this matrix and the workbook. Upgrade order:
   `alembic upgrade head` → ETL (re-run) → `seed_rule_templates.py` → `seed_rule_templates.py
   --cs021-template-upgrade`. Independent validation on an existing disposable installation promoted one template row on the first run and zero on the second. A fresh installation seeded the verified row directly.
-  **Round-3 note:** a **fresh** bootstrap (ETL from the updated workbook) seeds `NYC-ESSTA-NO-REPLACE` as
-  `VERIFIED` directly, so new installs are correct. The bounded `--cs021-template-upgrade` CLI is still
-  scoped to `NY-MEAL-EVENING` only; backfilling the ESSTA status onto an **existing** install's template
-  reuses the identical guarded pattern and is tracked as a small CS-021 operational follow-up ([[CS-021g]]
-  tracks the related clopening work; the ESSTA template backfill is noted here) — the audited single-rule
-  SQL was intentionally left unchanged in this round to avoid re-widening it hastily.
+  **Round-3 note:** `--cs021-template-upgrade` now runs **two** bounded, independently-guarded transitions:
+  the `NY-MEAL-EVENING` promotion (unchanged) **and** the `NYC-FWW-CLOPEN` `waivable_by_consent` TRUE→FALSE
+  flip (`upgrade_cs021_clopen_waiver`) — the latter scoped by the known prior value + full structural match,
+  touching only that one field and preserving metadata/overrides/history. No ESSTA template transition is
+  included because ESSTA is **not** promoted this round. Both transitions have disposable-DB tests.
 - **Tenant overrides:** tenant-local `labor_rules` rows are per-tenant and are **not** touched by a
   template/maven-demo reseed; migrate them deliberately if desired.
 - **Disposable DB integration tests** (`test/test_cs021_template_upgrade_db.py`, gated on `DATABASE_URL` +
   `CS061B_DATABASE_INTEGRATION`, never pointed at a shared DB; validated locally inside a rolled-back
-  transaction): the clean pre-CS-021 row is promoted, the upgrade is idempotent, and an unrelated rule, a
-  waiver fork, an effective-date fork, a scope fork, and a metadata-only override are each **preserved**.
+  transaction): the clean pre-CS-021 `NY-MEAL-EVENING` row is promoted, idempotent, and an unrelated rule, a
+  waiver fork, an effective-date fork, a scope fork, and a metadata-only override are each **preserved**; and
+  the `NYC-FWW-CLOPEN` waiver flip changes a stale `TRUE` row, is idempotent on a `FALSE` row, preserves a
+  structural fork, leaves metadata untouched, and skips unrelated rules.
 - **Engine fixes.** Round 1: `_longest_break_in_window` (one contiguous break, clipped, exact-second; replaces
   the summing `_break_minutes_inside`), `_midway_break` (exact seconds, clipped to shift), `_meal`'s ">6 hours"
   trigger via `_elapsed_hours`. Round 2 (DST, audit): `_elapsed_hours`, `_longest_break_in_window`, and
@@ -220,11 +223,14 @@ enforces the counts and statuses.
   subtraction uses wall time, so a fall-back `00:00–06:00` shift read 6h instead of the true 7h. The configured
   clock window is still materialized in **local** time, then reduced to instants. Weekly hour math (`_hours`,
   `_span_hours`, `_week_hours`) is deliberately **unchanged** — its DST-rounding is part of the `NY-SPREAD-10H`
-  blocker, not fixed here. Round 3 (CS-021 reopen): `Proposal.protected_leave` (typed, cause-free) +
-  `_is_protected_leave` generalize the ESSTA no-replacement trigger from `sick`-only to any protected
-  safe/sick/prenatal leave (legacy sick path preserved); and the canonical `NYC-FWW-CLOPEN` row is set
-  `waivable_by_consent=FALSE` so consent cannot remove pay. No new DB/HTTP/tool boundary was added (the F41
-  observability inventory is unchanged).
+  blocker, not fixed here. Round 3 (CS-021 reopen): `Proposal.protected_leave` (typed, cause-free, appended
+  LAST + strict `bool`/`None` validation) + `_essta_context` generalize the ESSTA no-replacement rule to any
+  protected safe/sick/prenatal leave (legacy sick path preserved) and **fail closed (raise)** when cover is
+  required but applicability is unknown or contradictory — the prior code silently returned no result. The
+  canonical `NYC-FWW-CLOPEN` row is set `waivable_by_consent=FALSE` **and** `rest_hours_between_shifts` is in
+  `NON_WAIVABLE_BY_CONSENT` so a generic consent waiver cannot flip the clopening FAIL to a waived PASS,
+  invariant to a stale field (not a claim about a priced premium — none is priced). No new DB/HTTP/tool
+  boundary was added (the F41 observability inventory is unchanged).
 
 ## Independent validation
 
@@ -233,3 +239,11 @@ enforces the counts and statuses.
 - The canonical CS-022 command exited 1. It reported a date gap before 2026-01-01 and an unverified `NYC-FPC-COVERAGE` rule for the interval beginning 2026-01-01. The check remains gated.
 - The full PostgreSQL suite passed 667 tests and 237 subtests. Four of the six gated skips passed in a separate six-test PgBouncer run. Two optional Collector checks remain skipped.
 - Six migration round-trip tests and all 12 F41 observability tests passed. The call-site scanner and repository static checks also passed.
+
+## Round 3 independent validation
+
+- On disposable PostgreSQL, the scoped upgrade changed one existing clopening template and changed zero rows on rerun. The template kept `VERIFY`. The evening-meal template remained `VERIFIED` and the ESSTA template remained `VERIFY`.
+- The workbook updater was a no-op on rerun. Against the previous published revision, only four cells changed, all in the ESSTA and clopening rows. The verification counts remained 22/8/1. The new `Proposal.protected_leave` field follows every existing positional field.
+- The focused suite passed 120 tests and 69 subtests, including unknown or conflicting leave facts, the stale clopening waiver flag, preservation of unrelated company waivers, and template forks. The observability gate and six migration round-trip tests passed.
+- The canonical CS-022 check still reports a pre-2026 effective-date gap and unverified food-protection coverage.
+- The full PostgreSQL suite passed 685 tests and 237 subtests. A separate six-test PgBouncer run covered four of the six gated skips. Two optional Collector checks remained skipped.

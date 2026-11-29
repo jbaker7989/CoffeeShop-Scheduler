@@ -340,15 +340,15 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 
 ### CS-021 — Compliance verification pass
 - **Feature:** [F19](./FEATURES.md) · **Priority:** P1 (gate before any "legally accurate" demo) · **Size:** M
-- **Status:** In progress (partial, round 3). `NY-MEAL-EVENING` and `NYC-ESSTA-NO-REPLACE` are verified. The workbook has 23 `VERIFIED` rules, 7 `VERIFY` rules and 1 documented `ASSUMPTION`. The 7 open rows are tracked by actionable stories [[CS-021a]]–[[CS-021g]], not re-documented. See the [evidence matrix](./docs/compliance/CS-021-evidence-matrix.md) and [remaining-rules plan](./docs/plans/CS-021-remaining-rules.md).
+- **Status:** In progress (partial, round 3 integration review). `NY-MEAL-EVENING` is verified. The workbook has 22 `VERIFIED` rules, 8 `VERIFY` rules and 1 documented `ASSUMPTION`. `NYC-ESSTA-NO-REPLACE` got the round-3 engine work but **stays VERIFY** (no trusted runtime producer, [[CS-021h]]). The 8 open rows are tracked by actionable stories [[CS-021a]]–[[CS-021h]]. See the [evidence matrix](./docs/compliance/CS-021-evidence-matrix.md) and [remaining-rules plan](./docs/plans/CS-021-remaining-rules.md).
 - **Developer:** Claude (implementation and tests), Codex (validation) · **Started:** 2026-11-28
 - **Description:** Close the 9 `VERIFY` rows + 1 `ASSUMPTION` against primary sources (not memory).
 - **Detailed specifications:**
   - Verify: `NY-SPREAD-10H`, `NY-MEAL-EARLY-LATE-START`, `NY-MEAL-EVENING`, `NY-CALLIN-HOSP`, `FED-MINOR-1415-OCCUPATION`, `NYC-FWW-CHANGE-PREMIUM`, `NYC-FWW-CLOPEN`, `NYC-ESSTA-NO-REPLACE`, `NYC-FPC-COVERAGE`.
   - `NY-TIPCREDIT-EXCLUDED` (assumption): attach a source or a written design-decision rationale.
   - Per rule: open the cited statute/regulation, confirm values, set `verification_status` + `verified_on`, fix any non-resolving `source_url`. **Promote only when the encoded meaning is both source-supported AND fully/correctly engine-evaluable** (no invented statutory interpretation of ambiguous edges).
-  - Done so far: **`NY-MEAL-EVENING`** promoted (s162(3); contiguous/clipped/exact-second/DST-safe meal windows). **`NYC-ESSTA-NO-REPLACE`** promoted round 3 — trigger generalized from `call_out_reason=='sick'` to a typed, cause-free `Proposal.protected_leave` signal covering safe/sick/prenatal leave (legacy sick path preserved; voluntary/ordinary swaps distinct; cause never emitted). **`NYC-FWW-CLOPEN`** consent-guard applied (`waivable_by_consent=FALSE`) so consent cannot remove pay; stays `VERIFY` pending the $100 premium ([[CS-021g]]). Bounded `labor_rule_templates` upgrade (`--cs021-template-upgrade`, NY-MEAL-EVENING) + disposable-DB tests retained.
-  - Open rows now tracked as actionable stories: [[CS-021a]] (`NY-CALLIN-HOSP`), [[CS-021b]] (`NYC-FWW-CHANGE-PREMIUM`), [[CS-021c]] (`FED-MINOR-1415-OCCUPATION`), [[CS-021d]] (`NYC-FPC-COVERAGE`), [[CS-021e]] (`NY-SPREAD-10H`), [[CS-021f]] (`NY-MEAL-EARLY-LATE-START`), [[CS-021g]] (`NYC-FWW-CLOPEN` $100 premium). Each has repro, owner area, dependency and acceptance tests below.
+  - Done so far: **`NY-MEAL-EVENING`** promoted (s162(3); contiguous/clipped/exact-second/DST-safe meal windows) — the only promotion. **`NYC-ESSTA-NO-REPLACE`** engine work round 3: generalized from `call_out_reason=='sick'` to a typed cause-free `Proposal.protected_leave` (appended last; strict bool validation), and now **fails closed (raises)** when cover is required with unknown/contradictory applicability instead of silently skipping — but **stays VERIFY** because no trusted runtime producer supplies the fact ([[CS-021h]]). **`NYC-FWW-CLOPEN`** consent-waiver guard: canonical `waivable_by_consent=FALSE` **and** the engine treats only `NYC-FWW-CLOPEN` as non-waivable-by-consent (invariant to a stale field); consent can no longer flip the FAIL to a waived PASS — this is **not** a priced-premium claim (premium unpriced, [[CS-021g]]). Bounded `labor_rule_templates` upgrade now covers **both** NY-MEAL-EVENING promotion and the NYC-FWW-CLOPEN waiver flip (`--cs021-template-upgrade`) + disposable-DB tests.
+  - Open rows now tracked as actionable stories: [[CS-021a]] (`NY-CALLIN-HOSP`), [[CS-021b]] (`NYC-FWW-CHANGE-PREMIUM`), [[CS-021c]] (`FED-MINOR-1415-OCCUPATION`), [[CS-021d]] (`NYC-FPC-COVERAGE`), [[CS-021e]] (`NY-SPREAD-10H`), [[CS-021f]] (`NY-MEAL-EARLY-LATE-START`), [[CS-021g]] (`NYC-FWW-CLOPEN` $100 premium), [[CS-021h]] (`NYC-ESSTA-NO-REPLACE` trusted runtime producer). Each has repro, owner area, dependency and acceptance tests below.
   - Gates CS-013c and any demo claiming legal accuracy. **CS-022 stays unactivated while `NYC-FPC-COVERAGE` is `VERIFY`.**
 
 ### CS-021a — NY-CALLIN-HOSP multi-shift call-in pay with split attendance/basic-min rate
@@ -389,9 +389,15 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 
 ### CS-021g — NYC-FWW-CLOPEN price the $100 clopening premium
 - **Feature:** [F10](./FEATURES.md)/[F19](./FEATURES.md) · **Priority:** P1 · **Size:** M · **Status:** Open · **Owner area:** Labor Compliance (engine) + Payroll (obligation identity)
-- **Dependency:** a stable clopening-pair identity and pair-worked evidence (which qualifying two-day pair was actually worked), and a priced `$100`-per-instance obligation outcome. Round 3 already set `waivable_by_consent=FALSE` so consent cannot remove pay (done), but the premium itself is unmodeled.
+- **Dependency:** a stable clopening-pair identity and pair-worked evidence (which qualifying two-day pair was actually worked), and a priced `$100`-per-instance obligation outcome. Round 3 already made consent unable to WAIVE the rule (canonical `waivable_by_consent=FALSE` + engine `NON_WAIVABLE_BY_CONSENT_RULES`), but the premium itself is unmodeled — so there is as yet **no priced premium** for consent to remove.
 - **Reproduction:** `rest_hours_between_shifts >= 11` returns PASS/FAIL only; the §20-1231 `$100` per-instance premium (owed regardless of consent) is not emitted as a PREMIUM.
 - **Acceptance tests:** exactly 11h; same-day pairs excluded; prior shift spanning midnight; DST; written request/consent present/absent (never removes pay); scheduled vs actually-worked context; repeated evaluation idempotent; refusal to infer that the premium was paid without evidence.
+
+### CS-021h — NYC-ESSTA-NO-REPLACE trusted runtime protected-leave producer
+- **Feature:** [F14](./FEATURES.md)/[F19](./FEATURES.md) · **Priority:** P1 · **Size:** M · **Status:** Open · **Owner area:** Staff-comms / call-out workflow (producer) + Labor Compliance (contract)
+- **Dependency:** a runtime path that derives `Proposal.protected_leave` (and `requires_employee_to_find_cover`) from **canonical leave/call-out records**, not from attacker-controllable request input — the AGENTS trust-boundary rule forbids request-selected authority. The engine contract and fail-closed behavior are already done; only the trusted producer + its integration regression are missing.
+- **Reproduction:** `grep -rn "protected_leave" --include=*.py` shows the field is set only in tests; no production caller supplies it, so the safe/prenatal-leave protection never fires at runtime. (The legacy `call_out_reason=="sick"` path also has no production producer deriving a trusted sick flag.)
+- **Acceptance tests (incl. an integration regression):** the call-out/leave producer sets `protected_leave` from a canonical leave record; a spoofed request value cannot set it; required-cover on a canonical protected leave FAILs end to end; an ordinary change PASSes; unknown/contradictory canonical facts fail closed; the leave cause never appears in outputs, logs, prompts or fixtures. **Promotion of `NYC-ESSTA-NO-REPLACE` to `VERIFIED` is gated on this story.**
 
 ### CS-022 — Coverage↔Law reconciliation CI check
 - **Feature:** [F26](./FEATURES.md) · **Priority:** P1 · **Size:** XS
@@ -2461,7 +2467,7 @@ closing regression evidence.
 | CS-018c | F14 | P2 | S | Not started |
 | CS-019 | F16 | P2 | M | Not started |
 | CS-020 | F15 | P2 | M | Not started |
-| CS-021 | F19 | P1 | M | In progress (partial, round 3). `NY-MEAL-EVENING` + `NYC-ESSTA-NO-REPLACE` verified (23/7/1); 7 open rows tracked by CS-021a–g. |
+| CS-021 | F19 | P1 | M | In progress (partial, round 3 review). `NY-MEAL-EVENING` verified (22/8/1); ESSTA engine improved but stays VERIFY (CS-021h); 8 open rows tracked by CS-021a–h. |
 | CS-021a | F10/F19 | P1 | M | `NY-CALLIN-HOSP` — multi-shift 3/6/8h call-in floors + split attendance/basic-min rate. Needs report/attendance/shift-count contract. |
 | CS-021b | F19/F28 | P1 | M | `NYC-FWW-CHANGE-PREMIUM` — tiered schedule-change premium matrix. Needs typed schedule-change-event contract. |
 | CS-021c | F19/F24 | P1 | S | `FED-MINOR-1415-OCCUPATION` — typed duty/equipment evidence + espresso classification. Roster carries titles only. |
@@ -2469,6 +2475,7 @@ closing regression evidence.
 | CS-021e | F10/F19 | P1 | M | `NY-SPREAD-10H` — workday grouping, scoped basic-min floor, one-premium-per-workday identity. Needs DB workday model. |
 | CS-021f | F19 | P1 | S | `NY-MEAL-EARLY-LATE-START` — confirm §162(4) "midway" latitude from LS443 or keep labeled bounded interpretation. |
 | CS-021g | F10/F19 | P1 | M | `NYC-FWW-CLOPEN` — price the $100 clopening premium with a stable pair identity + pair-worked evidence. |
+| CS-021h | F14/F19 | P1 | M | `NYC-ESSTA-NO-REPLACE` — trusted runtime producer that derives `protected_leave` from canonical leave records (not request), + integration regression. Gates ESSTA promotion. |
 | CS-022 | F26 | P1 | XS | Blocked on CS-021 — `NYC-FPC-COVERAGE` still `VERIFY`, gate stays fail-closed / unactivated |
 | CS-023 | F27 | P2 | M | Not started |
 | CS-024 | F28 | P2 | S | Not started |

@@ -27,7 +27,7 @@ for extra in (str(ROOT), str(ROOT / "scripts")):
     if extra not in sys.path:
         sys.path.insert(0, extra)
 
-from seed_rule_templates import upgrade_cs021_templates  # noqa: E402
+from seed_rule_templates import upgrade_cs021_clopen_waiver, upgrade_cs021_templates  # noqa: E402
 
 DSN = os.environ.get("DATABASE_URL")
 GATED = os.environ.get("CS061B_DATABASE_INTEGRATION") == "1"
@@ -144,6 +144,99 @@ class Cs021TemplateUpgradeTests(unittest.TestCase):
         after = self._template()
         self.assertEqual(after["verification_status"], "VERIFY")
         self.assertEqual(after["notes"], "operator override note")
+
+
+# --- CS-021 round 3: NYC-FWW-CLOPEN waiver-guard template transition ---------------------------------
+CLOPEN_RULE = "NYC-FWW-CLOPEN"
+# Structural identity shared by the canonical source (waivable False) and a clean stale template (True).
+CLOPEN_STRUCT = dict(
+    rule_category="FAIR_WORKWEEK", rule_jurisdiction="NYC", wage_order="ALL", enforcement="SOFT_COST",
+    applies_age_min=None, applies_age_max=None, applies_school_status=None, applies_day_type=None,
+    applies_season=None, requires_employer_flag="fww_covered=TRUE", metric="rest_hours_between_shifts",
+    operator=">=", value_num=11, value_time=None, value_text="Close-then-open needs consent + premium",
+    unit="HOURS", consequence="Premium per clopening if consented", waiver_doc_required=False,
+    priority=72, effective_to=None,
+)
+CLOPEN_META = dict(verification_status="VERIFY", verified_on=None,
+                   source_url="https://nyc.gov/assets/dca/downloads/pdf/workers/FAQs-FairWorkweek-FastFood.pdf",
+                   source_citation="NYC Admin Code §20-1231", notes="clopening note")
+
+
+@unittest.skipUnless(DSN and GATED, "disposable DB not configured (set CS061B_DATABASE_INTEGRATION=1 + DATABASE_URL)")
+class Cs021ClopenWaiverUpgradeTests(unittest.TestCase):
+    def setUp(self):
+        import psycopg
+
+        self.conn = psycopg.connect(DSN, connect_timeout=5)
+        self.addCleanup(self.conn.close)
+        self.addCleanup(self.conn.rollback)
+        self.conn.execute("BEGIN")
+        self.slug = f"cs021-clopen-{uuid4()}"
+        self.tenant = str(uuid4())
+        self.conn.execute(
+            "INSERT INTO tenants (id, slug, name, status) VALUES (%s, %s, 'CS-021 clopen source', 'active')",
+            (self.tenant, self.slug),
+        )
+        # Canonical source: protected (waivable_by_consent FALSE).
+        src = dict(CLOPEN_STRUCT, waivable_by_consent=False, **CLOPEN_META)
+        src["jurisdiction"] = src.pop("rule_jurisdiction")
+        cols = ["tenant_id", "rule_id", "effective_from", *src]
+        self.conn.execute(
+            f"INSERT INTO labor_rules ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))})",
+            (self.tenant, CLOPEN_RULE, EFFECTIVE, *src.values()),
+        )
+
+    def _insert_template(self, *, rule_id=CLOPEN_RULE, waivable=True, struct=None, metadata=CLOPEN_META):
+        struct = struct or CLOPEN_STRUCT
+        cols = dict(jurisdiction=TARGET_JUR, rule_id=rule_id, effective_from=EFFECTIVE,
+                    **struct, waivable_by_consent=waivable, **metadata)
+        keys = list(cols)
+        self.conn.execute(
+            f"INSERT INTO labor_rule_templates ({', '.join(keys)}) VALUES ({', '.join(['%s'] * len(keys))})",
+            tuple(cols[k] for k in keys),
+        )
+
+    def _upgrade(self):
+        with self.conn.cursor() as cur:
+            return upgrade_cs021_clopen_waiver(cur, source_slug=self.slug, target_jurisdiction=TARGET_JUR)
+
+    def _template_row(self, rule_id=CLOPEN_RULE):
+        return self.conn.execute(
+            """SELECT waivable_by_consent, notes FROM labor_rule_templates
+               WHERE jurisdiction=%s AND rule_id=%s AND effective_from=%s""",
+            (TARGET_JUR, rule_id, EFFECTIVE),
+        ).fetchone()
+
+    # spec: F19.ac8 — a stale waivable=TRUE clopening template is flipped to FALSE.
+    def test_stale_waivable_row_is_flipped(self):
+        self._insert_template(waivable=True)
+        self.assertEqual(self._upgrade(), 1)
+        self.assertFalse(self._template_row()[0])
+
+    # spec: F19.ac8 — idempotent: an already-FALSE row is left alone.
+    def test_already_false_row_is_noop(self):
+        self._insert_template(waivable=False)
+        self.assertEqual(self._upgrade(), 0)
+
+    # spec: F19.ac8 — a structural fork (different value_num) is preserved.
+    def test_structural_fork_is_preserved(self):
+        self._insert_template(waivable=True, struct=dict(CLOPEN_STRUCT, value_num=10))
+        self.assertEqual(self._upgrade(), 0)
+        self.assertTrue(self._template_row()[0])
+
+    # spec: F19.ac8 — metadata is NOT touched (notes/override and history preserved).
+    def test_metadata_is_not_touched(self):
+        self._insert_template(waivable=True, metadata=dict(CLOPEN_META, notes="operator note"))
+        self.assertEqual(self._upgrade(), 1)
+        waivable, notes = self._template_row()
+        self.assertFalse(waivable)
+        self.assertEqual(notes, "operator note")
+
+    # spec: F19.ac8 — an unrelated rule's template is never touched.
+    def test_unrelated_rule_is_untouched(self):
+        self._insert_template(rule_id="NY-MEAL-EVENING", waivable=True)
+        self.assertEqual(self._upgrade(), 0)
+        self.assertTrue(self._template_row("NY-MEAL-EVENING")[0])
 
 
 if __name__ == "__main__":

@@ -807,6 +807,7 @@
         "seed|DB|cur.execute|f54cdde22db129d684ac": 1,
         "seed|DB|psycopg.connect|39ae75614ef11706d166": 1,
         "upgrade_cs021_templates|DB|cur.execute|b5f49d187c951b632696": 1,
+        "upgrade_cs021_clopen_waiver|DB|cur.execute|24b12945d94da24c2362": 1,
         "apply_cs021_template_upgrade|DB|psycopg.connect|39ae75614ef11706d166": 1,
         "apply_cs021_template_upgrade|DB|conn.commit|b580f1aea98beed7e28e": 1
       }

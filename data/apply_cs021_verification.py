@@ -26,15 +26,14 @@ import openpyxl
 VERIFIED_ON = date(2026, 11, 28)  # CS-021 evidence-pass retrieval/verification date.
 
 # rule_id -> primary-source URL. ONLY rules whose encoded meaning is both source-supported AND
-# fully evaluable by the F10 engine are promoted. Round 2 (audit) promoted NY-MEAL-EVENING. Round 3
-# (CS-021 reopen) adds NYC-ESSTA-NO-REPLACE: DCWP confirms the no-replacement prohibition covers safe
-# AND sick AND prenatal leave, and the engine now triggers on a typed, cause-free protected_leave
-# signal (not just a 'sick' reason). Evidence per rule is in docs/compliance/CS-021-evidence-matrix.md.
+# fully/correctly evaluable by the F10 engine with a TRUSTED runtime fact path are promoted. Round 2
+# (audit) promoted NY-MEAL-EVENING; it remains the only promotion. Round 3 improved the ESSTA engine
+# behavior but NYC-ESSTA-NO-REPLACE stays VERIFY because no trusted runtime producer supplies the
+# protected_leave fact yet (a request-set flag is spoofable) — see CS-021h. Evidence per rule is in
+# docs/compliance/CS-021-evidence-matrix.md.
 PROMOTE = {
     # NY Labor Law s162(3): start before 11:00 and end after 19:00 -> extra 20-min meal in 17:00-19:00.
     "NY-MEAL-EVENING": "https://www.nysenate.gov/legislation/laws/LAB/162",
-    # NYC Paid Safe and Sick Leave: employer may not require the employee to find a replacement.
-    "NYC-ESSTA-NO-REPLACE": "https://www.nyc.gov/site/dca/about/paid-sick-leave-FAQs.page",
 }
 
 # rule_id -> {url?, note}. Rows that STAY VERIFY with a documented blocker. The script forces each
@@ -95,12 +94,27 @@ BLOCKERS = {
     },
     "NYC-FWW-CLOPEN": {
         "url": None,
-        "waivable_by_consent": False,  # round 3: generic consent must not remove the clopening pay (CS-021g).
+        "waivable_by_consent": False,  # round 3: generic consent must not waive the clopening rest-rule (CS-021g).
         "note": (
             "BLOCKER (CS-021g): NYC Admin Code 20-1231 owes a $100 premium for EACH sub-11h clopening REGARDLESS "
-            "of written consent. Round 3 set waivable_by_consent=FALSE so a generic consent waiver can no longer "
-            "suppress the obligation (consent cannot remove pay). Stays VERIFY until the $100 premium itself is "
-            "modeled as a priced obligation with a stable pair identity and pair-worked evidence."
+            "of written consent. Round 3 set waivable_by_consent=FALSE AND the engine now treats "
+            "rest_hours_between_shifts as non-waivable-by-generic-consent (invariant to a stale waivable field), "
+            "so a generic consent waiver can no longer flip the clopening FAIL to a waived PASS — the obligation "
+            "stays visible. The $100 premium itself is NOT YET priced, so this is not a claim that consent cannot "
+            "remove a priced premium. Stays VERIFY until the premium is modeled with a stable pair identity and "
+            "pair-worked evidence."
+        ),
+    },
+    "NYC-ESSTA-NO-REPLACE": {
+        "url": "https://www.nyc.gov/site/dca/about/paid-sick-leave-FAQs.page",
+        "note": (
+            "The no-replacement prohibition is confirmed (NYC DCWP Paid Safe and Sick Leave — covers safe, "
+            "sick AND prenatal leave). Round-3 engine work DONE: the process rule generalizes to any protected "
+            "leave via a typed cause-free Proposal.protected_leave signal and now fails CLOSED (raises) when "
+            "cover is required but the applicability is unknown or contradictory, with strict boolean validation. "
+            "BLOCKER (CS-021h): no trusted RUNTIME producer supplies protected_leave (a request-set flag is "
+            "spoofable), so promotion awaits a leave/call-out producer deriving it from canonical records plus an "
+            "integration regression. Stays VERIFY."
         ),
     },
     "NYC-FPC-COVERAGE": {

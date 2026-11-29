@@ -108,6 +108,50 @@ WHERE ten.slug = %(slug)s AND r.deleted_at IS NULL
 """
 
 
+# Round 3 structural protection: on an existing install, the NYC-FWW-CLOPEN template row may still carry
+# the stale `waivable_by_consent = TRUE`. CS-021 set the canonical row FALSE so a generic consent waiver
+# cannot waive the clopening rest-rule (the engine also treats only `NYC-FWW-CLOPEN` as
+# non-waivable-by-consent regardless, so this is data hygiene, not the primary protection). This bounded
+# UPDATE flips ONLY that one field, and ONLY when the template row's known prior value is TRUE and every
+# structural / eligibility / scope / effective column still matches the current canonical (NULL-safe,
+# excluding the waiver field). Metadata (status/verified_on/source/notes) is NOT touched, so overrides and
+# history are preserved; a forked structure is skipped; idempotent (a FALSE row no longer matches).
+_CS021_CLOPEN_RULE = "NYC-FWW-CLOPEN"
+_CS021_CLOPEN_EFFECTIVE = "2026-01-01"
+_CS021_CLOPEN_WAIVER_SQL = """
+UPDATE labor_rule_templates t
+SET waivable_by_consent = false
+FROM labor_rules r JOIN tenants ten ON ten.id = r.tenant_id
+WHERE ten.slug = %(slug)s AND r.deleted_at IS NULL
+  AND t.jurisdiction = %(target)s
+  AND t.rule_id = %(rule_id)s AND r.rule_id = %(rule_id)s
+  AND t.effective_from = %(effective_from)s::date AND r.effective_from = %(effective_from)s::date
+  AND t.waivable_by_consent IS TRUE    -- known stale prior value
+  AND r.waivable_by_consent IS FALSE   -- canonical is now protected
+  -- full structural / eligibility / scope / effective identity vs canonical (NULL-safe), excluding the waiver field:
+  AND t.rule_category        IS NOT DISTINCT FROM r.rule_category
+  AND t.rule_jurisdiction    IS NOT DISTINCT FROM r.jurisdiction
+  AND t.wage_order           IS NOT DISTINCT FROM r.wage_order
+  AND t.enforcement          IS NOT DISTINCT FROM r.enforcement
+  AND t.applies_age_min      IS NOT DISTINCT FROM r.applies_age_min
+  AND t.applies_age_max      IS NOT DISTINCT FROM r.applies_age_max
+  AND t.applies_school_status IS NOT DISTINCT FROM r.applies_school_status
+  AND t.applies_day_type     IS NOT DISTINCT FROM r.applies_day_type
+  AND t.applies_season       IS NOT DISTINCT FROM r.applies_season
+  AND t.requires_employer_flag IS NOT DISTINCT FROM r.requires_employer_flag
+  AND t.metric               IS NOT DISTINCT FROM r.metric
+  AND t.operator             IS NOT DISTINCT FROM r.operator
+  AND t.value_num            IS NOT DISTINCT FROM r.value_num
+  AND t.value_time           IS NOT DISTINCT FROM r.value_time
+  AND t.value_text           IS NOT DISTINCT FROM r.value_text
+  AND t.unit                 IS NOT DISTINCT FROM r.unit
+  AND t.consequence          IS NOT DISTINCT FROM r.consequence
+  AND t.waiver_doc_required  IS NOT DISTINCT FROM r.waiver_doc_required
+  AND t.priority             IS NOT DISTINCT FROM r.priority
+  AND t.effective_to         IS NOT DISTINCT FROM r.effective_to
+"""
+
+
 def upgrade_cs021_templates(cur, *, source_slug: str = "maven-demo",
                             target_jurisdiction: str = _TARGET_JURISDICTION) -> int:
     """Promote the one CS-021-affected template version (NY-MEAL-EVENING) on an open cursor.
@@ -127,18 +171,34 @@ def upgrade_cs021_templates(cur, *, source_slug: str = "maven-demo",
     return cur.rowcount
 
 
-def apply_cs021_template_upgrade(database_url: str) -> int:
-    """Admin step: run the bounded CS-021 template upgrade and commit. Returns rows promoted.
+def upgrade_cs021_clopen_waiver(cur, *, source_slug: str = "maven-demo",
+                                target_jurisdiction: str = _TARGET_JURISDICTION) -> int:
+    """Flip the NYC-FWW-CLOPEN template's stale waivable_by_consent TRUE->FALSE. Returns rows changed (0/1).
 
-    Run AFTER the ETL has upserted maven-demo's labor_rules (so canonical shows NY-MEAL-EVENING as
-    VERIFIED) and AFTER seed() has inserted any newly-added rule rows.
+    Bounded, guarded, idempotent (see _CS021_CLOPEN_WAIVER_SQL). Parameters only for test isolation.
+    """
+    cur.execute(_CS021_CLOPEN_WAIVER_SQL, {
+        "slug": source_slug, "target": target_jurisdiction,
+        "rule_id": _CS021_CLOPEN_RULE, "effective_from": _CS021_CLOPEN_EFFECTIVE,
+    })
+    return cur.rowcount
+
+
+def apply_cs021_template_upgrade(database_url: str) -> int:
+    """Admin step: run the bounded CS-021 template upgrades and commit. Returns total rows changed.
+
+    Run AFTER the ETL has upserted maven-demo's labor_rules (so canonical shows the round-2/3 state) and
+    AFTER seed() has inserted any newly-added rule rows. Covers the NY-MEAL-EVENING promotion and the
+    NYC-FWW-CLOPEN waiver-guard structural protection.
     """
     with psycopg.connect(database_url) as conn:
         with conn.cursor() as cur:
             promoted = upgrade_cs021_templates(cur)
+            clopen = upgrade_cs021_clopen_waiver(cur)
         conn.commit()
-    print(f"apply_cs021_template_upgrade: promoted {promoted} {_TARGET_JURISDICTION} template row(s)")
-    return promoted
+    print(f"apply_cs021_template_upgrade: promoted {promoted}, clopen waiver-guarded {clopen} "
+          f"{_TARGET_JURISDICTION} template row(s)")
+    return promoted + clopen
 
 
 def seed(database_url: str) -> int:
@@ -160,10 +220,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--database-url", required=True)
     parser.add_argument(
         "--cs021-template-upgrade", action="store_true",
-        help="After seeding, run the bounded CS-021 template upgrade: promote ONLY the NY-MEAL-EVENING "
-             "(2026-01-01) NY-STATE+NYC template row, and only when it is still the exact pre-CS-021 "
-             "canonical row (full structural/scope/effective match + known prior metadata). Preserves "
-             "unrelated rows, forks, and overrides. Idempotent.",
+        help="After seeding, run the bounded CS-021 template upgrades: promote ONLY the NY-MEAL-EVENING "
+             "(2026-01-01) row (exact pre-CS-021 canonical match + known prior metadata), and flip the "
+             "stale NYC-FWW-CLOPEN waivable_by_consent TRUE->FALSE (known prior + structural match). Both "
+             "preserve unrelated rows, forks, overrides and history. Idempotent.",
     )
     args = parser.parse_args(argv)
     total = seed(args.database_url)

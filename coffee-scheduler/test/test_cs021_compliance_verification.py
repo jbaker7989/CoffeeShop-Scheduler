@@ -31,6 +31,7 @@ sys.path.insert(0, str(ROOT / "coffee-scheduler"))
 from compliance.engine import (  # noqa: E402
     Break,
     ComplianceConfigError,
+    ComplianceUnavailable,
     CrewMember,
     Employee,
     Proposal,
@@ -46,10 +47,10 @@ TENANT = "00000000-0000-0000-0000-000000000001"
 WORKBOOK = ROOT / "data" / "coffee_shop_labor_rules.xlsx"
 
 # The CS-021 promotion decision after the Codex audit, encoded once.
-PROMOTED = frozenset({"NY-MEAL-EVENING", "NYC-ESSTA-NO-REPLACE"})
+PROMOTED = frozenset({"NY-MEAL-EVENING"})
 STAY_VERIFY = frozenset({
     "NY-SPREAD-10H", "NY-MEAL-EARLY-LATE-START", "NY-CALLIN-HOSP", "FED-MINOR-1415-OCCUPATION",
-    "NYC-FWW-CHANGE-PREMIUM", "NYC-FWW-CLOPEN", "NYC-FPC-COVERAGE",
+    "NYC-FWW-CHANGE-PREMIUM", "NYC-FWW-CLOPEN", "NYC-ESSTA-NO-REPLACE", "NYC-FPC-COVERAGE",
 })
 STAY_ASSUMPTION = frozenset({"NY-TIPCREDIT-EXCLUDED"})
 
@@ -273,7 +274,12 @@ class DstMealPaths(unittest.TestCase):
 
 
 class EsstaProtectedLeave(unittest.TestCase):
-    """spec: F19.ac7 — NYC ESSTA no-replacement applies to any protected safe/sick/prenatal leave."""
+    """spec: F19.ac7 — NYC ESSTA no-replacement engine behavior (covers safe/sick/prenatal; fails closed).
+
+    The rule stays VERIFY (not promoted): no trusted runtime producer supplies `protected_leave` yet
+    ([[CS-021h]]). These pin the engine contract: protected leave binds, missing/contradictory facts
+    with a cover condition fail closed, and ordinary/normal paths are honored.
+    """
 
     def _rule(self):
         return _rule(
@@ -302,15 +308,31 @@ class EsstaProtectedLeave(unittest.TestCase):
         got = self._eval(protected_leave=True, requires_employee_to_find_cover=False)
         self.assertEqual(got.results[0].result, "PASS")
 
-    # spec: F19.ac7 — an ordinary non-protected swap that requires finding cover is not applicable.
-    def test_ordinary_swap_requiring_cover_is_not_a_violation(self):
+    # spec: F19.ac7 — an EXPLICIT ordinary non-protected change may lawfully require finding cover (PASS).
+    def test_ordinary_swap_requiring_cover_passes(self):
         got = self._eval(protected_leave=False, requires_employee_to_find_cover=True)
-        self.assertEqual(got.results, ())  # rule does not apply outside protected leave
+        self.assertEqual(got.results[0].result, "PASS")
 
-    # spec: F19.ac7 — an unmarked/unknown call-out does not trigger the rule.
-    def test_unknown_callout_does_not_trigger(self):
-        got = self._eval(requires_employee_to_find_cover=True)  # no reason, protected_leave None
-        self.assertEqual(got.results, ())
+    # spec: F19.ac7 — the Codex repro: required cover with UNKNOWN applicability fails closed (raises).
+    def test_required_cover_with_unknown_applicability_fails_closed(self):
+        with self.assertRaises(ComplianceUnavailable):
+            self._eval(requires_employee_to_find_cover=True)  # no reason, protected_leave None
+
+    # spec: F19.ac7 — the Codex repro: required cover with CONTRADICTORY facts fails closed (raises).
+    def test_required_cover_with_contradictory_facts_fails_closed(self):
+        with self.assertRaises(ComplianceConfigError):
+            self._eval(call_out_reason="sick", protected_leave=False, requires_employee_to_find_cover=True)
+
+    # spec: F19.ac7 — a normal schedule with no cover condition is NOT interrupted (rule not applicable).
+    def test_normal_schedule_is_not_interrupted(self):
+        self.assertEqual(self._eval().results, ())  # no cover required, no protected leave
+
+    # spec: F19.ac7 — real booleans are required; a non-bool flag is a config error, not a coercion.
+    def test_non_bool_flags_are_rejected(self):
+        with self.assertRaises(ComplianceConfigError):
+            self._eval(protected_leave=1, requires_employee_to_find_cover=True)
+        with self.assertRaises(ComplianceConfigError):
+            self._eval(requires_employee_to_find_cover=1)
 
     # spec: F19.ac7 — the result text carries no leave-cause detail (privacy).
     def test_result_text_omits_cause(self):
@@ -321,7 +343,11 @@ class EsstaProtectedLeave(unittest.TestCase):
 
 
 class ClopenConsentGuard(unittest.TestCase):
-    """spec: F19.ac8 — a generic consent waiver cannot suppress the clopening obligation."""
+    """spec: F19.ac8 — a generic consent waiver cannot flip a clopening FAIL to a waived PASS.
+
+    The engine does not yet PRICE the $100 premium (CS-021g), so this does not claim consent cannot
+    remove a premium; it keeps the obligation visible as a FAIL rather than letting consent waive it.
+    """
 
     def _rule(self, *, waivable):
         return _rule(
@@ -344,10 +370,26 @@ class ClopenConsentGuard(unittest.TestCase):
                        snapshot=_snapshot([self._rule(waivable=False)], waivers=(waiver,)))
         self.assertEqual(got.results[0].result, "FAIL")
 
-    # spec: F19.ac8 — the canonical workbook row is not waivable, so consent cannot remove pay.
+    # spec: F19.ac8 — protection is INVARIANT to a stale waivable_by_consent=TRUE field (un-upgraded row).
+    def test_consent_waiver_does_not_suppress_even_if_row_is_stale_waivable(self):
+        waiver = Waiver("WV-CLOPEN", 1003, "NYC-FWW-CLOPEN", date(2026, 1, 1), None, "signed consent")
+        got = evaluate(self._clopen_proposal(),
+                       snapshot=_snapshot([self._rule(waivable=True)], waivers=(waiver,)))
+        self.assertEqual(got.results[0].result, "FAIL")
+
+    # spec: F19.ac8 — the non-waivable guard is scoped to the statutory clopening rule, NOT every
+    # rest-hours rule: a company rest-policy rule stays consent-waivable.
+    def test_company_rest_policy_rule_remains_waivable(self):
+        policy = self._rule(waivable=True)
+        policy = type(policy)(**{**policy.__dict__, "rule_id": "CO-REST-POLICY"})
+        waiver = Waiver("WV-POLICY", 1003, "CO-REST-POLICY", date(2026, 1, 1), None, "signed consent")
+        got = evaluate(self._clopen_proposal(), snapshot=_snapshot([policy], waivers=(waiver,)))
+        self.assertEqual(got.results[0].result, "PASS")  # waived, because it is not the statutory rule
+
+    # spec: F19.ac8 — the canonical workbook row is not waivable (data hygiene complements the engine guard).
     def test_canonical_clopen_row_is_not_waivable(self):
         rows = {r["rule_id"]: r for r in _labor_rows()}
-        self.assertIn(bool(rows["NYC-FWW-CLOPEN"]["waivable_by_consent"]), (False,))
+        self.assertFalse(bool(rows["NYC-FWW-CLOPEN"]["waivable_by_consent"]))
 
 
 class NoInventedPremium(unittest.TestCase):
@@ -413,7 +455,7 @@ class PromotionDiscipline(unittest.TestCase):
 
     # spec: F19.ac4 — the other eight stay VERIFY with a documented blocker and no verified_on.
     def test_blocked_rules_stay_verify_with_documented_blocker(self):
-        self.assertEqual(len(STAY_VERIFY), 7)
+        self.assertEqual(len(STAY_VERIFY), 8)
         for rid in STAY_VERIFY:
             row = self.rows[rid]
             self.assertEqual(row["verification_status"], "VERIFY", rid)
@@ -423,14 +465,14 @@ class PromotionDiscipline(unittest.TestCase):
             self.assertEqual(self.rows[rid]["verification_status"], "ASSUMPTION", rid)
             self.assertIn(self.rows[rid].get("verified_on"), (None, ""), rid)
 
-    # spec: F19.ac4 — round 3 promotes NYC-ESSTA-NO-REPLACE: 23 VERIFIED / 7 VERIFY / 1 ASSUMPTION.
+    # spec: F19.ac4 — ESSTA kept VERIFY (no trusted producer): 22 VERIFIED / 8 VERIFY / 1 ASSUMPTION.
     def test_overall_status_counts(self):
         counts = {}
         for row in self.rows.values():
             counts[row["verification_status"]] = counts.get(row["verification_status"], 0) + 1
         self.assertEqual(len(self.rows), 31)
-        self.assertEqual(counts.get("VERIFIED"), 23)
-        self.assertEqual(counts.get("VERIFY"), 7)
+        self.assertEqual(counts.get("VERIFIED"), 22)
+        self.assertEqual(counts.get("VERIFY"), 8)
         self.assertEqual(counts.get("ASSUMPTION"), 1)
 
     # spec: F19.ac5 — every VERIFIED row has verified_on and a host-bearing https source_url.

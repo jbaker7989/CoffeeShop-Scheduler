@@ -45,6 +45,12 @@ ROLES = frozenset({"Barista", "Register", "Shift lead"})
 WEEKLY_METRICS = frozenset({
     "hours_per_week", "hours_per_day", "days_per_week", "span_hours", "rest_hours_between_shifts",
 })
+# Specific statutory rules a generic consent waiver may NEVER suppress, so the protection is invariant
+# to a stale `waivable_by_consent=TRUE` field on an un-upgraded row. NYC Admin Code 20-1231 owes the
+# clopening pay regardless of written consent, so consent cannot flip its rest-rule FAIL to a "waived"
+# PASS. Scoped by rule_id, NOT by metric: a company rest-hours *policy* rule may still be consent-
+# waivable, so only the statutory clopening rule is listed here.
+NON_WAIVABLE_BY_CONSENT_RULES = frozenset({"NYC-FWW-CLOPEN"})
 LAW_ID = re.compile(r"\b[A-Z]{2,}(?:-[A-Z0-9]+)+\b")
 FLAG = re.compile(r"^([A-Za-z_]+)=(TRUE|FALSE)$", re.I)
 CLOCK = re.compile(r"(\d{1,2}:\d{2})")
@@ -105,11 +111,6 @@ class Proposal:
     crew: list[CrewMember] | None = None
     crew_complete: bool = False
     call_out_reason: str | None = None
-    # Typed protected-leave applicability from the owning call-out/leave workflow (NYC ESSTA covers
-    # safe AND sick AND prenatal leave). True = this absence is protected leave; False = ordinary
-    # (non-protected) change; None = unknown. Kept free of the sensitive cause on purpose — the engine
-    # never needs, stores, or emits why the leave is protected, only that it is.
-    protected_leave: bool | None = None
     requires_employee_to_find_cover: bool = False
     sent_home: bool = False
     posted_on: date | None = None
@@ -117,6 +118,12 @@ class Proposal:
     shift_id: str | None = None
     schedule_id: str | None = None
     employer_id: str | None = None
+    # Typed protected-leave applicability from the owning call-out/leave workflow (NYC ESSTA covers
+    # safe AND sick AND prenatal leave). True = this absence is protected leave; False = ordinary
+    # (non-protected) change; None = unknown. Kept free of the sensitive cause on purpose — the engine
+    # never needs, stores, or emits why the leave is protected, only that it is. Appended LAST so legacy
+    # positional Proposal callers (e.g. labor_compliance/service.py) cannot shift into it.
+    protected_leave: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -316,7 +323,7 @@ def judge(snapshot: Snapshot, proposal: Proposal) -> Evaluation:
     results = []
     for rule in sorted(applicable, key=lambda item: (item.rule_id, item.effective_from)):
         waiver = _waiver(rule, snapshot.waivers, proposal.employee_id, shift_day)
-        if waiver and rule.waivable_by_consent:
+        if waiver and rule.waivable_by_consent and rule.rule_id not in NON_WAIVABLE_BY_CONSENT_RULES:
             results.append(_result(rule, "PASS", None, f"{rule.rule_id} waived by {waiver.waiver_id}", waiver.waiver_id))
             continue
         results.append(_judge_rule(rule, snapshot, proposal, zone, shift_day))
@@ -528,10 +535,24 @@ def _judge_rule(rule, snapshot, proposal, zone, shift_day) -> RuleResult:
         return _result(rule, "PREMIUM", cost, f"{rule.rule_id} call-in pay {paid}h x rate", None, rule.value_num)
     if key == ("process", "", "PROCESS"):
         # Employer may not require the employee to find cover as a condition of protected leave.
-        # A voluntary worker-initiated swap does not set this flag, so it is not a violation. The
-        # reason text is category-neutral: it never names the leave cause.
+        # When cover IS required (the enforcement hazard), the applicability facts must be known and
+        # consistent or we fail closed — we never silently skip the protection. A voluntary swap
+        # (cover not required) is not a violation. The reason text is category-neutral: no cause.
+        ctx = _essta_context(proposal)
         if proposal.requires_employee_to_find_cover:
-            return _result(rule, "FAIL", None, f"{rule.rule_id} employee on protected leave cannot be required to find cover", None)
+            if ctx == "contradictory":
+                raise ComplianceConfigError(
+                    f"{rule.rule_id} contradictory leave facts: protected_leave is False but the call-out "
+                    f"reason is a protected category; refusing to decide"
+                )
+            if ctx == "unknown":
+                raise ComplianceUnavailable(
+                    f"{rule.rule_id} cannot confirm protected-leave applicability while cover is required; "
+                    f"refusing to skip the protection"
+                )
+            if ctx == "protected":
+                return _result(rule, "FAIL", None, f"{rule.rule_id} employee on protected leave cannot be required to find cover", None)
+            return _result(rule, "PASS", None, f"{rule.rule_id} ordinary non-protected change; finding cover may be required", None)
         return _result(rule, "PASS", None, f"{rule.rule_id} cover search stays with the agent", None)
     if key == ("certified_staff_on_site", ">=", "HEADCOUNT"):
         holders = [member for member in proposal.crew or [] if member.food_protection_cert]
@@ -741,24 +762,35 @@ def _trigger_ok(rule, proposal) -> bool:
     if key == ("hours_paid_min", ">=", "HOURS"):
         return proposal.sent_home
     if key == ("process", "", "PROCESS"):
-        return _is_protected_leave(proposal)
+        # Applicable when the employer requires finding cover (the hazard — then facts are checked and
+        # fail closed in the handler) OR the absence is clearly protected leave (then it PASSes). An
+        # ordinary schedule with no cover condition and no protected leave stays out of scope.
+        return bool(proposal.requires_employee_to_find_cover) or _essta_context(proposal) == "protected"
     if key == ("premium_amount", "", "USD"):
         return proposal.schedule_change
     return True
 
 
-def _is_protected_leave(proposal) -> bool:
-    """Whether this absence is NYC-ESSTA-protected leave (safe, sick, or prenatal).
+def _essta_context(proposal) -> str:
+    """Classify NYC-ESSTA no-replacement applicability: protected / ordinary / unknown / contradictory.
 
-    The owning call-out/leave workflow supplies `protected_leave` as a typed, cause-free signal. When
-    it is unset (None), the legacy `call_out_reason == "sick"` path is preserved so existing callers
-    keep working. A `protected_leave=False` (an ordinary non-protected change) does not trigger the
-    no-replacement rule, and an unmarked call-out with no sick reason does not trigger it either —
-    the rule binds only where the absence is known to be protected leave.
+    `protected_leave` is the owning call-out/leave workflow's typed, cause-free signal (True protected,
+    False ordinary, None unknown). The legacy `call_out_reason == "sick"` path is preserved as a
+    protected signal. The sensitive cause is never inspected beyond the sick/safe category. Real
+    booleans are required: a non-bool `protected_leave` or `requires_employee_to_find_cover` is a
+    configuration error, not a truthy coercion.
     """
-    if proposal.protected_leave is not None:
-        return proposal.protected_leave
-    return proposal.call_out_reason == "sick"
+    if not isinstance(proposal.requires_employee_to_find_cover, bool):
+        raise ComplianceConfigError("requires_employee_to_find_cover must be a real bool")
+    pl = proposal.protected_leave
+    if pl is not None and not isinstance(pl, bool):
+        raise ComplianceConfigError("protected_leave must be a real bool or None")
+    legacy_protected = proposal.call_out_reason == "sick"  # legacy sick reason = protected leave
+    if pl is True:
+        return "protected"
+    if pl is False:
+        return "contradictory" if legacy_protected else "ordinary"
+    return "protected" if legacy_protected else "unknown"
 
 
 def _in_force(rule, day) -> bool:
