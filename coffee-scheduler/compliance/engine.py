@@ -952,6 +952,11 @@ def _midway_break(proposal, zone, required) -> bool:
 
 
 def _break_minutes_inside(proposal, zone, window) -> Decimal:
+    # Returns MINUTES: `window` bounds and `_minutes` are both in minutes, and the caller
+    # (`_meal`) compares the result against `rule.value_num`, which is a minutes threshold
+    # (NY-MEAL-EVENING=20, NY-MEAL-NOON=30, unit=MINUTES). CS-021: an earlier `/60` converted
+    # the span to hours, so a conforming 20/30-minute break scored ~0.4/0.5 and the s162(3)
+    # evening and s162(2) noon meal rules could never pass. Minutes in, minutes out.
     total = Decimal(0)
     for item in proposal.breaks:
         start = item.start.astimezone(zone)
@@ -959,7 +964,7 @@ def _break_minutes_inside(proposal, zone, window) -> Decimal:
         begin = max(_minutes(start.time()), window[0])
         finish = min(_minutes(end.time()) + (1440 if end.date() > start.date() else 0), window[1])
         if finish > begin:
-            total += (Decimal(finish - begin) / Decimal(60))
+            total += Decimal(finish - begin)
     return total
 
 
