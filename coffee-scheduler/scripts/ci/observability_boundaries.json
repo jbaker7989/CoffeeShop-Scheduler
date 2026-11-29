@@ -249,11 +249,14 @@
     },
     "api/db.py": {
       "owner": "Gateway",
-      "reason": "Existing database statements and connection operations at the CS-041 baseline.",
+      "reason": "Gateway pool checkouts own transaction scope; the availability replacement batches bound writes through cursor.executemany. Baseline gateway queries remain inventoried here.",
       "sites": {
         "GatewayDatabase.__init__|DB|ConnectionPool|fe1ce4f75a099db21dd7": 1,
         "GatewayDatabase._pool_for_request|DB|ConnectionPool|d847a2b61b2358b29ebd": 1,
         "GatewayDatabase._pool_for_request|DB|ConnectionPool|fe1ce4f75a099db21dd7": 1,
+        "GatewayDatabase.fetch_employee_availability|DB|.connection|de59c24dba16a12af910": 1,
+        "GatewayDatabase.fetch_employee_profile|DB|.connection|de59c24dba16a12af910": 1,
+        "GatewayDatabase.fetch_employee_schedule|DB|.connection|de59c24dba16a12af910": 1,
         "GatewayDatabase.fetch_schedule|DB|.connection|de59c24dba16a12af910": 1,
         "GatewayDatabase.fetch_schedule|DB|cursor.execute|5c9a61109a8388457cb7": 1,
         "GatewayDatabase.fetch_schedule|DB|cursor.execute|8e5a5a41e919e1471a54": 1,
@@ -261,6 +264,8 @@
         "GatewayDatabase.fetch_shift_rule_evals|DB|cursor.execute|528613befc23c49a9940": 1,
         "GatewayDatabase.fetch_stores|DB|.connection|de59c24dba16a12af910": 1,
         "GatewayDatabase.fetch_stores|DB|conn.execute|dc7849309d99bd87c284": 1,
+        "GatewayDatabase.replace_employee_availability|DB|.connection|de59c24dba16a12af910": 1,
+        "GatewayDatabase.replace_employee_availability|DB|cursor.executemany|97bc07a5420a3392754c": 1,
         "GatewayDatabase.resolve_active_slug|DB|.connection|de59c24dba16a12af910": 1,
         "GatewayDatabase.resolve_active_slug|DB|conn.execute|0c68ed2322527748d046": 1
       }
@@ -289,8 +294,6 @@
         "DatabaseAuthRepository.get_invitation|DB|cur.execute|5284ba81d84671604f5c": 1,
         "DatabaseAuthRepository.get_mfa|DB|cur.execute|5f1caa0ac7392ab4fcdd": 1,
         "DatabaseAuthRepository.get_refresh_token|DB|cur.execute|631d059e7ea83f24a4f5": 1,
-        "DatabaseAuthRepository.get_tenant_user_by_email|DB|cur.execute|7fe34ecaca6960d87213": 1,
-        "DatabaseAuthRepository.get_tenant_user_by_id|DB|cur.execute|367d109dfba1ace43241": 1,
         "DatabaseAuthRepository.insert_refresh_token|DB|cur.execute|7a101de641887d1231ac": 1,
         "DatabaseAuthRepository.issue_password_reset|DB|cur.execute|6ab73e966f08a00891a2": 1,
         "DatabaseAuthRepository.issue_password_reset|DB|self.conn.commit|2b290d551ba3d77224cc": 1,
@@ -714,6 +717,67 @@
       "sites": {
         "downgrade|DB|op.drop_constraint|18ee35f54d2bc726304e": 1,
         "upgrade|DB|op.create_check_constraint|64901c1a7c55e081ba5f": 1
+      }
+    },
+    "db/migrations/versions/0027_cs071_employee_identity.py": {
+      "owner": "Data Platform",
+      "reason": "Alembic schema operations run in the migration job outside the application runtime.",
+      "sites": {
+        "_replace_auth_lookups|DB|op.execute|34624688845b7300f2be": 1,
+        "_replace_auth_lookups|DB|op.execute|69620d6872020cc02aa8": 1,
+        "_replace_auth_lookups|DB|op.execute|73046d7d86adb770b589": 1,
+        "_replace_auth_lookups|DB|op.execute|ac21b37effc1600e2ab4": 1,
+        "downgrade|DB|op.execute|37c1d929d0df5816c555": 1,
+        "downgrade|DB|op.execute|3fe80b2b71eecee47f7a": 1,
+        "downgrade|DB|op.execute|56936c5083d6a12554b8": 1,
+        "downgrade|DB|op.execute|614cfe90dfb5ba24e46b": 1,
+        "downgrade|DB|op.execute|c645262886f50881f6b4": 1,
+        "downgrade|DB|op.execute|e05874531cd0b3e3ae71": 1,
+        "downgrade|DB|op.execute|e0987e34087dc262ad9a": 1,
+        "upgrade|DB|op.execute|0710c12b0c75cffd60cb": 1,
+        "upgrade|DB|op.execute|08dab3a193efb4988d9c": 1,
+        "upgrade|DB|op.execute|17eaa82e59c18c60d846": 1,
+        "upgrade|DB|op.execute|25279e3d6e06b8865045": 1,
+        "upgrade|DB|op.execute|29f0d81d63a0d12d31d1": 1,
+        "upgrade|DB|op.execute|5e71a967cd7083b79cf2": 1,
+        "upgrade|DB|op.execute|6d50d37b88367ae14978": 1,
+        "upgrade|DB|op.execute|8f8f09c0c3aa2bed3e08": 1,
+        "upgrade|DB|op.execute|a40173b56ea828b91d11": 1,
+        "upgrade|DB|op.execute|a70a20be766b7d5db2d5": 1,
+        "upgrade|DB|op.execute|cd2e705c990a31e8a168": 1,
+        "upgrade|DB|op.execute|ddfc459a53ddec4155e1": 1,
+        "upgrade|DB|op.execute|e90657c4d164b87d7271": 1,
+        "upgrade|DB|op.execute|ef6fc6a6b2a0ba72d051": 1
+      }
+    },
+    "db/migrations/versions/0028_cs073_employee_availability.py": {
+      "owner": "Data Platform",
+      "reason": "Alembic schema operations run in the migration job outside the application runtime.",
+      "sites": {
+        "downgrade|DB|op.execute|16e9958003a04e01915f": 1,
+        "downgrade|DB|op.execute|76a1c1910d082ebe2ef3": 1,
+        "upgrade|DB|op.execute|227c05972d6e812f0a0f": 1,
+        "upgrade|DB|op.execute|2c284dd3a9e0fdd2f4b6": 1,
+        "upgrade|DB|op.execute|4c913f9ebd2e17b07138": 1,
+        "upgrade|DB|op.execute|62fd12b6f3fe45475d6e": 1,
+        "upgrade|DB|op.execute|66a828d529dad58f6061": 1,
+        "upgrade|DB|op.execute|9778e2ddb68ece867b6f": 1,
+        "upgrade|DB|op.execute|a284fb54595d896f3f14": 1,
+        "upgrade|DB|op.execute|a52a5ed47b8afaae358b": 1,
+        "upgrade|DB|op.execute|b5af51ae403bef42d752": 1,
+        "upgrade|DB|op.execute|bcd3fae5511489bea5f3": 1,
+        "upgrade|DB|op.execute|d4dac4b6eb9ce4765cfc": 1
+      }
+    },
+    "db/migrations/versions/0029_cs072_employee_schedule.py": {
+      "owner": "Data Platform",
+      "reason": "Alembic schema operations run in the migration job outside the application runtime.",
+      "sites": {
+        "_replace_schedule|DB|op.execute|4bc98b63f8774d76594d": 1,
+        "downgrade|DB|op.execute|2c5514b3a8279d87a1d7": 1,
+        "upgrade|DB|op.execute|189fb056935f23033b07": 1,
+        "upgrade|DB|op.execute|3f9829eda7f1674c5838": 1,
+        "upgrade|DB|op.execute|fcf76fb29c9e6dc24660": 1
       }
     },
     "db/partition_migrations.py": {

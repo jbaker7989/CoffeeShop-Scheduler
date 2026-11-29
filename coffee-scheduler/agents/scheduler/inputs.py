@@ -25,7 +25,7 @@ from contracts.forecast import (
     validate_set,
     window_for,
 )
-from data_access.session import open_session_context
+from data_access.session import execute_statement, open_session_context
 
 OVERHEAD_CATEGORY = "(per transaction overhead)"
 
@@ -431,7 +431,8 @@ def load_employees(conn, *, target_window: tuple[date, date]):
     from psycopg.rows import dict_row
 
     with conn.cursor(row_factory=dict_row) as cursor:
-        availability = cursor.execute(
+        availability = execute_statement(
+            cursor,
             """
             SELECT employee_id, day_of_week, start_minute, end_minute,
                    is_available, effective_from, effective_to

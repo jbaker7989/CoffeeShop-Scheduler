@@ -14,7 +14,7 @@ from psycopg.errors import ExclusionViolation
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
-from data_access.session import open_session_context
+from data_access.session import execute_statement, open_session_context
 
 from .availability import AvailabilityQuery, AvailabilityReplacement
 from .config import GATEWAY_DATABASE_URL
@@ -75,7 +75,8 @@ class GatewayDatabase:
         with self._pool_for_request().connection() as conn, conn.transaction():
             open_session_context(conn, role="app_employee", tenant_id=tenant_id, employee_id=employee_id)
             with conn.cursor(row_factory=dict_row) as cur:
-                cur.execute(
+                execute_statement(
+                    cur,
                     "SELECT first_name, last_name, home_location_id, "
                     "public.employee_schedule_timezone() AS timezone FROM employees "
                     "WHERE tenant_id = %s AND employee_id = %s",
@@ -87,11 +88,12 @@ class GatewayDatabase:
         """Read the employee's published assignments in the requested week."""
         with self._pool_for_request().connection() as conn, conn.transaction():
             open_session_context(conn, role="app_employee", tenant_id=tenant_id, employee_id=employee_id)
-            timezone = conn.execute("SELECT public.employee_schedule_timezone()").fetchone()[0]
+            timezone = execute_statement(conn, "SELECT public.employee_schedule_timezone()").fetchone()[0]
             if timezone is None:
                 return None
             with conn.cursor(row_factory=dict_row) as cursor:
-                shifts = cursor.execute(
+                shifts = execute_statement(
+                    cursor,
                     """
                     SELECT shift_id, location_id, (start_at AT TIME ZONE %s)::date AS date,
                            start_at, end_at, role, station_id, is_meal_break_covered
@@ -107,7 +109,8 @@ class GatewayDatabase:
         with self._pool_for_request().connection() as conn, conn.transaction():
             open_session_context(conn, role="app_employee", tenant_id=tenant_id, employee_id=employee_id)
             with conn.cursor(row_factory=dict_row) as cursor:
-                return cursor.execute(
+                return execute_statement(
+                    cursor,
                     f"""
                     SELECT {_AVAILABILITY_COLUMNS} FROM employee_availability
                     WHERE tenant_id = %(tenant)s AND employee_id = %(employee)s
@@ -128,10 +131,13 @@ class GatewayDatabase:
             with self._pool_for_request().connection() as conn, conn.transaction():
                 open_session_context(conn, role="app_employee", tenant_id=tenant_id, employee_id=employee_id)
                 # Concurrent PUTs for the same employee must serialize even if the span starts empty.
-                conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                             (f"employee_availability:{tenant_id}:{employee_id}",))
+                execute_statement(
+                    conn, "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    (f"employee_availability:{tenant_id}:{employee_id}",),
+                )
                 with conn.cursor(row_factory=dict_row) as cursor:
-                    previous = cursor.execute(
+                    previous = execute_statement(
+                        cursor,
                         f"SELECT {_AVAILABILITY_COLUMNS} FROM employee_remove_availability(%s, %s)", (start, end),
                     ).fetchall()
                     rows = [

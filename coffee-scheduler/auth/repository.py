@@ -44,12 +44,14 @@ import abc
 import enum
 import ipaddress
 import threading
-from dataclasses import dataclass, replace
-from datetime import datetime, timezone, timedelta
 import uuid
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 
 from psycopg.errors import CheckViolation
 from psycopg.rows import dict_row
+
+from data_access.session import execute_statement
 
 
 class OnboardingConflictError(ValueError):
@@ -701,7 +703,8 @@ class DatabaseAuthRepository(AuthRepository):
 
     def get_tenant_user_by_email(self, tenant_slug: str, email: str) -> TenantUserRecord | None:
         with self.conn.cursor(row_factory=dict_row) as cur:
-            cur.execute(
+            execute_statement(
+                cur,
                 "SELECT id, tenant_id, tenant_slug, email, password_hash, role, is_active, employee_id "
                 "FROM auth_find_tenant_user(%s, %s)",
                 (tenant_slug, email),
@@ -722,7 +725,8 @@ class DatabaseAuthRepository(AuthRepository):
 
     def get_tenant_user_by_id(self, tenant_id: str, user_id: str) -> TenantMembershipRecord | None:
         with self.conn.cursor(row_factory=dict_row) as cur:
-            cur.execute(
+            execute_statement(
+                cur,
                 "SELECT id, tenant_id, role, is_active, employee_id FROM auth_get_tenant_user_by_id(%s, %s)",
                 (tenant_id, user_id),
             )
