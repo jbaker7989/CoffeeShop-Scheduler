@@ -40,6 +40,41 @@ WHERE t.slug = 'maven-demo' AND r.jurisdiction = ANY(%s) AND r.deleted_at IS NUL
 ON CONFLICT (jurisdiction, rule_id, effective_from) DO NOTHING
 """
 
+# CS-021: `_SEED_SQL` only INSERTs (DO NOTHING), so on an EXISTING install the template rows keep
+# their pre-CS-021 metadata even after the ETL refreshes maven-demo's labor_rules — new-tenant
+# onboarding (migration 0016 provisioning) would then hand out stale verification_status/verified_on/
+# source_url/notes. This bounded, rerunnable UPDATE refreshes the canonical template metadata from the
+# current maven-demo labor_rules. It is GUARDED: it only touches template rows whose *structural*
+# columns still match canonical, so a tenant-local fork or a deliberate policy override of a template
+# row is preserved, not clobbered. It only rewrites rows whose metadata actually changed (idempotent:
+# a second run updates zero rows). Structure and keys are never rewritten — only the metadata columns.
+_REFRESH_SQL = """
+UPDATE labor_rule_templates t
+SET verification_status = r.verification_status,
+    verified_on        = r.verified_on,
+    source_citation    = r.source_citation,
+    source_url         = r.source_url,
+    notes              = r.notes
+FROM labor_rules r JOIN tenants ten ON ten.id = r.tenant_id
+WHERE ten.slug = %s AND r.jurisdiction = ANY(%s) AND r.deleted_at IS NULL
+  AND t.jurisdiction = %s
+  AND t.rule_id = r.rule_id
+  AND t.effective_from = r.effective_from
+  -- Guard: refresh only rows still structurally identical to canonical (preserve forks/overrides).
+  AND t.metric       IS NOT DISTINCT FROM r.metric
+  AND t.operator     IS NOT DISTINCT FROM r.operator
+  AND t.value_num    IS NOT DISTINCT FROM r.value_num
+  AND t.value_time   IS NOT DISTINCT FROM r.value_time
+  AND t.value_text   IS NOT DISTINCT FROM r.value_text
+  AND t.unit         IS NOT DISTINCT FROM r.unit
+  AND t.enforcement  IS NOT DISTINCT FROM r.enforcement
+  AND t.priority     IS NOT DISTINCT FROM r.priority
+  -- Only rewrite rows whose metadata actually changed (rerunnable no-op once converged).
+  AND (t.verification_status, t.verified_on, t.source_citation, t.source_url, COALESCE(t.notes, ''))
+      IS DISTINCT FROM
+      (r.verification_status, r.verified_on, r.source_citation, r.source_url, COALESCE(r.notes, ''))
+"""
+
 
 def seed(database_url: str) -> int:
     with psycopg.connect(database_url) as conn:
@@ -55,14 +90,43 @@ def seed(database_url: str) -> int:
     return total
 
 
+def refresh_templates_sql(cur, *, source_slug: str = "maven-demo",
+                          target_jurisdiction: str = _TARGET_JURISDICTION,
+                          source_jurisdictions=_SOURCE_JURISDICTIONS) -> int:
+    """Run the guarded refresh on an open cursor; return rows updated. Used by the CLI and tests."""
+    cur.execute(_REFRESH_SQL, (source_slug, list(source_jurisdictions), target_jurisdiction))
+    return cur.rowcount
+
+
+def refresh_canonical_templates(database_url: str) -> int:
+    """Refresh canonical NY-STATE+NYC template metadata from maven-demo; return rows updated.
+
+    Bounded and rerunnable (see _REFRESH_SQL). Run AFTER the ETL has updated maven-demo's labor_rules
+    and AFTER seed() has inserted any newly-added rule rows.
+    """
+    with psycopg.connect(database_url) as conn:
+        with conn.cursor() as cur:
+            updated = refresh_templates_sql(cur)
+        conn.commit()
+    print(f"refresh_canonical_templates: updated {updated} {_TARGET_JURISDICTION} template row(s)")
+    return updated
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Backfill labor_rule_templates from the verified NY rule set")
+    parser = argparse.ArgumentParser(description="Backfill/refresh labor_rule_templates from the verified NY rule set")
     parser.add_argument("--database-url", required=True)
+    parser.add_argument(
+        "--update-canonical", action="store_true",
+        help="After seeding, refresh canonical template metadata from the current maven-demo labor_rules "
+             "(guarded; preserves structurally-forked/overridden template rows).",
+    )
     args = parser.parse_args(argv)
     total = seed(args.database_url)
     if total == 0:
         print("WARNING: no NY rules found to template — did the ETL run first?", file=sys.stderr)
         return 2
+    if args.update_canonical:
+        refresh_canonical_templates(args.database_url)
     return 0
 
 

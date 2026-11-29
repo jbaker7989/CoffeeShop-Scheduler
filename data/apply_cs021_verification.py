@@ -25,58 +25,104 @@ import openpyxl
 
 VERIFIED_ON = date(2026, 11, 28)  # CS-021 evidence-pass retrieval/verification date.
 
-# rule_id -> primary-source URL (official regulator / codified statute text). Evidence that
-# supports the encoded meaning is recorded in docs/compliance/CS-021-evidence-matrix.md.
+# rule_id -> primary-source URL. ONLY rules whose encoded meaning is both source-supported AND
+# fully evaluable by the F10 engine are promoted. After the Codex audit (2026-11-28) that is just
+# NY-MEAL-EVENING: s162(3)'s "at least twenty minutes between five and seven o'clock" has no
+# placement ambiguity, and the engine now requires one contiguous clipped >=20-min break. Evidence
+# per rule is in docs/compliance/CS-021-evidence-matrix.md.
 PROMOTE = {
-    # 12 NYCRR 146-1.6 spread>10h -> 1h at basic minimum wage; DOL Hospitality Wage Order (Part 146).
-    "NY-SPREAD-10H": "https://forms.labor.ny.gov/WP/CR146.pdf",
-    # NY Labor Law s162(4): non-factory >6h shift starting 13:00-06:00 -> 45-min midway meal.
-    "NY-MEAL-EARLY-LATE-START": "https://www.nysenate.gov/legislation/laws/LAB/162",
     # NY Labor Law s162(3): start before 11:00 and end after 19:00 -> extra 20-min meal in 17:00-19:00.
     "NY-MEAL-EVENING": "https://www.nysenate.gov/legislation/laws/LAB/162",
 }
 
-# rule_id -> exact blocker note (names why the row stays VERIFY). These are the CS-021 residual gaps.
+# rule_id -> {url?, note}. Rows that STAY VERIFY with a documented blocker. The script forces each
+# back to VERIFY and clears verified_on (so a prior over-promotion is corrected, not just a fresh
+# workbook annotated). `url` upgrades the citation where a precise primary source was confirmed even
+# though the row is not promoted; None leaves the existing source_url untouched.
 BLOCKERS = {
-    "NY-CALLIN-HOSP": (
-        "BLOCKER (CS-021): engine models only the single-shift 3h floor priced at the regular rate. "
-        "12 NYCRR 146-1.5 also sets 2-shift/6h and 3-shift/8h call-in floors and prices the unworked "
-        "balance at the BASIC MINIMUM rate, not the regular rate. Stays VERIFY until the multi-shift "
-        "floors and split attendance/balance rate are modeled."
-    ),
-    "FED-MINOR-1415-OCCUPATION": (
-        "Register (cashiering/bagging) is permitted for ages 14-15 per 29 CFR 570.34(d)-(f). Barista "
-        "barred rests on 570.33(e) (power-driven food grinders), but 570.34(i) permits 'coffee grinders, "
-        "automatic coffee machines', so the espresso=prohibited-machinery classification is contested. A "
-        "role title is also not proof an employee performs only permitted duties. Stays VERIFY (CS-021): "
-        "the Register allow-list is a conservative local duty restriction, not a verified encoding of the "
-        "full federal permitted-occupation list."
-    ),
-    "NYC-FWW-CHANGE-PREMIUM": (
-        "BLOCKER (CS-021): metric=premium_amount/USD is an unstructured tier string ($10-$75 by notice "
-        "window and change type) that the engine refuses to score (NYC Admin Code 20-1222). Split into one "
-        "structured row per tier with a modeled amount before verifying. Stays VERIFY."
-    ),
-    "NYC-FWW-CLOPEN": (
-        "BLOCKER (CS-021): NYC Admin Code 20-1231 owes a $100 premium for EACH sub-11h clopening REGARDLESS "
-        "of written consent; the engine models only a rest>=11h PASS/FAIL and prices no premium, and "
-        "waivable_by_consent=TRUE risks a general consent suppressing the premium. Stays VERIFY until the "
-        "$100 premium is modeled and consent cannot suppress it."
-    ),
-    "NYC-ESSTA-NO-REPLACE": (
-        "The no-replacement prohibition is confirmed (NYC DCWP Paid Safe and Sick Leave / ESSTA Final Rule). "
-        "BLOCKER (CS-021): the engine triggers only on call_out_reason='sick', but ESSTA covers safe AND sick "
-        "time; safe-time call-outs are unmodeled, so the encoded scope is narrower than the Act. Stays VERIFY "
-        "until the trigger covers all ESSTA-protected reasons."
-    ),
-    "NYC-FPC-COVERAGE": (
-        "BLOCKER (CS-021): NYC Health Code Art. 81 (s81.15) requires a Food Protection Certificate-holding "
-        "SUPERVISOR on the premises and supervising during ALL hours of operation. The engine checks only "
-        ">=1 cert-holder in the evaluated crew (not the supervisor role, not continuous open-hours coverage; "
-        "that staffed-hour model is the solver's COV-FPC assumption, distinct from the statute). The F26/CS-022 "
-        "coverage<->law gate stays fail-closed while this is VERIFY. Stays VERIFY."
-    ),
+    "NY-SPREAD-10H": {
+        "url": "https://forms.labor.ny.gov/WP/CR146.pdf",
+        "note": (
+            "12 NYCRR 146-1.6 (spread>10h = +1h at basic minimum wage; Part 146; applies regardless of "
+            "pay rate) is source-confirmed. BLOCKER (CS-021 audit): the F10 premium is not substantiated — "
+            "_read_snapshot derives wage_floor as the UNSCOPED MAX of every 'rate>=' rule (no effective-date "
+            "or jurisdiction filter), _hours rounds duration on wall time (DST-sensitive), and the "
+            "one-premium-per-employee-per-workday span identity (dedup across split shifts) is unresolved. "
+            "Stays VERIFY until a supported workday definition and a date/scope-correct basic-minimum floor "
+            "are modeled and tested."
+        ),
+    },
+    "NY-MEAL-EARLY-LATE-START": {
+        "url": "https://www.nysenate.gov/legislation/laws/LAB/162",
+        "note": (
+            "NY Labor Law s162(4) (non-factory shift >6h starting 13:00-06:00 = 45-min meal 'at a time "
+            "midway') is source-confirmed, and 45-min (mercantile) vs 60-min (factory) is resolved for a "
+            "coffee shop. BLOCKER (CS-021 audit): the engine requires one break to cover the EXACT midpoint; "
+            "s162(4)'s 'at a time midway' placement latitude is an unsettled statutory edge this engine will "
+            "not invent. _midway_break is hardened (exact seconds, clipped to the shift span), but the "
+            "placement semantics stay interpretive. Stays VERIFY until the midway tolerance is substantiated."
+        ),
+    },
+    "NY-CALLIN-HOSP": {
+        "url": None,
+        "note": (
+            "BLOCKER (CS-021): engine models only the single-shift 3h floor priced at the regular rate. "
+            "12 NYCRR 146-1.5 also sets 2-shift/6h and 3-shift/8h call-in floors and prices the unworked "
+            "balance at the BASIC MINIMUM rate, not the regular rate. Stays VERIFY until the multi-shift "
+            "floors and split attendance/balance rate are modeled."
+        ),
+    },
+    "FED-MINOR-1415-OCCUPATION": {
+        "url": None,
+        "note": (
+            "Register (cashiering/bagging) is permitted for ages 14-15 per 29 CFR 570.34(d)-(f). Barista "
+            "barred rests on 570.33(e) (power-driven food grinders), but 570.34(i) permits 'coffee grinders, "
+            "automatic coffee machines', so the espresso=prohibited-machinery classification is contested. A "
+            "role title is also not proof an employee performs only permitted duties. Stays VERIFY (CS-021): "
+            "the Register allow-list is a conservative local duty restriction, not a verified encoding of the "
+            "full federal permitted-occupation list."
+        ),
+    },
+    "NYC-FWW-CHANGE-PREMIUM": {
+        "url": None,
+        "note": (
+            "BLOCKER (CS-021): metric=premium_amount/USD is an unstructured tier string ($10-$75 by notice "
+            "window and change type) that the engine refuses to score (NYC Admin Code 20-1222). Split into one "
+            "structured row per tier with a modeled amount before verifying. Stays VERIFY."
+        ),
+    },
+    "NYC-FWW-CLOPEN": {
+        "url": None,
+        "note": (
+            "BLOCKER (CS-021): NYC Admin Code 20-1231 owes a $100 premium for EACH sub-11h clopening REGARDLESS "
+            "of written consent; the engine models only a rest>=11h PASS/FAIL and prices no premium, and "
+            "waivable_by_consent=TRUE risks a general consent suppressing the premium. Stays VERIFY until the "
+            "$100 premium is modeled and consent cannot suppress it."
+        ),
+    },
+    "NYC-ESSTA-NO-REPLACE": {
+        "url": None,
+        "note": (
+            "The no-replacement prohibition is confirmed (NYC DCWP Paid Safe and Sick Leave / ESSTA Final Rule). "
+            "BLOCKER (CS-021): the engine triggers only on call_out_reason='sick', but ESSTA covers safe AND sick "
+            "time; safe-time call-outs are unmodeled, so the encoded scope is narrower than the Act. Stays VERIFY "
+            "until the trigger covers all ESSTA-protected reasons."
+        ),
+    },
+    "NYC-FPC-COVERAGE": {
+        "url": None,
+        "note": (
+            "BLOCKER (CS-021): NYC Health Code Art. 81 (s81.15) requires a Food Protection Certificate-holding "
+            "SUPERVISOR on the premises and supervising during ALL hours of operation. The engine checks only "
+            ">=1 cert-holder in the evaluated crew (not the supervisor role, not continuous open-hours coverage; "
+            "that staffed-hour model is the solver's COV-FPC assumption, distinct from the statute). The F26/CS-022 "
+            "coverage<->law gate stays fail-closed while this is VERIFY. Stays VERIFY."
+        ),
+    },
 }
+
+# Sanity: the promoted set and the blocked set together are exactly the nine former-VERIFY rows.
+assert not (set(PROMOTE) & set(BLOCKERS)), "a rule cannot be both promoted and blocked"
 
 
 def apply(workbook: Path) -> int:
@@ -98,10 +144,13 @@ def apply(workbook: Path) -> int:
             changed += _set(sheet, row, col["source_url"], PROMOTE[rid])
         elif rid in BLOCKERS:
             seen.add(rid)
-            # Blocked rows must stay VERIFY and must never carry verified_on.
-            if sheet.cell(row=row, column=col["verification_status"]).value != "VERIFY":
-                raise SystemExit(f"refusing to run: {rid} is not VERIFY; CS-021 expects it unpromoted")
-            changed += _set(sheet, row, col["notes"], BLOCKERS[rid])
+            spec = BLOCKERS[rid]
+            # Declarative: force VERIFY and clear verified_on, correcting any prior over-promotion.
+            changed += _set(sheet, row, col["verification_status"], "VERIFY")
+            changed += _set(sheet, row, col["verified_on"], None)
+            changed += _set(sheet, row, col["notes"], spec["note"])
+            if spec["url"] is not None:
+                changed += _set(sheet, row, col["source_url"], spec["url"])
 
     missing = (set(PROMOTE) | set(BLOCKERS)) - seen
     if missing:

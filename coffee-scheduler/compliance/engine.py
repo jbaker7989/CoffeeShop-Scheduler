@@ -595,7 +595,10 @@ def _meal(rule, proposal, zone) -> RuleResult:
     end = proposal.end_at.astimezone(zone)
     text = _norm(rule.value_text)
     consequence = _norm(rule.consequence)
-    length = _hours(proposal.start_at, proposal.end_at)
+    # Exact elapsed hours for the ">6 hours" trigger: _hours rounds to 0.01h, which could let a
+    # shift one second past six hours round down to 6.00 and miss the meal requirement. The trigger
+    # must read "more than six hours" literally (CS-021 audit).
+    length = _elapsed_hours(proposal.start_at, proposal.end_at)
     if text.startswith("start "):
         window = _clock_span(text)
         triggered = (length > 6 if ">6" in consequence else True) and _in_wrap(start.time(), window)
@@ -614,9 +617,9 @@ def _meal(rule, proposal, zone) -> RuleResult:
         triggered = _spans(start, end, window) and (length > 6 if ">6" in consequence else True)
     if not triggered:
         return _result(rule, "PASS", None, f"{rule.rule_id} meal condition not met", None, rule.value_num)
-    inside = _break_minutes_inside(proposal, zone, window)
+    inside = _longest_break_in_window(proposal, zone, window)
     ok = inside >= rule.value_num
-    return _result(rule, "PASS" if ok else "FAIL", None, f"{rule.rule_id} break inside window {inside} bound >= {rule.value_num}", None, rule.value_num)
+    return _result(rule, "PASS" if ok else "FAIL", None, f"{rule.rule_id} longest contiguous break inside window {inside} bound >= {rule.value_num}", None, rule.value_num)
 
 
 def _permitted_roles(rule) -> frozenset[str]:
@@ -850,6 +853,11 @@ def _hours(start, end) -> Decimal:
     return (Decimal((end - start).total_seconds()) / Decimal(3600)).quantize(Decimal("0.01"))
 
 
+def _elapsed_hours(start, end) -> Decimal:
+    """Exact elapsed hours (no rounding), for boundary triggers like s162's "more than six hours"."""
+    return Decimal((end - start).total_seconds()) / Decimal(3600)
+
+
 def _money(amount) -> Decimal:
     return Decimal(amount).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
@@ -941,31 +949,49 @@ def _break_minutes(proposal) -> Decimal:
 
 
 def _midway_break(proposal, zone, required) -> bool:
-    start = proposal.start_at.astimezone(zone)
-    end = proposal.end_at.astimezone(zone)
-    mid = start + (end - start) / 2
-    return any(
-        item.start.astimezone(zone) <= mid <= item.end.astimezone(zone)
-        and _hours(item.start, item.end) * 60 >= required
-        for item in proposal.breaks
-    )
+    """A single break of at least `required` minutes that covers the shift's temporal midpoint.
 
-
-def _break_minutes_inside(proposal, zone, window) -> Decimal:
-    # Returns MINUTES: `window` bounds and `_minutes` are both in minutes, and the caller
-    # (`_meal`) compares the result against `rule.value_num`, which is a minutes threshold
-    # (NY-MEAL-EVENING=20, NY-MEAL-NOON=30, unit=MINUTES). CS-021: an earlier `/60` converted
-    # the span to hours, so a conforming 20/30-minute break scored ~0.4/0.5 and the s162(3)
-    # evening and s162(2) noon meal rules could never pass. Minutes in, minutes out.
-    total = Decimal(0)
+    CS-021 hardening: duration is exact elapsed time (seconds included) clipped to the shift span,
+    so a break that runs past clock-out earns no credit for the overflow and a break entirely
+    outside the shift cannot pass; the midpoint test uses the same clipped interval. s162(4)'s
+    "at a time midway" is read strictly as covering the midpoint — this engine does not widen it
+    to "near" the midpoint, which is why NY-MEAL-EARLY-LATE-START stays VERIFY (that placement
+    latitude is an unsettled statutory edge, not ours to invent).
+    """
+    shift_start = proposal.start_at.astimezone(zone)
+    shift_end = proposal.end_at.astimezone(zone)
+    mid = shift_start + (shift_end - shift_start) / 2
     for item in proposal.breaks:
-        start = item.start.astimezone(zone)
-        end = item.end.astimezone(zone)
-        begin = max(_minutes(start.time()), window[0])
-        finish = min(_minutes(end.time()) + (1440 if end.date() > start.date() else 0), window[1])
-        if finish > begin:
-            total += Decimal(finish - begin)
-    return total
+        lo = max(item.start.astimezone(zone), shift_start)
+        hi = min(item.end.astimezone(zone), shift_end)
+        if lo <= mid <= hi and Decimal((hi - lo).total_seconds()) / Decimal(60) >= required:
+            return True
+    return False
+
+
+def _longest_break_in_window(proposal, zone, window) -> Decimal:
+    """Longest SINGLE contiguous break overlapping the wall-clock `window`, in exact minutes.
+
+    s162(2)/(3) require one meal period of a minimum length, not a sum of scraps: two 10-minute
+    breaks are not a 20-minute meal, so this returns the maximum of the per-break clipped durations,
+    never their total. Each break is clipped to the intersection of (the window on the shift's local
+    start date) and (the proposal's own shift span), so overlapping or duplicated break rows cannot
+    inflate the result, a break on another local date (an overnight fold) contributes nothing, and a
+    break reaching outside the shift earns no credit for the overflow. Duration is exact elapsed
+    seconds, so a 19-minute-59-second break cannot round up to 20 minutes (CS-021 audit).
+    """
+    shift_start = proposal.start_at.astimezone(zone)
+    shift_end = proposal.end_at.astimezone(zone)
+    base_midnight = shift_start.replace(hour=0, minute=0, second=0, microsecond=0)
+    win_start = base_midnight + timedelta(minutes=window[0])
+    win_end = base_midnight + timedelta(minutes=window[1])
+    best = Decimal(0)
+    for item in proposal.breaks:
+        lo = max(item.start.astimezone(zone), win_start, shift_start)
+        hi = min(item.end.astimezone(zone), win_end, shift_end)
+        if hi > lo:
+            best = max(best, Decimal((hi - lo).total_seconds()) / Decimal(60))
+    return best
 
 
 def _day_bounds(proposal, zone, day):

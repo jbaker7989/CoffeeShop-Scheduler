@@ -4,24 +4,29 @@
 (includes CS-022). Scope: the nine `VERIFY` rows and one `ASSUMPTION` row in the canonical
 `Labor_Rules` workbook (`data/coffee_shop_labor_rules.xlsx`).
 
+**Candidate arithmetic:** the baseline workbook has 21 `VERIFIED` + 9 `VERIFY` + 1 `ASSUMPTION` = 31.
+A first pass promoted 3; the Codex audit of that pass reduced it to **1** promotion (`NY-MEAL-EVENING`),
+leaving **8** of the former nine `VERIFY`. Net final state: **22 `VERIFIED` / 8 `VERIFY` / 1
+`ASSUMPTION`**.
+
 Two separate questions are tracked for every row, because they are separate evidence:
 
 1. **Source support** — does the cited primary source say what the rule's *encoded meaning* claims?
 2. **Engine coverage** — does the F10 engine (`compliance/engine.py`) actually *evaluate* that encoded
-   meaning, completely and correctly?
+   meaning, completely and correctly, without inventing an interpretation of an ambiguous edge?
 
-A row is promoted to `verification_status = VERIFIED` **only when both are yes.** A confirmed source
-over a rule the engine cannot (or only partially) evaluate is **not** a verification and the row stays
-`VERIFY` with the exact blocker recorded (here and in the workbook `notes` cell). This is the discipline
-`test/test_cs021_compliance_verification.py::PromotionDiscipline` enforces.
+A row is promoted to `VERIFIED` **only when both are yes.** A confirmed source over a rule the engine
+cannot fully/correctly evaluate is **not** a verification; the row stays `VERIFY` with the exact blocker
+recorded here and in the workbook `notes` cell. `test/test_cs021_compliance_verification.py::PromotionDiscipline`
+enforces the counts and statuses.
 
 ## Outcome summary
 
 | Rule | Decision | Why |
 | --- | --- | --- |
-| `NY-SPREAD-10H` | **VERIFIED** | Source + engine both complete. |
-| `NY-MEAL-EARLY-LATE-START` | **VERIFIED** | Source + engine both complete. |
-| `NY-MEAL-EVENING` | **VERIFIED** (after engine fix) | Source complete; engine fixed in this change (unit bug). |
+| `NY-MEAL-EVENING` | **VERIFIED** | Source (s162(3)) complete; engine fixed to require one contiguous, clipped, exact-second ≥20-min break. |
+| `NY-SPREAD-10H` | VERIFY (blocked) | Source confirmed; premium unsubstantiated (unscoped wage floor, rounded/DST hours, workday dedup). |
+| `NY-MEAL-EARLY-LATE-START` | VERIFY (blocked) | Source confirmed; "at a time midway" placement latitude is an unsettled edge not to be invented. |
 | `NY-CALLIN-HOSP` | VERIFY (blocked) | Engine models only the single-shift 3h floor at the regular rate. |
 | `FED-MINOR-1415-OCCUPATION` | VERIFY (blocked) | Role→duty mapping is a contested, conservative assumption. |
 | `NYC-FWW-CHANGE-PREMIUM` | VERIFY (blocked) | `premium_amount` tier string is unevaluable; engine raises. |
@@ -32,169 +37,146 @@ over a rule the engine cannot (or only partially) evaluate is **not** a verifica
 
 ---
 
-## Verified rows
-
-### NY-SPREAD-10H — spread of hours
-- **Source:** 12 NYCRR § 146-1.6 (NY DOL Hospitality Industry Wage Order, Part 146). URL:
-  https://forms.labor.ny.gov/WP/CR146.pdf (official DOL text, HTTP 200). Section also mirrored at
-  law.cornell.edu/regulations/new-york/12-NYCRR-146-1.6.
-- **Applicable version / interval:** Part 146 current wage order; `effective_from = 2026-01-01`,
-  unbounded `effective_to`.
-- **Affected workers / establishment:** all employees of restaurants and all-year hotels, **regardless of
-  the employee's regular rate of pay** (Part 146 coverage is rate-independent — the point the row's note
-  asked to confirm).
-- **Trigger / outcome:** when the spread (first clock-in to last clock-out of the workday, **including
-  unpaid gaps**) is **strictly greater than 10 hours**, the employee is owed **one additional hour of pay
-  at the basic minimum hourly wage** (not the regular/tipped rate), once per employee per day.
-- **Source supports:** strict >10 trigger ✔; span = first-to-last incl. gaps ✔ (DOL/guidance worked
-  example: 7–10 a.m. + 7–10 p.m. = 6h worked, 15h spread, premium owed); premium at basic minimum wage,
-  not regular rate ✔; rate-independent applicability ✔.
-- **Engine coverage:** `span_hours`/`TRIGGER_WHEN_GT` handler computes earliest-to-latest across the day's
-  shifts, fires on `> value_num`, prices `_money(wage_floor)` (the `rate >=` basic-minimum rule), not the
-  regular rate. Complete.
-- **Workbook delta:** `verification_status VERIFY→VERIFIED`, `verified_on→2026-11-28`,
-  `source_url dol.ny.gov/minimum-wage → forms.labor.ny.gov/WP/CR146.pdf`.
-- **Tests:** `test_cs021_compliance_verification.py::SpreadOfHours` (AC1) — over/exactly-10h, and the
-  gap-counting two-shift case. Thresholds are literal in the test, not read from the workbook.
-
-### NY-MEAL-EARLY-LATE-START — 45-minute midway meal
-- **Source:** NY Labor Law § 162(4). URL: https://www.nysenate.gov/legislation/laws/LAB/162 (official NY
-  Senate codified text; read 2026-11-28 — note a bare `curl` gets a 403 anti-bot response, the page is
-  live in a browser/fetch).
-- **Verbatim (§162(4)):** a person "employed for a period or shift of more than six hours starting between
-  the hours of one o'clock in the afternoon and six o'clock in the morning" gets "at least sixty minutes
-  … when employed in or in connection with a factory, and **forty-five minutes** … when employed in or in
-  connection with a **mercantile or other establishment**," taken "at a time **midway** between the
-  beginning and end of such employment."
-- **Establishment:** a coffee shop is a mercantile/other establishment → **45 minutes** is the correct
-  figure (resolves the row's "45 vs 60" note — 60 is the factory figure, not ours).
-- **Source supports:** >6h trigger ✔; start window 13:00–06:00 ✔; 45-min duration for non-factory ✔;
-  "midway" placement ✔.
-- **Engine coverage:** `_meal` `start `-prefixed branch with `midway` consequence → `_midway_break`
-  requires a break spanning the shift midpoint of ≥ `value_num` minutes. Complete.
-- **Workbook delta:** status→VERIFIED, verified_on→2026-11-28, `source_url https://dol.ny.gov/ → §162`.
-- **Tests:** `::MidwayMeal` (AC2) — midway pass, start-of-shift 45-min fail, 6h no-trigger.
+## Verified row
 
 ### NY-MEAL-EVENING — additional 20-minute evening meal
-- **Source:** NY Labor Law § 162(3). Same URL as above.
+- **Source:** NY Labor Law § 162(3). URL: https://www.nysenate.gov/legislation/laws/LAB/162 (official NY
+  Senate codified text; read 2026-11-28 — a bare `curl` gets a 403 anti-bot response, the page is live in
+  a browser/fetch).
+- **Applicable version / interval:** current codified § 162; rule `effective_from = 2026-01-01`, unbounded.
+- **Affected workers / establishment:** non-factory (mercantile/other) employees; a coffee shop qualifies.
 - **Verbatim (§162(3)):** a person "employed for a period or shift starting before eleven o'clock in the
   morning and continuing later than seven o'clock in the evening" gets "an additional meal period of at
   least **twenty minutes between five and seven o'clock in the evening**."
-- **Source supports:** trigger = start before 11:00 **and** end after 19:00 ✔; ≥20 min ✔; window 17:00–
-  19:00 ✔. (No ">6h" condition — correctly absent from the engine's evening branch.)
-- **Engine coverage:** `_meal` "before 11:00 to after 19:00" branch → `_break_minutes_inside(window)`
-  compared to `value_num`. **This revealed a defect:** `_break_minutes_inside` returned *hours*
-  (`/60`) but is compared to a *minutes* threshold (20), so a conforming 20/25-min break scored ~0.4 and
-  the rule could **never pass** — and the already-`VERIFIED` `NY-MEAL-NOON` (30 min) shared the same
-  branch. **Fixed in this change** (`compliance/engine.py::_break_minutes_inside` now returns minutes).
-- **Workbook delta:** status→VERIFIED, verified_on→2026-11-28, source_url→§162.
-- **Tests:** `::EveningMeal` (AC3) — 25-min inside-window pass, noon break fail, day-not-spanning
-  no-trigger. The engine fix has a failing-first test in this class.
+- **Source supports:** trigger = start before 11:00 **and** end after 19:00 ✔; **one** meal period of ≥20
+  min ✔; window 17:00–19:00 ✔. "A meal period" is singular/contiguous by plain meaning — there is **no**
+  placement ambiguity (unlike §162(4)'s "midway").
+- **Engine coverage:** `_meal` "before 11:00 to after 19:00" branch → `_longest_break_in_window`. The
+  **Codex audit** found the prior `_break_minutes_inside` *summed* break durations, so two 10-min breaks,
+  overlapping/duplicate rows, or a wrong-local-date break could forge a PASS. **Fixed:** the handler now
+  returns the **longest single** break clipped to the intersection of (the window anchored to the shift's
+  local start date) and (the proposal's own shift span), in **exact elapsed seconds** (no minute
+  rounding). Two scraps no longer sum; duplicates do not inflate; a 19m59s break fails. The shipped
+  `NY-MEAL-NOON` (30 min) shares this handler and is covered by a regression test.
+- **Workbook delta:** `verification_status VERIFY→VERIFIED`, `verified_on→2026-11-28`,
+  `source_url https://dol.ny.gov/ → §162`.
+- **Tests:** `::EveningMeal` (AC1) — contiguous pass, non-contiguous/duplicate/cross-date/clipped fails,
+  exact-second boundary; `::NoonMealRegression` — contiguous 30-min pass, split 15+15 fail.
 
 ---
 
 ## Blocked rows (stay VERIFY — exact blockers)
 
+### NY-SPREAD-10H — spread of hours  *(demoted by the audit)*
+- **Source:** 12 NYCRR § 146-1.6 (NY DOL Hospitality Wage Order, Part 146). URL:
+  https://forms.labor.ny.gov/WP/CR146.pdf (official DOL text, HTTP 200). **Source is confirmed:** spread
+  (first clock-in to last clock-out, including gaps) strictly > 10h ⇒ **one extra hour at the basic
+  minimum wage**, applicable to **all** restaurant/all-year-hotel employees **regardless of pay rate**.
+- **Engine coverage gap (why it stays VERIFY):** the premium is **not substantiated**. (1) `_read_snapshot`
+  derives `wage_floor` as the **unscoped max** of every `rate >=` rule — no effective-date or jurisdiction
+  filter, so a future-dated or foreign minimum could set the premium. (2) `_hours` rounds to 0.01h on wall
+  time (DST-sensitive). (3) The **one-premium-per-employee-per-workday** span identity (dedup across split
+  shifts within a workday) is unresolved. Closing these needs a supported workday definition + a
+  date/scope-correct basic-minimum floor + tests. **Blocker.** (Current behavior documented by `::SpreadBehaviorUnverified`, AC6.)
+
+### NY-MEAL-EARLY-LATE-START — 45-minute midway meal  *(demoted by the audit)*
+- **Source:** NY Labor Law § 162(4). **Confirmed:** a non-factory shift of **more than six hours** starting
+  between **13:00 and 06:00** needs **45 minutes** ("sixty minutes … factory, and forty-five minutes …
+  mercantile or other establishment") "at a time **midway** between the beginning and end." 45 (mercantile)
+  vs 60 (factory) is resolved for a coffee shop.
+- **Engine coverage gap (why it stays VERIFY):** the engine requires a single break to cover the **exact**
+  temporal midpoint. § 162(4)'s "**at a time midway**" carries placement latitude (how far off-center is
+  still "midway"?) that the statute/DOL does not quantify; resolving it to exact-midpoint containment would
+  be **inventing** the interpretation. `_midway_break` has been **hardened** (exact elapsed seconds, clipped
+  to the shift span, out-of-shift breaks not credited) so the engine is correct *once* the placement rule is
+  settled, but the row stays `VERIFY` until then. **Blocker.** (Hardening pinned by `::MidwayMealHardening`, AC2.)
+
 ### NY-CALLIN-HOSP — call-in / reporting pay
-- **Source:** 12 NYCRR § 146-1.5 (Part 146). Restaurant/all-year hotel call-in pay.
-- **What the source requires:** call-in pay floors of **three hours for one shift, six hours for two
-  shifts, and eight hours for three shifts** (whichever is *less* than the hours in the regularly
-  scheduled shift), and the unworked "call-in pay" **balance is paid at the basic minimum hourly rate**,
-  not the employee's regular rate.
-- **Engine coverage gap:** the `hours_paid_min >= 3` handler models only the **single-shift 3h floor** and
-  prices the whole amount at the employee's **regular `hourly_rate`**. The 6h/8h multi-shift floors and
-  the split "attendance at regular rate / balance at basic minimum" structure are unmodeled → materially
-  incomplete. **Blocker.**
+- **Source:** 12 NYCRR § 146-1.5. Floors of **3h/one shift, 6h/two shifts, 8h/three shifts** (whichever is
+  *less* than the regularly scheduled hours), with the unworked **balance paid at the basic minimum rate**.
+- **Engine coverage gap:** the `hours_paid_min >= 3` handler models only the **single-shift 3h floor** priced
+  at the employee's **regular rate**. Multi-shift floors and the split attendance/balance rate are unmodeled.
+  **Blocker.**
 
 ### FED-MINOR-1415-OCCUPATION — 14–15 permitted-occupation restriction
-- **Source:** 29 CFR § 570.34 (permitted) and § 570.33 (prohibited), read via law.cornell.edu/cfr/text/29/.
-- **What the source says:** § 570.34(d)–(f) **permit** "cashiering, selling…", "price marking…, bagging
-  and carrying out customers' orders" → **Register is clearly permitted.** § 570.33(e) **prohibits**
-  operating power-driven "food slicers, food grinders, food choppers, food processors, food cutters, and
-  food mixers." **But** § 570.34(i) **permits** kitchen machines "such as but not limited to dishwashers,
-  toasters, dumbwaiters, popcorn poppers, milk shake blenders, **coffee grinders, automatic coffee
-  machines**." The two paragraphs are in tension for espresso/coffee equipment; § 570.34's intro says its
-  permissions do not override § 570.33's prohibitions.
-- **Engine coverage / scope gap:** the engine faithfully evaluates an allow-list (`role_eligibility`), and
-  Register is sound. The **Barista = barred** classification ("Espresso = power-driven machinery") rests on
-  a **contested** reading that § 570.34(i)'s permitted "automatic coffee machines" partly undercuts, and a
-  role title is **not** evidence an employee performs only permitted duties. The `Register`-only list is a
-  **conservative local duty restriction** (being stricter than federal law is lawful), not a verified
-  encoding of the full federal permitted-occupation set. **Blocker** per the plan's explicit caution. The
-  engine behavior itself is correct and already tested (`test_labor_compliance.py` F10.ac15).
+- **Source:** 29 CFR § 570.34 (permitted) / § 570.33 (prohibited), via law.cornell.edu/cfr/text/29/.
+  § 570.34(d)–(f) **permit** cashiering, price marking, "bagging and carrying out customers' orders" →
+  **Register permitted.** § 570.33(e) **prohibits** power-driven "food grinders"; **but** § 570.34(i)
+  **permits** kitchen machines "such as but not limited to … milk shake blenders, **coffee grinders,
+  automatic coffee machines**." The two are in tension for espresso/coffee equipment.
+- **Engine coverage / scope gap:** the engine faithfully evaluates an allow-list and Register is sound, but
+  **Barista = barred** rests on a contested reading, and a role title is not proof an employee performs only
+  permitted duties. The `Register`-only list is a **conservative local duty restriction**, not a verified
+  encoding of the full federal set. **Blocker** per the plan's explicit caution. (Allow-list behavior tested
+  under F10.ac15.)
 
 ### NYC-FWW-CHANGE-PREMIUM — schedule-change premium
-- **Source:** NYC Admin Code § 20-1222 (Fair Workweek, fast food); DCWP guidance
-  (nyc.gov/assets/dca/…/FAQs-FairWorkweek-FastFood.pdf).
-- **Engine coverage gap:** `metric = premium_amount`, `unit = USD`, `value_text = "Tiered $10–$75 by
-  notice window and change type"`. The engine **raises `ComplianceConfigError`** for `premium_amount`
-  ("premium tiers are prose; refusing to invent an amount") — correct fail-closed behavior, but it means
-  the rule is **unevaluable** as written. Must be split into one structured row per tier with a modeled
-  amount before it can be verified. **Blocker.** (Pinned by AC4 test.)
+- **Source:** NYC Admin Code § 20-1222; DCWP fast-food guidance.
+- **Engine coverage gap:** `metric = premium_amount`, `value_text = "Tiered $10–$75 …"` → the engine
+  **raises `ComplianceConfigError`** (correct fail-closed) but is therefore **unevaluable**. Must be split
+  into one structured row per tier with a modeled amount. **Blocker.** (AC3 test.)
 
 ### NYC-FWW-CLOPEN — clopening rest / premium
-- **Source:** NYC Admin Code § 20-1231. **Verbatim effect:** unless the employee **requests or consents in
-  writing**, no fast food employer shall require two shifts with **fewer than 11 hours** between them when
-  the first ends the prior calendar day or spans two days; **"The fast food employer shall pay the
-  employee $100 for each instance that the employee works such shifts."** DCWP rules define this "$100
-  Clopening premium" per clopening worked. The $100 is owed **per instance regardless of consent** —
-  consent removes the prohibition on *requiring* the shift, not the payment. (Some secondary summaries say
-  otherwise; the code text and DCWP rules control.)
-- **Engine coverage gap:** modeled as `rest_hours_between_shifts >= 11` returning PASS/FAIL with **no $100
-  premium priced**, and `waivable_by_consent = TRUE` + `enforcement = SOFT_COST` means a general written
-  consent would flip the row to a clean "waived" PASS and **suppress the premium entirely** — exactly the
-  plan's "general consent must not suppress a premium" hazard. **Blocker** until the $100 premium is a
-  priced outcome and consent cannot suppress it.
+- **Source:** NYC Admin Code § 20-1231. "The fast food employer **shall pay the employee $100 for each
+  instance** that the employee works such shifts" — owed **per instance regardless of consent**; written
+  consent removes the prohibition on *requiring* the shift, not the payment.
+- **Engine coverage gap:** modeled as `rest_hours_between_shifts >= 11` PASS/FAIL with **no $100 premium
+  priced**, and `waivable_by_consent = TRUE` + `SOFT_COST` means a general written consent would flip the
+  row to a "waived" PASS and **suppress the premium** — the plan's named hazard. **Blocker.**
 
 ### NYC-ESSTA-NO-REPLACE — no-replacement prohibition
-- **Source:** NYC Earned Safe and Sick Time Act (Admin Code ch. 8) + DCWP Paid Safe and Sick Leave rules /
-  Final Rule. Confirmed: an employer **may not require an employee to search for or find a replacement**
-  to cover hours taken as safe or sick leave.
-- **Engine coverage / scope gap:** the `process` handler faithfully blocks "require employee to find
-  cover," but `_trigger_ok` fires it **only when `call_out_reason == "sick"`**. ESSTA covers **safe
-  time** too (domestic-violence/family-care safe reasons); a safe-time call-out that demanded a
-  replacement would not be caught. The encoded prohibition is accurate; its **trigger scope is narrower
-  than the Act** → promoting would overclaim scope. **Blocker** until the trigger covers all protected
-  reasons. (Engine behavior for the sick case is already tested — F10.ac9.)
+- **Source:** NYC Earned Safe and Sick Time Act + DCWP rules. Confirmed: an employer **may not require** an
+  employee to search for or find a replacement to cover hours taken as **safe or sick** leave.
+- **Engine coverage / scope gap:** `_trigger_ok` fires only when `call_out_reason == "sick"`; **safe-time**
+  call-outs are unmodeled, so the encoded trigger is narrower than the Act. **Blocker.** (Sick case tested
+  under F10.ac9.)
 
 ### NYC-FPC-COVERAGE — Food Protection Certificate coverage
-- **Source:** NYC Health Code Article 81 (§ 81.15). Requires a **supervisor holding a Food Protection
-  Certificate** to be **on the premises and supervising during all hours of operation**.
+- **Source:** NYC Health Code Article 81 (§ 81.15): a **supervisor holding** a Food Protection Certificate
+  must be **on the premises and supervising during all hours of operation**.
 - **Engine coverage / scope gap:** `certified_staff_on_site >= 1` checks only that the **evaluated crew**
-  contains **≥1 cert-holder** — not that the holder is the **supervisor**, and not that coverage is
-  continuous across **all open hours** (that staffed-hour continuity is the solver's `COV-FPC` coverage
-  assumption, which is statutorily distinct from the per-shift headcount). The CS-022 date-coverage note:
-  the rule's `effective_from = 2026-01-01` is unbounded, so a coverage window inside it is spanned; the
-  gate's effective-date reconciliation is unaffected by this change. **Blocker.** Because this stays
-  `VERIFY`, the **F26/CS-022 coverage↔law gate correctly stays fail-closed** for the `COV-FPC` LAW
-  citation — CS-022 is **not** activated by this change (its own requirements are not demonstrated).
+  contains **≥1 cert-holder** — not the **supervisor** role, and not **continuous** open-hours coverage (the
+  solver's `COV-FPC` staffed-hour assumption, statutorily distinct). The rule's `effective_from = 2026-01-01`
+  is unbounded, so a coverage window within it is spanned; this change does not alter the CS-022 date
+  reconciliation. **Blocker.** Because this stays `VERIFY`, the **F26/CS-022 coverage↔law gate correctly
+  stays fail-closed** for the `COV-FPC` LAW citation — CS-022 is **not** activated by this change.
 
 ---
 
 ## Assumption row (kept)
 
 ### NY-TIPCREDIT-EXCLUDED — tip credit not modeled
-- **Source / status:** Product design decision, not a statute. 12 NYCRR Part 146 **permits** a tip credit
-  for hospitality employees subject to notice and tip-tracking; the product chooses to model **full
-  applicable basic wages with no tip-credit offset**.
-- **Consequence:** labor-cost estimates are **conservative (higher)** than a tip-credited payroll would be;
-  it does **not** imply a statewide ban on tip credits. Adding tip credits later would require modeling
-  the § 146-1.3 tip-credit notice, tipped-occupation classification, and tip records.
-- **Decision:** keep `ASSUMPTION`; `enforcement = PAY_ONLY` so it never binds a schedule. No promotion.
+- **Status:** product design decision, not a statute. Part 146 **permits** a tip credit subject to notice +
+  tip tracking; the product models **full basic wages with no tip-credit offset** → labor-cost estimates are
+  **conservative (higher)**, **not** a statewide ban. Keep `ASSUMPTION` (`enforcement = PAY_ONLY`, never binds).
 
 ---
 
 ## Deployment / data notes
-- **Update path:** `data/apply_cs021_verification.py` — deterministic, cell-scoped, idempotent (re-run =
-  byte-for-byte no-op; refuses to run if a "blocked" row is not `VERIFY`). It is the only thing that edited
-  the workbook; no bytes were blindly normalized.
-- **Fresh vs. seeded DBs:** the canonical demo DB is (re)seeded from this workbook by
-  `scripts/etl_excel_to_postgres.py` (`maven-demo`), then `scripts/seed_rule_templates.py` backfills
-  `labor_rule_templates`. A **fresh** bootstrap (migrate → ETL → seed) picks up the new statuses
-  automatically. An **already-seeded** DB needs the ETL re-run (or an equivalent bounded `UPDATE` of
-  `labor_rules.verification_status/verified_on/source_url/notes` for the four changed rows) under the
-  owner/migrator role; **tenant overrides** of these rows (tenant-local `labor_rules`) are not touched by a
-  template/maven-demo reseed and must be migrated deliberately if desired. These DB steps are **not run
-  here** — Codex owns validations and publishing.
-- **Engine fix:** `compliance/engine.py::_break_minutes_inside` unit bug (hours→minutes). Affects
-  `NY-MEAL-EVENING` and the previously-shipped `NY-MEAL-NOON`; both now evaluate correctly.
+- **Workbook update path:** `data/apply_cs021_verification.py` — deterministic, cell-scoped, **idempotent**
+  (re-run = byte-for-byte no-op) and **declarative** (forces the eight blocked rows back to `VERIFY` and
+  clears `verified_on`, so a prior over-promotion is corrected, not just a fresh workbook annotated). It is
+  the only thing that edited the workbook; no bytes were blindly normalized.
+- **Fresh vs. seeded DBs.** The canonical demo DB is (re)seeded from this workbook by
+  `scripts/etl_excel_to_postgres.py` (`maven-demo`). The ETL **upserts** (`ON CONFLICT … DO UPDATE`), so a
+  **re-run updates** the existing maven-demo `labor_rules` metadata (status/`verified_on`/`source_url`/`notes`).
+  A **fresh** bootstrap (migrate → ETL → seed → refresh) picks up the new state automatically.
+- **Template upgrade path (the audit gap).** `scripts/seed_rule_templates.py` seeds
+  `labor_rule_templates` with `ON CONFLICT DO NOTHING`, so an **existing install's template rows are NOT
+  refreshed** by a re-seed — new-tenant onboarding (migration 0016's provisioning) would keep handing out the
+  stale pre-CS-021 metadata. Added **`seed_rule_templates.py --update-canonical`** (`refresh_canonical_templates`):
+  a bounded, **rerunnable** `UPDATE` of the `NY-STATE+NYC` canonical template rows from the current maven-demo
+  `labor_rules`, **guarded** so it only touches rows whose **structural** columns (metric/operator/value/unit/
+  enforcement/priority) still match canonical — a tenant-local fork or a deliberate policy override of a
+  template row is **preserved**, not clobbered — and it only rewrites rows whose metadata actually changed
+  (idempotent). Documented bootstrap order for an upgrade: `alembic upgrade head` → ETL (re-run) →
+  `seed_rule_templates.py` (inserts any new rule) → `seed_rule_templates.py --update-canonical` (refresh
+  metadata). **Not run here** — Codex owns DB execution/publishing; the disposable-DB tests below are gated.
+- **Tenant overrides:** tenant-local `labor_rules` rows are per-tenant and are **not** touched by a
+  template/maven-demo reseed; migrate them deliberately if desired.
+- **Disposable DB integration tests** (`test/test_cs021_template_upgrade_db.py`, gated on `DATABASE_URL` +
+  `CS061B_DATABASE_INTEGRATION`, never pointed at a shared DB): clean-seed row identity; an old (pre-CS-021)
+  template row is upgraded by `--update-canonical`; a structurally-overridden template row is **preserved**.
+- **Engine fixes (Codex audit):** `_longest_break_in_window` (contiguous, clipped, exact-second; replaces the
+  summing `_break_minutes_inside`), `_midway_break` (exact seconds, clipped to shift), and `_meal`'s ">6
+  hours" trigger now uses exact elapsed hours (`_elapsed_hours`).

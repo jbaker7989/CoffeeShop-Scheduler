@@ -340,14 +340,16 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 
 ### CS-021 — Compliance verification pass
 - **Feature:** [F19](./FEATURES.md) · **Priority:** P1 (gate before any "legally accurate" demo) · **Size:** M
-- **Status:** Not started (21/31 rules already VERIFIED)
+- **Status:** In progress — partial (after Codex audit). Baseline candidate: 21 `VERIFIED` + 9 `VERIFY` + 1 `ASSUMPTION` = 31; a first pass promoted 3, the audit reduced it to **1** (`NY-MEAL-EVENING`). Net: **22 `VERIFIED` / 8 `VERIFY` / 1 `ASSUMPTION`**. Verified increment lives in the child worktree; **not pushed/published** (Codex runs the suite and publishes). See [`docs/compliance/CS-021-evidence-matrix.md`](./docs/compliance/CS-021-evidence-matrix.md).
 - **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
 - **Description:** Close the 9 `VERIFY` rows + 1 `ASSUMPTION` against primary sources (not memory).
 - **Detailed specifications:**
   - Verify: `NY-SPREAD-10H`, `NY-MEAL-EARLY-LATE-START`, `NY-MEAL-EVENING`, `NY-CALLIN-HOSP`, `FED-MINOR-1415-OCCUPATION`, `NYC-FWW-CHANGE-PREMIUM`, `NYC-FWW-CLOPEN`, `NYC-ESSTA-NO-REPLACE`, `NYC-FPC-COVERAGE`.
   - `NY-TIPCREDIT-EXCLUDED` (assumption): attach a source or a written design-decision rationale.
-  - Per rule: open the cited statute/regulation, confirm values (45-min midway, 20-min evening, 3-hr call-in floor, ESSTA cover wording, FPC requirement), set `verification_status` + `verified_on`, fix any non-resolving `source_url`.
-  - Gates CS-013c and any demo claiming legal accuracy.
+  - Per rule: open the cited statute/regulation, confirm values, set `verification_status` + `verified_on`, fix any non-resolving `source_url`. **Promote only when the encoded meaning is both source-supported AND fully/correctly engine-evaluable** (no invented statutory interpretation of ambiguous edges).
+  - Done so far: `NY-MEAL-EVENING` promoted (s162(3)); engine hardened (contiguous/clipped/exact-second meal windows, `_midway_break`, `_elapsed_hours`); 8 rows stay `VERIFY` with exact blockers in the workbook `notes`; `labor_rule_templates` refresh path added for existing installs (`seed_rule_templates.py --update-canonical`) + disposable-DB tests.
+  - Remaining blockers (exact IDs): `NY-SPREAD-10H` (unscoped wage floor, rounded/DST hours, workday dedup), `NY-MEAL-EARLY-LATE-START` (midway placement latitude), `NY-CALLIN-HOSP` (multi-shift floors + basic-min balance rate), `FED-MINOR-1415-OCCUPATION` (contested espresso classification; role≠duties), `NYC-FWW-CHANGE-PREMIUM` (unstructured premium tiers), `NYC-FWW-CLOPEN` ($100 premium + consent suppression), `NYC-ESSTA-NO-REPLACE` (safe-time trigger), `NYC-FPC-COVERAGE` (supervisor role + all-hours coverage).
+  - Gates CS-013c and any demo claiming legal accuracy. **CS-022 stays unactivated while `NYC-FPC-COVERAGE` is `VERIFY`.**
 
 ### CS-022 — Coverage↔Law reconciliation CI check
 - **Feature:** [F26](./FEATURES.md) · **Priority:** P1 · **Size:** XS
@@ -358,6 +360,7 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
   - CI/pre-commit test: any `Coverage_Rules` row marked `LAW` whose legal rule isn't `VERIFIED` fails (depends on CS-021).
   - Flag effective-date conflicts between a coverage constraint and its legal rule.
   - Required CI activation awaits CS-021 and a passing canonical run. In `maven-demo`, `NYC-FPC-COVERAGE` is `VERIFY` and starts on 2026-01-01, leaving the earlier portion of the unbounded `COV-FPC` validity uncovered.
+  - **CS-021 status (2026-11-28):** `NYC-FPC-COVERAGE` remains `VERIFY` (supervisor-role + all-hours-coverage blockers), so the gate stays **fail-closed** and CS-022 is **not** activated. Do not enable the CI gate until `NYC-FPC-COVERAGE` is `VERIFIED` and the canonical `coverage_law_gate` run passes.
 
 ---
 
@@ -2416,8 +2419,8 @@ closing regression evidence.
 | CS-018c | F14 | P2 | S | Not started |
 | CS-019 | F16 | P2 | M | Not started |
 | CS-020 | F15 | P2 | M | Not started |
-| CS-021 | F19 | P1 | M | Not started |
-| CS-022 | F26 | P1 | XS | Blocked on CS-021 — standalone check and synthetic tests available |
+| CS-021 | F19 | P1 | M | In progress — partial (1/9 promoted after audit: `NY-MEAL-EVENING`; 8 VERIFY + 1 ASSUMPTION; meal-window engine fix; template-refresh path). Not published. |
+| CS-022 | F26 | P1 | XS | Blocked on CS-021 — `NYC-FPC-COVERAGE` still `VERIFY`, gate stays fail-closed / unactivated |
 | CS-023 | F27 | P2 | M | Not started |
 | CS-024 | F28 | P2 | S | Not started |
 | CS-025 | F17 | P3 | S | Not started |
