@@ -413,7 +413,7 @@ class PromotionDiscipline(unittest.TestCase):
 
     # spec: F19.ac4 — the other eight stay VERIFY with a documented blocker and no verified_on.
     def test_blocked_rules_stay_verify_with_documented_blocker(self):
-        self.assertEqual(len(STAY_VERIFY), 8)
+        self.assertEqual(len(STAY_VERIFY), 7)
         for rid in STAY_VERIFY:
             row = self.rows[rid]
             self.assertEqual(row["verification_status"], "VERIFY", rid)

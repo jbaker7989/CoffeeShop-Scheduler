@@ -26,13 +26,15 @@ import openpyxl
 VERIFIED_ON = date(2026, 11, 28)  # CS-021 evidence-pass retrieval/verification date.
 
 # rule_id -> primary-source URL. ONLY rules whose encoded meaning is both source-supported AND
-# fully evaluable by the F10 engine are promoted. After the Codex audit (2026-11-28) that is just
-# NY-MEAL-EVENING: s162(3)'s "at least twenty minutes between five and seven o'clock" has no
-# placement ambiguity, and the engine now requires one contiguous clipped >=20-min break. Evidence
-# per rule is in docs/compliance/CS-021-evidence-matrix.md.
+# fully evaluable by the F10 engine are promoted. Round 2 (audit) promoted NY-MEAL-EVENING. Round 3
+# (CS-021 reopen) adds NYC-ESSTA-NO-REPLACE: DCWP confirms the no-replacement prohibition covers safe
+# AND sick AND prenatal leave, and the engine now triggers on a typed, cause-free protected_leave
+# signal (not just a 'sick' reason). Evidence per rule is in docs/compliance/CS-021-evidence-matrix.md.
 PROMOTE = {
     # NY Labor Law s162(3): start before 11:00 and end after 19:00 -> extra 20-min meal in 17:00-19:00.
     "NY-MEAL-EVENING": "https://www.nysenate.gov/legislation/laws/LAB/162",
+    # NYC Paid Safe and Sick Leave: employer may not require the employee to find a replacement.
+    "NYC-ESSTA-NO-REPLACE": "https://www.nyc.gov/site/dca/about/paid-sick-leave-FAQs.page",
 }
 
 # rule_id -> {url?, note}. Rows that STAY VERIFY with a documented blocker. The script forces each
@@ -93,20 +95,12 @@ BLOCKERS = {
     },
     "NYC-FWW-CLOPEN": {
         "url": None,
+        "waivable_by_consent": False,  # round 3: generic consent must not remove the clopening pay (CS-021g).
         "note": (
-            "BLOCKER (CS-021): NYC Admin Code 20-1231 owes a $100 premium for EACH sub-11h clopening REGARDLESS "
-            "of written consent; the engine models only a rest>=11h PASS/FAIL and prices no premium, and "
-            "waivable_by_consent=TRUE risks a general consent suppressing the premium. Stays VERIFY until the "
-            "$100 premium is modeled and consent cannot suppress it."
-        ),
-    },
-    "NYC-ESSTA-NO-REPLACE": {
-        "url": None,
-        "note": (
-            "The no-replacement prohibition is confirmed (NYC DCWP Paid Safe and Sick Leave / ESSTA Final Rule). "
-            "BLOCKER (CS-021): the engine triggers only on call_out_reason='sick', but ESSTA covers safe AND sick "
-            "time; safe-time call-outs are unmodeled, so the encoded scope is narrower than the Act. Stays VERIFY "
-            "until the trigger covers all ESSTA-protected reasons."
+            "BLOCKER (CS-021g): NYC Admin Code 20-1231 owes a $100 premium for EACH sub-11h clopening REGARDLESS "
+            "of written consent. Round 3 set waivable_by_consent=FALSE so a generic consent waiver can no longer "
+            "suppress the obligation (consent cannot remove pay). Stays VERIFY until the $100 premium itself is "
+            "modeled as a priced obligation with a stable pair identity and pair-worked evidence."
         ),
     },
     "NYC-FPC-COVERAGE": {
@@ -130,7 +124,7 @@ def apply(workbook: Path) -> int:
     sheet = book["Labor_Rules"]
     header = [cell.value for cell in next(sheet.iter_rows(min_row=1, max_row=1))]
     col = {name: header.index(name) + 1 for name in (
-        "rule_id", "verification_status", "verified_on", "source_url", "notes",
+        "rule_id", "verification_status", "verified_on", "source_url", "notes", "waivable_by_consent",
     )}
 
     changed = 0
@@ -151,6 +145,8 @@ def apply(workbook: Path) -> int:
             changed += _set(sheet, row, col["notes"], spec["note"])
             if spec["url"] is not None:
                 changed += _set(sheet, row, col["source_url"], spec["url"])
+            if "waivable_by_consent" in spec:
+                changed += _set(sheet, row, col["waivable_by_consent"], spec["waivable_by_consent"])
 
     missing = (set(PROMOTE) | set(BLOCKERS)) - seen
     if missing:

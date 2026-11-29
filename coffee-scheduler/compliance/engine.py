@@ -105,6 +105,11 @@ class Proposal:
     crew: list[CrewMember] | None = None
     crew_complete: bool = False
     call_out_reason: str | None = None
+    # Typed protected-leave applicability from the owning call-out/leave workflow (NYC ESSTA covers
+    # safe AND sick AND prenatal leave). True = this absence is protected leave; False = ordinary
+    # (non-protected) change; None = unknown. Kept free of the sensitive cause on purpose — the engine
+    # never needs, stores, or emits why the leave is protected, only that it is.
+    protected_leave: bool | None = None
     requires_employee_to_find_cover: bool = False
     sent_home: bool = False
     posted_on: date | None = None
@@ -522,8 +527,11 @@ def _judge_rule(rule, snapshot, proposal, zone, shift_day) -> RuleResult:
         cost = _money(paid * snapshot.employee.hourly_rate)
         return _result(rule, "PREMIUM", cost, f"{rule.rule_id} call-in pay {paid}h x rate", None, rule.value_num)
     if key == ("process", "", "PROCESS"):
+        # Employer may not require the employee to find cover as a condition of protected leave.
+        # A voluntary worker-initiated swap does not set this flag, so it is not a violation. The
+        # reason text is category-neutral: it never names the leave cause.
         if proposal.requires_employee_to_find_cover:
-            return _result(rule, "FAIL", None, f"{rule.rule_id} sick employee cannot be required to find cover", None)
+            return _result(rule, "FAIL", None, f"{rule.rule_id} employee on protected leave cannot be required to find cover", None)
         return _result(rule, "PASS", None, f"{rule.rule_id} cover search stays with the agent", None)
     if key == ("certified_staff_on_site", ">=", "HEADCOUNT"):
         holders = [member for member in proposal.crew or [] if member.food_protection_cert]
@@ -733,10 +741,24 @@ def _trigger_ok(rule, proposal) -> bool:
     if key == ("hours_paid_min", ">=", "HOURS"):
         return proposal.sent_home
     if key == ("process", "", "PROCESS"):
-        return proposal.call_out_reason == "sick"
+        return _is_protected_leave(proposal)
     if key == ("premium_amount", "", "USD"):
         return proposal.schedule_change
     return True
+
+
+def _is_protected_leave(proposal) -> bool:
+    """Whether this absence is NYC-ESSTA-protected leave (safe, sick, or prenatal).
+
+    The owning call-out/leave workflow supplies `protected_leave` as a typed, cause-free signal. When
+    it is unset (None), the legacy `call_out_reason == "sick"` path is preserved so existing callers
+    keep working. A `protected_leave=False` (an ordinary non-protected change) does not trigger the
+    no-replacement rule, and an unmarked call-out with no sick reason does not trigger it either —
+    the rule binds only where the absence is known to be protected leave.
+    """
+    if proposal.protected_leave is not None:
+        return proposal.protected_leave
+    return proposal.call_out_reason == "sick"
 
 
 def _in_force(rule, day) -> bool:
