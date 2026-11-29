@@ -178,7 +178,7 @@ enforces the counts and statuses.
   stay `VERIFY` only gained blocker `notes`/`source_url` text — informational, not a legality change — so they
   are **not** auto-backfilled into templates; they live in this matrix and the workbook. Upgrade order:
   `alembic upgrade head` → ETL (re-run) → `seed_rule_templates.py` → `seed_rule_templates.py
-  --cs021-template-upgrade`. **Not run here** — Codex owns DB execution/publishing; the disposable-DB tests are gated.
+  --cs021-template-upgrade`. Independent validation on an existing disposable installation promoted one template row on the first run and zero on the second. A fresh installation seeded the verified row directly.
 - **Tenant overrides:** tenant-local `labor_rules` rows are per-tenant and are **not** touched by a
   template/maven-demo reseed; migrate them deliberately if desired.
 - **Disposable DB integration tests** (`test/test_cs021_template_upgrade_db.py`, gated on `DATABASE_URL` +
@@ -193,3 +193,11 @@ enforces the counts and statuses.
   clock window is still materialized in **local** time, then reduced to instants. Weekly hour math (`_hours`,
   `_span_hours`, `_week_hours`) is deliberately **unchanged** — its DST-rounding is part of the `NY-SPREAD-10H`
   blocker, not fixed here.
+
+## Independent validation
+
+- The focused CS-021, F10, rules-admin and CS-022 suite passed 90 tests and 52 subtests with disposable PostgreSQL enabled.
+- A cell-level comparison with the baseline found 13 changes, all in `Labor_Rules` source or verification metadata. Rerunning the workbook updater was a no-op.
+- The canonical CS-022 command exited 1. It reported a date gap before 2026-01-01 and an unverified `NYC-FPC-COVERAGE` rule for the interval beginning 2026-01-01. The check remains gated.
+- The full PostgreSQL suite passed 667 tests and 237 subtests. Four of the six gated skips passed in a separate six-test PgBouncer run. Two optional Collector checks remain skipped.
+- Six migration round-trip tests and all 12 F41 observability tests passed. The call-site scanner and repository static checks also passed.

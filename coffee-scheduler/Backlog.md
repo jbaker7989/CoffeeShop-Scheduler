@@ -340,8 +340,8 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 
 ### CS-021 — Compliance verification pass
 - **Feature:** [F19](./FEATURES.md) · **Priority:** P1 (gate before any "legally accurate" demo) · **Size:** M
-- **Status:** In progress — partial (after Codex audit). Baseline candidate: 21 `VERIFIED` + 9 `VERIFY` + 1 `ASSUMPTION` = 31; a first pass promoted 3, the audit reduced it to **1** (`NY-MEAL-EVENING`). Net: **22 `VERIFIED` / 8 `VERIFY` / 1 `ASSUMPTION`**. Verified increment lives in the child worktree; **not pushed/published** (Codex runs the suite and publishes). See [`docs/compliance/CS-021-evidence-matrix.md`](./docs/compliance/CS-021-evidence-matrix.md).
-- **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Status:** In progress (partial). `NY-MEAL-EVENING` is verified. The workbook has 22 `VERIFIED` rules, 8 `VERIFY` rules and 1 documented `ASSUMPTION`. See the [evidence matrix](./docs/compliance/CS-021-evidence-matrix.md).
+- **Developer:** Claude (implementation and tests), Codex (validation) · **Started:** 2026-11-28
 - **Description:** Close the 9 `VERIFY` rows + 1 `ASSUMPTION` against primary sources (not memory).
 - **Detailed specifications:**
   - Verify: `NY-SPREAD-10H`, `NY-MEAL-EARLY-LATE-START`, `NY-MEAL-EVENING`, `NY-CALLIN-HOSP`, `FED-MINOR-1415-OCCUPATION`, `NYC-FWW-CHANGE-PREMIUM`, `NYC-FWW-CLOPEN`, `NYC-ESSTA-NO-REPLACE`, `NYC-FPC-COVERAGE`.
@@ -2419,7 +2419,7 @@ closing regression evidence.
 | CS-018c | F14 | P2 | S | Not started |
 | CS-019 | F16 | P2 | M | Not started |
 | CS-020 | F15 | P2 | M | Not started |
-| CS-021 | F19 | P1 | M | In progress — partial (1/9 promoted after audit: `NY-MEAL-EVENING`; 8 VERIFY + 1 ASSUMPTION; meal-window engine fix; template-refresh path). Not published. |
+| CS-021 | F19 | P1 | M | In progress (partial). `NY-MEAL-EVENING` verified, eight rules awaiting verification, one documented assumption. |
 | CS-022 | F26 | P1 | XS | Blocked on CS-021 — `NYC-FPC-COVERAGE` still `VERIFY`, gate stays fail-closed / unactivated |
 | CS-023 | F27 | P2 | M | Not started |
 | CS-024 | F28 | P2 | S | Not started |
