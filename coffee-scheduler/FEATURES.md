@@ -789,8 +789,15 @@ new **surfaces** (employee app, publish gate) — never LLM-authored schedules.
      (tenant-local), not "today's" availability (mirrors the F10 as-of discipline).
   3. **AC3** — A time-off request has an auditable approval trail (who/when); approval before the schedule
      is generated removes the employee from that day; a request after publish routes through F74 re-publish.
-  4. **AC4** — Overlapping/contradictory availability rows are rejected at write (GiST exclusion), not
-     silently merged.
+  4. **AC4** — Invalid time bounds and overlapping availability windows are rejected at write.
+     PostgreSQL enforces overlap with a GiST exclusion constraint.
+  5. **AC5** — Staff with an active roster link can read and replace only their own availability
+     within their authenticated tenant.
+  6. **AC6** — Migration `0028` can be downgraded and reapplied, restoring the availability table and
+     its row-level access policies.
+  7. **AC7** — When no explicit availability applies to a shift date, the solver uses the existing
+     availability persona without changing the scheduling model for that date.
+  8. **AC8** — Replacing availability over a bounded date range preserves the patterns outside that range.
 - **Edge / adversarial:** a minor's availability interacts with school-day limits (F10) — the stricter of
   availability and legality wins; a time-off request spanning an already-published shift surfaces the
   conflict rather than silently dropping the shift.

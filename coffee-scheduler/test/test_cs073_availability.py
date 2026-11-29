@@ -53,7 +53,7 @@ class AvailabilityDatabaseTests(unittest.TestCase):
             (tenant, employee, day, start, end, valid_from, valid_to),
         )
 
-    # spec: F72.ac1 — reads, updates and span removal are self-scoped.
+    # spec: F72.ac5 — reads, updates and span removal are self-scoped.
     def test_employee_self_scope(self):
         from data_access.session import open_session_context
 
@@ -84,7 +84,7 @@ class AvailabilityDatabaseTests(unittest.TestCase):
                 "SELECT tenant_id, employee_id FROM employee_availability ORDER BY employee_id",
             ).fetchall())
 
-    # spec: F72.ac1 — absent employee scope denies reads, writes and deletion.
+    # spec: F72.ac5 — absent employee scope denies reads, writes and deletion.
     def test_missing_scope_denies_access(self):
         tenant = self.tenants[0]
         self.insert_window(tenant, 11)
@@ -98,7 +98,7 @@ class AvailabilityDatabaseTests(unittest.TestCase):
         with self.assertRaises(errors.InsufficientPrivilege), self.conn.transaction():
             self.insert_window(tenant, 11, day=1)
 
-    # spec: F72.ac2 — bounds and overlap are enforced by PostgreSQL.
+    # spec: F72.ac4 — bounds and overlap are enforced by PostgreSQL.
     def test_database_checks(self):
         tenant = self.tenants[0]
         self.insert_window(tenant, 11, valid_to=FEB)
@@ -110,7 +110,7 @@ class AvailabilityDatabaseTests(unittest.TestCase):
         self.insert_window(tenant, 11, start=720, end=1440)
         self.insert_window(tenant, 11, valid_from=FEB)
 
-    # spec: F72.ac5 — replacement of a bounded span preserves the dates before and after it.
+    # spec: F72.ac8 — replacement of a bounded span preserves the dates before and after it.
     def test_effective_replacement_and_solver_reads(self):
         from agents.scheduler.inputs import load_employees
         from api.availability import AvailabilityQuery, AvailabilityReplacement

@@ -30,26 +30,32 @@ def _require_seed(coverage: Sequence[CoverageRule], labor: Sequence[LaborRule]) 
 
 def load_tenant_rules(conn, tenant_id: str, tenant_slug: str) -> tuple[list[CoverageRule], list[LaborRule]]:
     """Read a seed tenant inside an already-scoped application read transaction."""
-    role, tenant, tenant_rls, coverage_rls, labor_rls = conn.execute(
+    from data_access.session import execute_statement
+
+    role, tenant, tenant_rls, coverage_rls, labor_rls = execute_statement(
+        conn,
         """SELECT current_user, current_setting('app.tenant_id', true), row_security_active('tenants'),
                   row_security_active('coverage_rules'), row_security_active('labor_rules')"""
     ).fetchone()
     if role != "app_ro" or tenant != tenant_id or not (tenant_rls and coverage_rls and labor_rls):
         raise GateSetupError("expected app_ro tenant context with active RLS")
-    if conn.execute("SELECT slug FROM tenants WHERE id = %s", (tenant_id,)).fetchone() != (tenant_slug,):
+    slug_row = execute_statement(conn, "SELECT slug FROM tenants WHERE id = %s", (tenant_id,)).fetchone()
+    if slug_row != (tenant_slug,):
         raise GateSetupError("visible seed tenant identity does not match the requested tenant ID and slug")
 
     coverage = [
         CoverageRule(str(owner), rule_id, description, value, basis,
                      _date_range(validity) if validity is not None else None)
-        for owner, rule_id, description, value, basis, validity in conn.execute(
+        for owner, rule_id, description, value, basis, validity in execute_statement(
+            conn,
             """SELECT tenant_id, rule_id, description, value, basis, validity
                FROM coverage_rules WHERE tenant_id = %s AND deleted_at IS NULL""", (tenant_id,),
         )
     ]
     labor = [
         LaborRule(str(owner), rule_id, _date_range(validity), enforcement, status, verified_on, citation, url)
-        for owner, rule_id, validity, enforcement, status, verified_on, citation, url in conn.execute(
+        for owner, rule_id, validity, enforcement, status, verified_on, citation, url in execute_statement(
+            conn,
             """SELECT tenant_id, rule_id, validity, enforcement, verification_status, verified_on,
                       source_citation, source_url
                FROM labor_rules WHERE tenant_id = %s AND deleted_at IS NULL""", (tenant_id,),
