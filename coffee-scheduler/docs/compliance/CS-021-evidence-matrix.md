@@ -160,23 +160,36 @@ enforces the counts and statuses.
 - **Fresh vs. seeded DBs.** The canonical demo DB is (re)seeded from this workbook by
   `scripts/etl_excel_to_postgres.py` (`maven-demo`). The ETL **upserts** (`ON CONFLICT … DO UPDATE`), so a
   **re-run updates** the existing maven-demo `labor_rules` metadata (status/`verified_on`/`source_url`/`notes`).
-  A **fresh** bootstrap (migrate → ETL → seed → refresh) picks up the new state automatically.
-- **Template upgrade path (the audit gap).** `scripts/seed_rule_templates.py` seeds
+  A **fresh** bootstrap (migrate → ETL → seed → CS-021 template upgrade) picks up the new state automatically.
+- **Template upgrade path (bounded — audit round 2).** `scripts/seed_rule_templates.py` seeds
   `labor_rule_templates` with `ON CONFLICT DO NOTHING`, so an **existing install's template rows are NOT
   refreshed** by a re-seed — new-tenant onboarding (migration 0016's provisioning) would keep handing out the
-  stale pre-CS-021 metadata. Added **`seed_rule_templates.py --update-canonical`** (`refresh_canonical_templates`):
-  a bounded, **rerunnable** `UPDATE` of the `NY-STATE+NYC` canonical template rows from the current maven-demo
-  `labor_rules`, **guarded** so it only touches rows whose **structural** columns (metric/operator/value/unit/
-  enforcement/priority) still match canonical — a tenant-local fork or a deliberate policy override of a
-  template row is **preserved**, not clobbered — and it only rewrites rows whose metadata actually changed
-  (idempotent). Documented bootstrap order for an upgrade: `alembic upgrade head` → ETL (re-run) →
-  `seed_rule_templates.py` (inserts any new rule) → `seed_rule_templates.py --update-canonical` (refresh
-  metadata). **Not run here** — Codex owns DB execution/publishing; the disposable-DB tests below are gated.
+  stale pre-CS-021 metadata. A broad "refresh all canonical metadata" option was **removed**: a loose version
+  (comparing only a few structural columns, no prior-metadata guard) could promote an unrelated row or a
+  scope/waiver-forked row, and making it fully safe meant encoding exact prior metadata and a full NULL-safe
+  comparison for every changed row. Instead, **`seed_rule_templates.py --cs021-template-upgrade`**
+  (`upgrade_cs021_templates`) is a **bounded, exactly-scoped** admin step: it promotes **only** the one CS-021
+  change that affects provisioning legality — `NY-MEAL-EVENING` (`2026-01-01`) `VERIFY → VERIFIED` — and only
+  when the template row is still byte-for-byte the pre-CS-021 canonical row: **every** structural / eligibility
+  / scope / effective column (incl. `effective_to`, `requires_employer_flag`, `rule_jurisdiction`, age fields,
+  waiver flags) matches the current maven-demo canonical **NULL-safe**, **and** the metadata equals the exact
+  known pre-CS-021 values. So an unrelated rule, a scope/waiver/effective-date fork, a metadata-only override,
+  and an already-upgraded row are all left untouched; idempotent (second run promotes 0). The eight rows that
+  stay `VERIFY` only gained blocker `notes`/`source_url` text — informational, not a legality change — so they
+  are **not** auto-backfilled into templates; they live in this matrix and the workbook. Upgrade order:
+  `alembic upgrade head` → ETL (re-run) → `seed_rule_templates.py` → `seed_rule_templates.py
+  --cs021-template-upgrade`. **Not run here** — Codex owns DB execution/publishing; the disposable-DB tests are gated.
 - **Tenant overrides:** tenant-local `labor_rules` rows are per-tenant and are **not** touched by a
   template/maven-demo reseed; migrate them deliberately if desired.
 - **Disposable DB integration tests** (`test/test_cs021_template_upgrade_db.py`, gated on `DATABASE_URL` +
-  `CS061B_DATABASE_INTEGRATION`, never pointed at a shared DB): clean-seed row identity; an old (pre-CS-021)
-  template row is upgraded by `--update-canonical`; a structurally-overridden template row is **preserved**.
-- **Engine fixes (Codex audit):** `_longest_break_in_window` (contiguous, clipped, exact-second; replaces the
-  summing `_break_minutes_inside`), `_midway_break` (exact seconds, clipped to shift), and `_meal`'s ">6
-  hours" trigger now uses exact elapsed hours (`_elapsed_hours`).
+  `CS061B_DATABASE_INTEGRATION`, never pointed at a shared DB; validated locally inside a rolled-back
+  transaction): the clean pre-CS-021 row is promoted, the upgrade is idempotent, and an unrelated rule, a
+  waiver fork, an effective-date fork, a scope fork, and a metadata-only override are each **preserved**.
+- **Engine fixes.** Round 1: `_longest_break_in_window` (one contiguous break, clipped, exact-second; replaces
+  the summing `_break_minutes_inside`), `_midway_break` (exact seconds, clipped to shift), `_meal`'s ">6 hours"
+  trigger via `_elapsed_hours`. Round 2 (DST, audit): `_elapsed_hours`, `_longest_break_in_window`, and
+  `_midway_break` now compute every duration/clip/midpoint on **UTC instants** (`_utc`) — same-ZoneInfo
+  subtraction uses wall time, so a fall-back `00:00–06:00` shift read 6h instead of the true 7h. The configured
+  clock window is still materialized in **local** time, then reduced to instants. Weekly hour math (`_hours`,
+  `_span_hours`, `_week_hours`) is deliberately **unchanged** — its DST-rounding is part of the `NY-SPREAD-10H`
+  blocker, not fixed here.

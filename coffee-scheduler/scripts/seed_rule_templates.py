@@ -40,15 +40,32 @@ WHERE t.slug = 'maven-demo' AND r.jurisdiction = ANY(%s) AND r.deleted_at IS NUL
 ON CONFLICT (jurisdiction, rule_id, effective_from) DO NOTHING
 """
 
-# CS-021: `_SEED_SQL` only INSERTs (DO NOTHING), so on an EXISTING install the template rows keep
-# their pre-CS-021 metadata even after the ETL refreshes maven-demo's labor_rules — new-tenant
-# onboarding (migration 0016 provisioning) would then hand out stale verification_status/verified_on/
-# source_url/notes. This bounded, rerunnable UPDATE refreshes the canonical template metadata from the
-# current maven-demo labor_rules. It is GUARDED: it only touches template rows whose *structural*
-# columns still match canonical, so a tenant-local fork or a deliberate policy override of a template
-# row is preserved, not clobbered. It only rewrites rows whose metadata actually changed (idempotent:
-# a second run updates zero rows). Structure and keys are never rewritten — only the metadata columns.
-_REFRESH_SQL = """
+# CS-021 bounded template upgrade.
+#
+# `_SEED_SQL` only INSERTs (DO NOTHING), so on an EXISTING install the NY-STATE+NYC template rows keep
+# their pre-CS-021 metadata even after the ETL upserts maven-demo's labor_rules — new-tenant onboarding
+# (migration 0016 provisioning) would then hand out the stale row. A broad "refresh all canonical
+# metadata" UPDATE was considered and REMOVED: making it safe would mean encoding exact prior metadata
+# and a full NULL-safe comparison for every changed row, and a loose version silently promoted unrelated
+# or scope/waiver-forked rows. Instead this is a bounded, exactly-scoped admin step.
+#
+# CS-021 changed exactly ONE template row in a way that matters for provisioning legality:
+# NY-MEAL-EVENING (effective 2026-01-01) VERIFY -> VERIFIED. (The eight rows that stay VERIFY only gained
+# blocker `notes`/`source_url` text; they are VERIFY before and after, so a template still carrying the
+# old note is informational, not a legality change — those are left to the evidence matrix, not
+# auto-backfilled.) This UPDATE promotes only that one known version, and only when the template row is
+# still byte-for-byte the pre-CS-021 canonical row: every structural / eligibility / scope / effective
+# column must match the current maven-demo canonical (NULL-safe) AND the metadata must equal the exact
+# known pre-CS-021 values. So an unrelated rule, a scope/waiver/effective-date fork, a metadata-only
+# override, and an already-upgraded row are all left untouched. Idempotent: a second run updates 0 rows.
+_CS021_EVENING_RULE = "NY-MEAL-EVENING"
+_CS021_EVENING_EFFECTIVE = "2026-01-01"
+# Exact pre-CS-021 canonical metadata of the NY-MEAL-EVENING template row (the promotion guard).
+_CS021_PRIOR_META = {
+    "verification_status": "VERIFY", "source_url": "https://dol.ny.gov/",
+    "source_citation": "NY Labor Law §162", "notes": "Confirm window",  # § = section sign
+}
+_CS021_UPGRADE_SQL = """
 UPDATE labor_rule_templates t
 SET verification_status = r.verification_status,
     verified_on        = r.verified_on,
@@ -56,24 +73,72 @@ SET verification_status = r.verification_status,
     source_url         = r.source_url,
     notes              = r.notes
 FROM labor_rules r JOIN tenants ten ON ten.id = r.tenant_id
-WHERE ten.slug = %s AND r.jurisdiction = ANY(%s) AND r.deleted_at IS NULL
-  AND t.jurisdiction = %s
-  AND t.rule_id = r.rule_id
-  AND t.effective_from = r.effective_from
-  -- Guard: refresh only rows still structurally identical to canonical (preserve forks/overrides).
-  AND t.metric       IS NOT DISTINCT FROM r.metric
-  AND t.operator     IS NOT DISTINCT FROM r.operator
-  AND t.value_num    IS NOT DISTINCT FROM r.value_num
-  AND t.value_time   IS NOT DISTINCT FROM r.value_time
-  AND t.value_text   IS NOT DISTINCT FROM r.value_text
-  AND t.unit         IS NOT DISTINCT FROM r.unit
-  AND t.enforcement  IS NOT DISTINCT FROM r.enforcement
-  AND t.priority     IS NOT DISTINCT FROM r.priority
-  -- Only rewrite rows whose metadata actually changed (rerunnable no-op once converged).
-  AND (t.verification_status, t.verified_on, t.source_citation, t.source_url, COALESCE(t.notes, ''))
-      IS DISTINCT FROM
-      (r.verification_status, r.verified_on, r.source_citation, r.source_url, COALESCE(r.notes, ''))
+WHERE ten.slug = %(slug)s AND r.deleted_at IS NULL
+  AND t.jurisdiction = %(target)s
+  AND t.rule_id = %(rule_id)s AND r.rule_id = %(rule_id)s
+  AND t.effective_from = %(effective_from)s::date AND r.effective_from = %(effective_from)s::date
+  -- Full structural / eligibility / scope / effective identity vs current canonical (NULL-safe).
+  AND t.rule_category        IS NOT DISTINCT FROM r.rule_category
+  AND t.rule_jurisdiction    IS NOT DISTINCT FROM r.jurisdiction
+  AND t.wage_order           IS NOT DISTINCT FROM r.wage_order
+  AND t.enforcement          IS NOT DISTINCT FROM r.enforcement
+  AND t.applies_age_min      IS NOT DISTINCT FROM r.applies_age_min
+  AND t.applies_age_max      IS NOT DISTINCT FROM r.applies_age_max
+  AND t.applies_school_status IS NOT DISTINCT FROM r.applies_school_status
+  AND t.applies_day_type     IS NOT DISTINCT FROM r.applies_day_type
+  AND t.applies_season       IS NOT DISTINCT FROM r.applies_season
+  AND t.requires_employer_flag IS NOT DISTINCT FROM r.requires_employer_flag
+  AND t.metric               IS NOT DISTINCT FROM r.metric
+  AND t.operator             IS NOT DISTINCT FROM r.operator
+  AND t.value_num            IS NOT DISTINCT FROM r.value_num
+  AND t.value_time           IS NOT DISTINCT FROM r.value_time
+  AND t.value_text           IS NOT DISTINCT FROM r.value_text
+  AND t.unit                 IS NOT DISTINCT FROM r.unit
+  AND t.consequence          IS NOT DISTINCT FROM r.consequence
+  AND t.waivable_by_consent  IS NOT DISTINCT FROM r.waivable_by_consent
+  AND t.waiver_doc_required  IS NOT DISTINCT FROM r.waiver_doc_required
+  AND t.priority             IS NOT DISTINCT FROM r.priority
+  AND t.effective_to         IS NOT DISTINCT FROM r.effective_to
+  -- Exact known pre-CS-021 metadata guard (skips overrides, already-upgraded, and intermediate states).
+  AND t.verification_status = %(prior_status)s
+  AND t.verified_on IS NULL
+  AND t.source_url = %(prior_url)s
+  AND t.source_citation IS NOT DISTINCT FROM %(prior_citation)s
+  AND t.notes IS NOT DISTINCT FROM %(prior_notes)s
 """
+
+
+def upgrade_cs021_templates(cur, *, source_slug: str = "maven-demo",
+                            target_jurisdiction: str = _TARGET_JURISDICTION) -> int:
+    """Promote the one CS-021-affected template version (NY-MEAL-EVENING) on an open cursor.
+
+    Bounded, guarded, idempotent (see _CS021_UPGRADE_SQL). `source_slug`/`target_jurisdiction` are
+    parameters only so tests can exercise it in isolation; production uses the canonical values.
+    Returns the number of template rows promoted (0 or 1).
+    """
+    cur.execute(_CS021_UPGRADE_SQL, {
+        "slug": source_slug, "target": target_jurisdiction,
+        "rule_id": _CS021_EVENING_RULE, "effective_from": _CS021_EVENING_EFFECTIVE,
+        "prior_status": _CS021_PRIOR_META["verification_status"],
+        "prior_url": _CS021_PRIOR_META["source_url"],
+        "prior_citation": _CS021_PRIOR_META["source_citation"],
+        "prior_notes": _CS021_PRIOR_META["notes"],
+    })
+    return cur.rowcount
+
+
+def apply_cs021_template_upgrade(database_url: str) -> int:
+    """Admin step: run the bounded CS-021 template upgrade and commit. Returns rows promoted.
+
+    Run AFTER the ETL has upserted maven-demo's labor_rules (so canonical shows NY-MEAL-EVENING as
+    VERIFIED) and AFTER seed() has inserted any newly-added rule rows.
+    """
+    with psycopg.connect(database_url) as conn:
+        with conn.cursor() as cur:
+            promoted = upgrade_cs021_templates(cur)
+        conn.commit()
+    print(f"apply_cs021_template_upgrade: promoted {promoted} {_TARGET_JURISDICTION} template row(s)")
+    return promoted
 
 
 def seed(database_url: str) -> int:
@@ -90,43 +155,23 @@ def seed(database_url: str) -> int:
     return total
 
 
-def refresh_templates_sql(cur, *, source_slug: str = "maven-demo",
-                          target_jurisdiction: str = _TARGET_JURISDICTION,
-                          source_jurisdictions=_SOURCE_JURISDICTIONS) -> int:
-    """Run the guarded refresh on an open cursor; return rows updated. Used by the CLI and tests."""
-    cur.execute(_REFRESH_SQL, (source_slug, list(source_jurisdictions), target_jurisdiction))
-    return cur.rowcount
-
-
-def refresh_canonical_templates(database_url: str) -> int:
-    """Refresh canonical NY-STATE+NYC template metadata from maven-demo; return rows updated.
-
-    Bounded and rerunnable (see _REFRESH_SQL). Run AFTER the ETL has updated maven-demo's labor_rules
-    and AFTER seed() has inserted any newly-added rule rows.
-    """
-    with psycopg.connect(database_url) as conn:
-        with conn.cursor() as cur:
-            updated = refresh_templates_sql(cur)
-        conn.commit()
-    print(f"refresh_canonical_templates: updated {updated} {_TARGET_JURISDICTION} template row(s)")
-    return updated
-
-
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Backfill/refresh labor_rule_templates from the verified NY rule set")
+    parser = argparse.ArgumentParser(description="Backfill labor_rule_templates from the verified NY rule set")
     parser.add_argument("--database-url", required=True)
     parser.add_argument(
-        "--update-canonical", action="store_true",
-        help="After seeding, refresh canonical template metadata from the current maven-demo labor_rules "
-             "(guarded; preserves structurally-forked/overridden template rows).",
+        "--cs021-template-upgrade", action="store_true",
+        help="After seeding, run the bounded CS-021 template upgrade: promote ONLY the NY-MEAL-EVENING "
+             "(2026-01-01) NY-STATE+NYC template row, and only when it is still the exact pre-CS-021 "
+             "canonical row (full structural/scope/effective match + known prior metadata). Preserves "
+             "unrelated rows, forks, and overrides. Idempotent.",
     )
     args = parser.parse_args(argv)
     total = seed(args.database_url)
     if total == 0:
         print("WARNING: no NY rules found to template — did the ETL run first?", file=sys.stderr)
         return 2
-    if args.update_canonical:
-        refresh_canonical_templates(args.database_url)
+    if args.cs021_template_upgrade:
+        apply_cs021_template_upgrade(args.database_url)
     return 0
 
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
 
@@ -604,7 +604,7 @@ def _meal(rule, proposal, zone) -> RuleResult:
         triggered = (length > 6 if ">6" in consequence else True) and _in_wrap(start.time(), window)
         if not triggered:
             return _result(rule, "PASS", None, f"{rule.rule_id} meal condition not met", None, rule.value_num)
-        ok = _midway_break(proposal, zone, rule.value_num) if "midway" in consequence else _break_minutes(proposal) >= rule.value_num
+        ok = _midway_break(proposal, rule.value_num) if "midway" in consequence else _break_minutes(proposal) >= rule.value_num
         return _result(rule, "PASS" if ok else "FAIL", None, f"{rule.rule_id} break_minutes bound >= {rule.value_num}", None, rule.value_num)
     window = _clock_span(text)
     before = re.search(r"before (\d{1,2}:\d{2}) to after (\d{1,2}:\d{2})", consequence)
@@ -854,8 +854,18 @@ def _hours(start, end) -> Decimal:
 
 
 def _elapsed_hours(start, end) -> Decimal:
-    """Exact elapsed hours (no rounding), for boundary triggers like s162's "more than six hours"."""
-    return Decimal((end - start).total_seconds()) / Decimal(3600)
+    """Exact elapsed hours (no rounding), for boundary triggers like s162's "more than six hours".
+
+    Computed from UTC instants: subtracting two aware datetimes that share one ZoneInfo uses WALL time
+    (Python ignores the common tzinfo), so a fall-back day's 00:00->06:00 would read 6h instead of the
+    true 7h. Converting to UTC first yields real elapsed time across any DST transition (CS-021 audit).
+    """
+    return Decimal((_utc(end) - _utc(start)).total_seconds()) / Decimal(3600)
+
+
+def _utc(dt) -> datetime:
+    """The real instant, as a UTC datetime — the basis for every elapsed-time / clip / midpoint math."""
+    return dt.astimezone(UTC)
 
 
 def _money(amount) -> Decimal:
@@ -948,7 +958,7 @@ def _break_minutes(proposal) -> Decimal:
     return _break_hours(proposal) * 60
 
 
-def _midway_break(proposal, zone, required) -> bool:
+def _midway_break(proposal, required) -> bool:
     """A single break of at least `required` minutes that covers the shift's temporal midpoint.
 
     CS-021 hardening: duration is exact elapsed time (seconds included) clipped to the shift span,
@@ -956,39 +966,42 @@ def _midway_break(proposal, zone, required) -> bool:
     outside the shift cannot pass; the midpoint test uses the same clipped interval. s162(4)'s
     "at a time midway" is read strictly as covering the midpoint — this engine does not widen it
     to "near" the midpoint, which is why NY-MEAL-EARLY-LATE-START stays VERIFY (that placement
-    latitude is an unsettled statutory edge, not ours to invent).
+    latitude is an unsettled statutory edge, not ours to invent). All math is on UTC instants, so a
+    shift or break spanning a DST transition measures real elapsed time, not wall time (CS-021 audit).
     """
-    shift_start = proposal.start_at.astimezone(zone)
-    shift_end = proposal.end_at.astimezone(zone)
+    shift_start = _utc(proposal.start_at)
+    shift_end = _utc(proposal.end_at)
     mid = shift_start + (shift_end - shift_start) / 2
     for item in proposal.breaks:
-        lo = max(item.start.astimezone(zone), shift_start)
-        hi = min(item.end.astimezone(zone), shift_end)
+        lo = max(_utc(item.start), shift_start)
+        hi = min(_utc(item.end), shift_end)
         if lo <= mid <= hi and Decimal((hi - lo).total_seconds()) / Decimal(60) >= required:
             return True
     return False
 
 
 def _longest_break_in_window(proposal, zone, window) -> Decimal:
-    """Longest SINGLE contiguous break overlapping the wall-clock `window`, in exact minutes.
+    """Longest SINGLE contiguous break overlapping the clock `window`, in exact minutes.
 
     s162(2)/(3) require one meal period of a minimum length, not a sum of scraps: two 10-minute
     breaks are not a 20-minute meal, so this returns the maximum of the per-break clipped durations,
     never their total. Each break is clipped to the intersection of (the window on the shift's local
     start date) and (the proposal's own shift span), so overlapping or duplicated break rows cannot
     inflate the result, a break on another local date (an overnight fold) contributes nothing, and a
-    break reaching outside the shift earns no credit for the overflow. Duration is exact elapsed
-    seconds, so a 19-minute-59-second break cannot round up to 20 minutes (CS-021 audit).
+    break reaching outside the shift earns no credit for the overflow. The configured clock window is
+    materialized in LOCAL time (17:00-19:00 is a wall-clock window) and then every interval is reduced
+    to UTC instants, so clipping and duration are real elapsed time across a DST transition and a
+    19-minute-59-second break cannot round up to 20 minutes (CS-021 audit).
     """
-    shift_start = proposal.start_at.astimezone(zone)
-    shift_end = proposal.end_at.astimezone(zone)
-    base_midnight = shift_start.replace(hour=0, minute=0, second=0, microsecond=0)
-    win_start = base_midnight + timedelta(minutes=window[0])
-    win_end = base_midnight + timedelta(minutes=window[1])
+    local_midnight = proposal.start_at.astimezone(zone).replace(hour=0, minute=0, second=0, microsecond=0)
+    win_start = _utc(local_midnight + timedelta(minutes=window[0]))
+    win_end = _utc(local_midnight + timedelta(minutes=window[1]))
+    shift_start = _utc(proposal.start_at)
+    shift_end = _utc(proposal.end_at)
     best = Decimal(0)
     for item in proposal.breaks:
-        lo = max(item.start.astimezone(zone), win_start, shift_start)
-        hi = min(item.end.astimezone(zone), win_end, shift_end)
+        lo = max(_utc(item.start), win_start, shift_start)
+        hi = min(_utc(item.end), win_end, shift_end)
         if hi > lo:
             best = max(best, Decimal((hi - lo).total_seconds()) / Decimal(60))
     return best
