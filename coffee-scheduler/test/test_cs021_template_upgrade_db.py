@@ -1,14 +1,16 @@
-"""CS-021 / F19 — disposable-DB tests for the guarded labor_rule_templates refresh.
+"""CS-021 / F19 — disposable-DB tests for the BOUNDED labor_rule_templates upgrade.
 
-These cover the audit gap: seed_rule_templates seeds with ON CONFLICT DO NOTHING, so an existing
-install's template metadata is never refreshed. `refresh_canonical_templates` (exposed for tests as
-`refresh_templates_sql`) is a bounded, rerunnable, guarded UPDATE.
+CS-021 promotes exactly one template version (NY-MEAL-EVENING, 2026-01-01: VERIFY -> VERIFIED). The
+broad "refresh all canonical metadata" option was removed as unsafe; `upgrade_cs021_templates`
+promotes only that one row, and only when the template row is still the exact pre-CS-021 canonical
+row (full structural/scope/effective match against maven-demo + known prior metadata). These tests
+prove an unrelated rule, a waiver/scope/effective-date fork, and a metadata-only override are all
+preserved, the clean row is promoted, and the step is idempotent.
 
 Gated: runs only with a DISPOSABLE Postgres (CS061B_DATABASE_INTEGRATION=1 and DATABASE_URL set).
 Never point this at a shared or production database — it writes rows, though it rolls everything back.
-The connection role must be able to write labor_rules under FORCE RLS (the owner/migrator role the
-seed script itself uses). All fixtures use synthetic slugs/jurisdictions/rule_ids so they cannot
-collide with maven-demo or the NY-STATE+NYC canonical template, and the transaction is rolled back.
+The connection role must write labor_rules under FORCE RLS (the owner/migrator role the seed script
+uses). All fixtures use synthetic slugs/jurisdictions and the transaction is rolled back.
 
 Run: CS061B_DATABASE_INTEGRATION=1 DATABASE_URL=postgresql://... \
      python3 -m pytest test/test_cs021_template_upgrade_db.py -q
@@ -25,29 +27,35 @@ for extra in (str(ROOT), str(ROOT / "scripts")):
     if extra not in sys.path:
         sys.path.insert(0, extra)
 
-from seed_rule_templates import refresh_templates_sql  # noqa: E402
+from seed_rule_templates import upgrade_cs021_templates  # noqa: E402
 
 DSN = os.environ.get("DATABASE_URL")
 GATED = os.environ.get("CS061B_DATABASE_INTEGRATION") == "1"
 
-RULE_ID = "CS021-TEST-RULE"
+RULE_ID = "NY-MEAL-EVENING"
 EFFECTIVE = "2026-01-01"
-SOURCE_JURISDICTION = "NY-STATE"          # must be in the refresh's source_jurisdictions
-TARGET_JURISDICTION = "CS021-TEST-JUR"    # synthetic template jurisdiction, never the real one
+SRC_JUR = "NY-STATE"
+TARGET_JUR = "CS021-TEST-JUR"  # synthetic template jurisdiction, never the real NY-STATE+NYC
 
-# Canonical (post-CS-021) metadata the source labor_rule carries.
-CANON = dict(
-    verification_status="VERIFIED", verified_on="2026-11-28",
-    source_citation="NY Labor Law 162(3)", source_url="https://example.test/162",
-    notes="canonical CS-021 note",
+# Structural / eligibility / scope / effective columns — identical on source and a clean template.
+STRUCT = dict(
+    rule_category="MEAL", rule_jurisdiction=SRC_JUR, wage_order="ALL", enforcement="HARD",
+    applies_age_min=None, applies_age_max=None, applies_school_status=None, applies_day_type=None,
+    applies_season=None, requires_employer_flag=None, metric="break_minutes", operator=">=",
+    value_num=20, value_time=None, value_text="17:00-19:00", unit="MINUTES",
+    consequence="Workday from before 11:00 to after 19:00 needs extra 20-min evening meal",
+    waivable_by_consent=False, waiver_doc_required=False, priority=42, effective_to=None,
 )
-# Structural columns (the guard compares these); a template that differs here is an override.
-STRUCT = dict(metric="break_minutes", operator=">=", value_num=20, value_time=None,
-              value_text="17:00-19:00", unit="MINUTES", enforcement="HARD", priority=42)
+# Exact pre-CS-021 template metadata (the promotion guard) and the post-CS-021 canonical metadata.
+PRIOR = dict(verification_status="VERIFY", verified_on=None, source_url="https://dol.ny.gov/",
+             source_citation="NY Labor Law §162", notes="Confirm window")
+CANON = dict(verification_status="VERIFIED", verified_on="2026-11-28",
+             source_url="https://www.nysenate.gov/legislation/laws/LAB/162",
+             source_citation="NY Labor Law §162", notes="Confirm window")
 
 
 @unittest.skipUnless(DSN and GATED, "disposable DB not configured (set CS061B_DATABASE_INTEGRATION=1 + DATABASE_URL)")
-class TemplateRefreshTests(unittest.TestCase):
+class Cs021TemplateUpgradeTests(unittest.TestCase):
     def setUp(self):
         import psycopg
 
@@ -61,81 +69,81 @@ class TemplateRefreshTests(unittest.TestCase):
             "INSERT INTO tenants (id, slug, name, status) VALUES (%s, %s, 'CS-021 synthetic source', 'active')",
             (self.tenant, self.slug),
         )
-        # The canonical source rule (maven-demo stand-in).
+        # The post-CS-021 canonical source row (what the ETL would have upserted into maven-demo).
+        src = dict(STRUCT, **CANON)
+        src["jurisdiction"] = src.pop("rule_jurisdiction")  # labor_rules column name
+        cols = ["tenant_id", "rule_id", "effective_from", *src]
         self.conn.execute(
-            """INSERT INTO labor_rules
-                   (tenant_id, rule_id, effective_from, jurisdiction, metric, operator, value_num,
-                    value_time, value_text, unit, enforcement, priority, verification_status,
-                    verified_on, source_citation, source_url, notes)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-            (self.tenant, RULE_ID, EFFECTIVE, SOURCE_JURISDICTION, STRUCT["metric"], STRUCT["operator"],
-             STRUCT["value_num"], STRUCT["value_time"], STRUCT["value_text"], STRUCT["unit"],
-             STRUCT["enforcement"], STRUCT["priority"], CANON["verification_status"], CANON["verified_on"],
-             CANON["source_citation"], CANON["source_url"], CANON["notes"]),
+            f"INSERT INTO labor_rules ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))})",
+            (self.tenant, RULE_ID, EFFECTIVE, *src.values()),
         )
 
-    def _insert_template(self, *, struct=STRUCT, metadata):
-        cols = dict(jurisdiction=TARGET_JURISDICTION, rule_id=RULE_ID, effective_from=EFFECTIVE, **struct, **metadata)
+    def _insert_template(self, *, rule_id=RULE_ID, struct=STRUCT, metadata=PRIOR):
+        cols = dict(jurisdiction=TARGET_JUR, rule_id=rule_id, effective_from=EFFECTIVE, **struct, **metadata)
         keys = list(cols)
         self.conn.execute(
             f"INSERT INTO labor_rule_templates ({', '.join(keys)}) VALUES ({', '.join(['%s'] * len(keys))})",
             tuple(cols[k] for k in keys),
         )
 
-    def _refresh(self):
+    def _upgrade(self):
         with self.conn.cursor() as cur:
-            return refresh_templates_sql(
-                cur, source_slug=self.slug, target_jurisdiction=TARGET_JURISDICTION,
-                source_jurisdictions=(SOURCE_JURISDICTION,),
-            )
+            return upgrade_cs021_templates(cur, source_slug=self.slug, target_jurisdiction=TARGET_JUR)
 
-    def _template_metadata(self):
+    def _template(self, rule_id=RULE_ID):
         row = self.conn.execute(
-            """SELECT verification_status, verified_on::text, source_citation, source_url, notes
+            """SELECT verification_status, verified_on::text, source_url, notes
                FROM labor_rule_templates WHERE jurisdiction=%s AND rule_id=%s AND effective_from=%s""",
-            (TARGET_JURISDICTION, RULE_ID, EFFECTIVE),
+            (TARGET_JUR, rule_id, EFFECTIVE),
         ).fetchone()
-        return dict(zip(("verification_status", "verified_on", "source_citation", "source_url", "notes"), row, strict=False))
+        return dict(zip(("verification_status", "verified_on", "source_url", "notes"), row, strict=False))
 
-    # spec: F19.ac4 — a structurally-identical stale template row is upgraded to canonical metadata.
-    def test_stale_identical_row_is_upgraded(self):
-        self._insert_template(metadata=dict(
-            verification_status="VERIFY", verified_on=None,
-            source_citation="old citation", source_url="https://dol.ny.gov/", notes="stale note",
-        ))
-        self.assertEqual(self._refresh(), 1)
-        after = self._template_metadata()
+    # spec: F19.ac4 — the clean pre-CS-021 NY-MEAL-EVENING template row is promoted to VERIFIED.
+    def test_clean_row_is_promoted(self):
+        self._insert_template()
+        self.assertEqual(self._upgrade(), 1)
+        after = self._template()
         self.assertEqual(after["verification_status"], "VERIFIED")
         self.assertEqual(after["verified_on"], "2026-11-28")
         self.assertEqual(after["source_url"], CANON["source_url"])
-        self.assertEqual(after["notes"], CANON["notes"])
 
-    # spec: F19.ac4 — a structurally-FORKED template (different value_num) is preserved, not clobbered.
-    def test_structural_override_is_preserved(self):
-        forked = dict(STRUCT, value_num=30)  # an operator override of the threshold
-        self._insert_template(struct=forked, metadata=dict(
-            verification_status="VERIFY", verified_on=None,
-            source_citation="override citation", source_url="https://override.test/", notes="override note",
-        ))
-        self.assertEqual(self._refresh(), 0)
-        after = self._template_metadata()
+    # spec: F19.ac4 — idempotent: a second run promotes zero rows.
+    def test_upgrade_is_idempotent(self):
+        self._insert_template()
+        self.assertEqual(self._upgrade(), 1)
+        self.assertEqual(self._upgrade(), 0)
+
+    # spec: F19.ac4 — an unrelated rule's template is never touched.
+    def test_unrelated_rule_is_untouched(self):
+        self._insert_template(rule_id="NY-SPREAD-10H")
+        self.assertEqual(self._upgrade(), 0)
+        self.assertEqual(self._template("NY-SPREAD-10H")["verification_status"], "VERIFY")
+
+    # spec: F19.ac4 — a waiver-flag fork is preserved (structural mismatch).
+    def test_waiver_fork_is_preserved(self):
+        self._insert_template(struct=dict(STRUCT, waivable_by_consent=True))
+        self.assertEqual(self._upgrade(), 0)
+        self.assertEqual(self._template()["verification_status"], "VERIFY")
+
+    # spec: F19.ac4 — an effective-date (effective_to) fork is preserved.
+    def test_effective_date_fork_is_preserved(self):
+        self._insert_template(struct=dict(STRUCT, effective_to="2027-01-01"))
+        self.assertEqual(self._upgrade(), 0)
+        self.assertEqual(self._template()["verification_status"], "VERIFY")
+
+    # spec: F19.ac4 — a scope fork (requires_employer_flag) is preserved.
+    def test_scope_fork_is_preserved(self):
+        self._insert_template(struct=dict(STRUCT, requires_employer_flag="fww_covered=TRUE"))
+        self.assertEqual(self._upgrade(), 0)
+        self.assertEqual(self._template()["verification_status"], "VERIFY")
+
+    # spec: F19.ac4 — a metadata-only override (changed notes) is preserved, not promoted.
+    def test_metadata_override_is_preserved(self):
+        self._insert_template(metadata=dict(PRIOR, notes="operator override note"))
+        self.assertEqual(self._upgrade(), 0)
+        after = self._template()
         self.assertEqual(after["verification_status"], "VERIFY")
-        self.assertIsNone(after["verified_on"])
-        self.assertEqual(after["notes"], "override note")
-
-    # spec: F19.ac4 — refresh is idempotent: a second run updates zero rows.
-    def test_refresh_is_idempotent(self):
-        self._insert_template(metadata=dict(
-            verification_status="VERIFY", verified_on=None,
-            source_citation="old", source_url="https://dol.ny.gov/", notes="stale",
-        ))
-        self.assertEqual(self._refresh(), 1)
-        self.assertEqual(self._refresh(), 0)
-
-    # spec: F19.ac4 — a template already equal to canonical is left untouched.
-    def test_already_canonical_row_is_no_op(self):
-        self._insert_template(metadata=dict(CANON))
-        self.assertEqual(self._refresh(), 0)
+        self.assertEqual(after["notes"], "operator override note")
 
 
 if __name__ == "__main__":

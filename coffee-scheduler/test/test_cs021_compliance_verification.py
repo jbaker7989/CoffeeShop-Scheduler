@@ -212,6 +212,64 @@ class MidwayMealHardening(unittest.TestCase):
         self.assertEqual(self._eval([Break(_at(2026, 11, 18, 12, 0), _at(2026, 11, 18, 13, 0))]), "FAIL")
 
 
+class DstMealPaths(unittest.TestCase):
+    """spec: F19.ac2 — the meal paths measure REAL elapsed time across DST, not wall time.
+
+    US 2026 transitions: spring-forward 2026-03-08 (02:00 EST→03:00 EDT), fall-back 2026-11-01
+    (02:00 EDT→01:00 EST). A fall-back 00:00–06:00 shift is 7 real hours (not 6); a spring-forward
+    00:00–07:00 shift is 6 real hours (not 7). Placement of the midway break stays unverified by
+    plan — these pin only the DST-safe duration/trigger math, not the "midway" tolerance.
+    """
+
+    def _midway_rule(self):
+        return _rule(
+            rule_id="NY-MEAL-EARLY-LATE-START", metric="break_minutes", operator=">=",
+            value_num=Decimal("45"), value_text="start 13:00-06:00", unit="MINUTES",
+            consequence="Shift >6 hrs starting 13:00-06:00 needs 45-min meal midway", priority=41,
+        )
+
+    # spec: F19.ac2 — fall-back: 00:00–06:00 is 7 real hours (>6), so the meal rule triggers.
+    def test_fall_back_shift_counts_seven_real_hours_and_triggers(self):
+        got = evaluate(
+            _proposal(start_at=_at(2026, 11, 1, 0, 0), end_at=_at(2026, 11, 1, 6, 0), breaks=[]),
+            snapshot=_snapshot([self._midway_rule()]),
+        )
+        self.assertEqual(got.results[0].result, "FAIL")  # triggered, no midway break
+
+    # spec: F19.ac2 — spring-forward: 00:00–07:00 is only 6 real hours (not >6), so it does not trigger.
+    def test_spring_forward_shift_counts_six_real_hours_and_does_not_trigger(self):
+        got = evaluate(
+            _proposal(start_at=_at(2026, 3, 8, 0, 0), end_at=_at(2026, 3, 8, 7, 0), breaks=[]),
+            snapshot=_snapshot([self._midway_rule()]),
+        )
+        self.assertEqual(got.results[0].result, "PASS")  # not triggered
+
+    # spec: F19.ac2 — a break spanning fall-back is credited its real (2.5h), not wall (1.5h), length.
+    def test_window_break_duration_is_real_time_across_fall_back(self):
+        window_rule = _rule(
+            rule_id="DST-WINDOW", metric="break_minutes", operator=">=", value_num=Decimal("120"),
+            value_text="01:00-03:00", unit="MINUTES", consequence="needs 120-min meal in that window",
+        )
+        # 01:00 EDT -> 02:30 EST spans the fall-back: 2.5 real hours (wall shows 1.5).
+        spanning = Break(_at(2026, 11, 1, 1, 0), _at(2026, 11, 1, 2, 30))
+        got = evaluate(
+            _proposal(start_at=_at(2026, 11, 1, 0, 0), end_at=_at(2026, 11, 1, 6, 0), breaks=[spanning]),
+            snapshot=_snapshot([window_rule]),
+        )
+        self.assertEqual(got.results[0].result, "PASS")
+
+    # spec: F19.ac2 — the midpoint is the REAL midpoint (02:30 EST), not the wall midpoint (03:00).
+    def test_midway_uses_real_midpoint_across_fall_back(self):
+        # Real midpoint of 00:00–06:00 (7h) is 02:30 EST; a 45-min break 02:00–02:45 EST covers it,
+        # though it would miss a naive 03:00 wall midpoint.
+        covering = Break(_at(2026, 11, 1, 2, 0), _at(2026, 11, 1, 2, 45))
+        got = evaluate(
+            _proposal(start_at=_at(2026, 11, 1, 0, 0), end_at=_at(2026, 11, 1, 6, 0), breaks=[covering]),
+            snapshot=_snapshot([self._midway_rule()]),
+        )
+        self.assertEqual(got.results[0].result, "PASS")
+
+
 class NoInventedPremium(unittest.TestCase):
     """spec: F19.ac3 — a prose tiered premium_amount must raise, never invent a dollar figure."""
 
