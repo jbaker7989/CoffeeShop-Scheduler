@@ -761,6 +761,13 @@ new **surfaces** (employee app, publish gate) — never LLM-authored schedules.
   5. **AC5** — The CS-068 isolation gates pass with employee RLS enabled.
   6. **AC6** — The employee gateway requires a staff principal with a reconciled employee ID.
   7. **AC7** — Migration `0027` supports an upgrade, downgrade, and re-upgrade without schema or role residue.
+  8. **AC8** — The employee schedule contains only the signed-in employee's live shifts from the latest
+     published schedule for each location in the requested week.
+  9. **AC9** — The employee schedule endpoint returns 403 for managers, owners, and staff without a roster link.
+  10. **AC10** — The employee schedule read rejects access outside the employee's tenant and roster identity.
+  11. **AC11** — A week without a published schedule returns an empty list of shifts.
+  12. **AC12** — The employee week shows the live result, falls back to its last successful result with a
+      timestamp on a fetch failure, and shows an empty week when its cache is missing or corrupt.
 - **Edge / adversarial:** an employee crafting a request with another `employee_id` or another `tenant_id`
   gets 404; a suspended/terminated employee loses access immediately (F61).
 - **Cross-references:** F30 (manager UI pattern), F61 (auth/RBAC), F60 (RLS), F14 (swap workflow), F72–F75,

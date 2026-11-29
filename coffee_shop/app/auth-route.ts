@@ -14,7 +14,7 @@ export function loginRedirectForPath(pathname: string, hasAccessCookie: boolean)
 type RoleIdentity = { role: string; employee_id?: number | null };
 export type ProtectedArea = "employee" | "manager";
 
-const areaPath = { employee: "/me", manager: "/dashboard" } as const;
+const areaPath = { employee: "/me/schedule", manager: "/dashboard" } as const;
 
 export function landingPathForRole(identity: RoleIdentity): string {
   if (identity.role === "staff" && Number.isInteger(identity.employee_id)) return areaPath.employee;

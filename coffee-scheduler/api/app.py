@@ -23,7 +23,7 @@ import logging
 from collections.abc import Callable
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, date, datetime
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
@@ -51,7 +51,7 @@ from otel.boundary import boundary_span, incoming_context, mark_error
 from .auth_gateway import ACCESS_COOKIE_NAME, build_auth_service_from_env, extract_access_credential
 from .availability import AvailabilityQuery, AvailabilityReplacement, EmployeeAvailability
 from .config import gateway_cors_origins_from_env
-from .db import AvailabilityConflict, GatewayDatabase
+from .employee_schedule import EmployeeSchedule, ScheduleWeekQuery
 from .onboarding import (
     EmailNotVerifiedError,
     InvalidSignupError,
@@ -61,6 +61,9 @@ from .onboarding import (
     VerificationError,
 )
 from .routing import TenantResolver, TenantRoutingConfig, TenantRoutingMiddleware
+
+if TYPE_CHECKING:
+    from .db import GatewayDatabase
 
 BROWSER_REFRESH_COOKIE = "refresh_token"
 BROWSER_REFRESH_PATH = "/auth/browser"
@@ -143,6 +146,7 @@ def create_app(
     *,
     fetch_stores: Callable[[str], list[dict]] | None = None,
     fetch_employee_profile: Callable[[str, int], dict | None] | None = None,
+    fetch_employee_schedule: Callable[[str, int, date], dict | None] | None = None,
     availability_database: GatewayDatabase | None = None,
     routing_config: TenantRoutingConfig | None = None,
     tenant_lookup: Callable[[str], str | None] | None = None,
@@ -152,12 +156,17 @@ def create_app(
     # BUG-031: instantiate a pool owner only when an accessor needs the gateway DB.
     database = None
     if (availability_database is None or fetch_stores is None or fetch_employee_profile is None
+            or fetch_employee_schedule is None
             or (routing_config is not None and tenant_lookup is None)):
+        from .db import GatewayDatabase
+
         database = GatewayDatabase()
         if fetch_stores is None:
             fetch_stores = database.fetch_stores
         if fetch_employee_profile is None:
             fetch_employee_profile = database.fetch_employee_profile
+        if fetch_employee_schedule is None:
+            fetch_employee_schedule = database.fetch_employee_schedule
         if tenant_lookup is None:
             tenant_lookup = database.resolve_active_slug
     availability_database = availability_database or database
@@ -410,7 +419,27 @@ def create_app(
                 last_name=profile["last_name"],
                 home_location_id=profile["home_location_id"],
             )
+            if "timezone" in profile:
+                identity["timezone"] = profile["timezone"]
         return identity
+
+    @app.get("/me/schedule", response_model=EmployeeSchedule)
+    def my_schedule(
+        week: Annotated[ScheduleWeekQuery, Query()],
+        response: Response,
+        principal: Principal = Depends(employee_principal),
+    ) -> dict[str, Any]:
+        assert principal.employee_id is not None
+        schedule = fetch_employee_schedule(principal.tenant_id, principal.employee_id, week.week_start)
+        if schedule is None:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            **schedule,
+            "tenant_id": principal.tenant_id,
+            "employee_id": principal.employee_id,
+            "week_start": week.week_start,
+        }
 
     @app.get("/me/availability", response_model=EmployeeAvailability)
     def get_availability(
@@ -427,6 +456,8 @@ def create_app(
         replacement: AvailabilityReplacement,
         principal: Principal = Depends(employee_principal),
     ) -> dict[str, Any]:
+        from .db import AvailabilityConflict
+
         assert principal.employee_id is not None
         try:
             windows = availability_database.replace_employee_availability(

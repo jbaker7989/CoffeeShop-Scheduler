@@ -11,6 +11,7 @@ type Session = {
   first_name?: string | null;
   last_name?: string | null;
   home_location_id?: number | null;
+  timezone?: string;
 };
 
 const apiBaseUrl = process.env.API_BASE_URL ?? "http://localhost:8000";

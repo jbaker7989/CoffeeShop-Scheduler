@@ -76,11 +76,32 @@ class GatewayDatabase:
             open_session_context(conn, role="app_employee", tenant_id=tenant_id, employee_id=employee_id)
             with conn.cursor(row_factory=dict_row) as cur:
                 cur.execute(
-                    "SELECT first_name, last_name, home_location_id FROM employees "
+                    "SELECT first_name, last_name, home_location_id, "
+                    "public.employee_schedule_timezone() AS timezone FROM employees "
                     "WHERE tenant_id = %s AND employee_id = %s",
                     (tenant_id, employee_id),
                 )
                 return cur.fetchone()
+
+    def fetch_employee_schedule(self, tenant_id: str, employee_id: int, week_start: date) -> dict | None:
+        """Read the employee's published assignments in the requested week."""
+        with self._pool_for_request().connection() as conn, conn.transaction():
+            open_session_context(conn, role="app_employee", tenant_id=tenant_id, employee_id=employee_id)
+            timezone = conn.execute("SELECT public.employee_schedule_timezone()").fetchone()[0]
+            if timezone is None:
+                return None
+            with conn.cursor(row_factory=dict_row) as cursor:
+                shifts = cursor.execute(
+                    """
+                    SELECT shift_id, location_id, (start_at AT TIME ZONE %s)::date AS date,
+                           start_at, end_at, role, station_id, is_meal_break_covered
+                    FROM public.employee_published_schedule(%s)
+                    WHERE week_start = %s AND start_at IS NOT NULL AND end_at IS NOT NULL
+                    ORDER BY start_at, shift_id
+                    """,
+                    (timezone, employee_id, week_start),
+                ).fetchall()
+        return {"timezone": timezone, "shifts": shifts}
 
     def fetch_employee_availability(self, tenant_id: str, employee_id: int, span: AvailabilityQuery) -> list[dict]:
         with self._pool_for_request().connection() as conn, conn.transaction():

@@ -1,11 +1,16 @@
 """Offline gateway contract for the employee identity and role boundary."""
 
+import sys
 from dataclasses import replace
+from pathlib import Path
 from unittest.mock import Mock, call
 
 import pytest
 from fastapi import Depends
 from fastapi.testclient import TestClient
+
+if __spec__ is None:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from api.app import create_app, require_employee
 from api.onboarding import OnboardingService
@@ -129,3 +134,7 @@ def test_manager_session_rejects_employee_id():
             conn, role="app_rw", tenant_id="00000000-0000-0000-0000-000000000001", employee_id=42,
         )
     conn.execute.assert_not_called()
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__]))

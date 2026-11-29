@@ -99,3 +99,7 @@ def test_superseding_pattern_applies_on_its_first_date():
     solver, status = _solve(model, limit=2)
     assert status == cp_model.OPTIMAL
     assert [solver.Value(model.assign[(1, index)]) for index in range(2)] == [1, 0]
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__]))

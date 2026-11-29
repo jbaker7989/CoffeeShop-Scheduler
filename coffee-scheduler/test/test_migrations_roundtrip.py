@@ -101,6 +101,37 @@ class MigrationRoundTripTests(unittest.TestCase):
         finally:
             self.alembic("upgrade", "head")
 
+    # spec: F71.ac8 — 0029 restores the 0027 schedule definition on downgrade.
+    def test_employee_schedule_round_trip(self) -> None:
+        import psycopg
+
+        def inspect():
+            with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+                return conn.execute("""
+                    SELECT pg_get_functiondef(p.oid), p.prosecdef, p.proconfig,
+                           has_function_privilege('app_employee', p.oid, 'EXECUTE'),
+                           EXISTS (SELECT 1 FROM aclexplode(p.proacl) AS acl
+                                   WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'),
+                           to_regprocedure('public.employee_schedule_timezone()') IS NOT NULL
+                    FROM pg_proc p WHERE p.oid = 'public.employee_published_schedule(integer)'::regprocedure
+                """).fetchone()
+
+        self.alembic("upgrade", "head")
+        try:
+            updated = inspect()
+            self.assertEqual((True, ["search_path=pg_catalog"], True, False, True), updated[1:])
+            self.alembic("downgrade", "0028")
+            previous = inspect()
+            self.assertEqual((True, ["search_path=pg_catalog"], True, False, False), previous[1:])
+            for alias in ("a", "sh", "s"):
+                predicate = f"{alias}.deleted_at IS NULL"
+                self.assertIn(predicate, updated[0])
+                self.assertNotIn(predicate, previous[0])
+            self.alembic("upgrade", "0029")
+            self.assertEqual(updated, inspect())
+        finally:
+            self.alembic("upgrade", "head")
+
     def coverage_rules_validity_type(self) -> str | None:
         import psycopg
 

@@ -2,7 +2,7 @@
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 
@@ -37,6 +37,8 @@ class GatewayPoolLifecycleTests(unittest.TestCase):
                 TenantAuthService.for_contract_fixture(),
                 fetch_stores=lambda _: [],
                 fetch_employee_profile=lambda _tenant_id, _employee_id: None,
+                fetch_employee_schedule=lambda _tenant_id, _employee_id, _week_start: None,
+                availability_database=Mock(),
             )
             with TestClient(app) as client:
                 self.assertEqual(200, client.get("/healthz").status_code)

@@ -1,10 +1,15 @@
 """Offline HTTP tests for the employee availability contract."""
 
+import sys
 from datetime import date
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
+
+if __spec__ is None:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from api.app import create_app
 from api.db import AvailabilityConflict, GatewayDatabase
@@ -109,3 +114,7 @@ def test_exclusion_violation_returns_conflict():
     client, database = client_for()
     database.replace_employee_availability.side_effect = AvailabilityConflict
     assert client.put("/me/availability", headers=HEADERS, json=PAYLOAD).status_code == 409
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__]))
