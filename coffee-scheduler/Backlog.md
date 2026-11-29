@@ -2970,3 +2970,23 @@ closing regression evidence.
 - **Finding:** Both CI scripts receive `coffee-scheduler/test/...` from Git. Traceability expects `test/...` and the review checklist prepends a second `coffee-scheduler/`, silently skipping files.
 - **Acceptance:** From a nested checkout, both gates reject a deliberately untagged test with an unlinked task comment. After correction both pass. Sibling paths are excluded. Both local changes and PR comparison ranges are covered.
 - **Implementation:** Share one project-relative, NUL-delimited diff reader. Inspect Python task markers in comment tokens so the checker can scan its own source.
+
+## QA follow-ups — raised by the CS-071 code review (2026-11-29)
+
+### BUG-078 — `employee_published_schedule()` leaks soft-deleted shifts to the employee
+- **Feature:** [F71](./FEATURES.md) (CS-071/CS-072) · **Priority:** P1 · **Size:** XS · **Status:** 🐞 Open · **Type:** Soft-delete leak through a SECURITY DEFINER function · **Found:** 2026-11-29 (Claude QA of CS-071)
+- **Root cause:** `db/migrations/versions/0027_cs071_employee_identity.py` defines `employee_published_schedule(p_employee_id)` as `SECURITY DEFINER`, so it runs as the function owner and **bypasses row-level security** — including the CS-087 soft-delete RLS (migration `0013`). `schedules`, `shifts`, and `shift_assignments` all carry `deleted_at`, but the function's `WHERE` clause filters only `tenant_id`, `employee_id`, and `status = 'published'` — it never checks `deleted_at IS NULL`. A soft-deleted shift or assignment that still sits under a published schedule is therefore returned to the employee.
+- **Impact:** CS-072's `GET /me/schedule` (which reads through this function) can show an employee a shift that was soft-deleted (e.g. a cancelled/removed assignment), contradicting the soft-delete contract. The manager side (direct RLS reads) is unaffected; only the definer path leaks.
+- **Story:** As an employee, I only see shifts that are actually live in my published schedule, never soft-deleted ones.
+- **Acceptance criteria:**
+  - `employee_published_schedule()` adds `a.deleted_at IS NULL AND sh.deleted_at IS NULL AND s.deleted_at IS NULL` (match the soft-delete predicate the RLS policy would apply) so a soft-deleted assignment/shift/schedule is excluded.
+  - A DB-gated regression soft-deletes an assignment under a published schedule and proves the employee no longer sees it, while a live assignment still appears; migration reversibility preserved.
+- **Note:** Fix before CS-072 ships, since CS-072 is the consumer of this function.
+
+### BUG-079 — `a2a` package drift breaks the agent-contract and A2A-observability tests at import
+- **Feature:** [F37](./FEATURES.md) / CI · **Priority:** P2 · **Size:** S · **Status:** 🐞 Open · **Type:** Dependency version drift (tests error, not skip) · **Found:** 2026-11-29 (surfaced during CS-071 full-suite run)
+- **Root cause:** `agents/a2a_transport.py` imports `SendMessageSuccessResponse` from `a2a.types`, which the installed `a2a` package version no longer exports: `ImportError: cannot import name 'SendMessageSuccessResponse' from 'a2a.types'`. This makes `test_cs011_agent_contracts`, `test_cs011_015_live`, `test_cs015_schedule_workflow`, and the four `test_cs041_observability.BoundaryTests` **error at import** (collection failure), rather than skip. These passed during the CS-093 full-suite run (2026-11-23), so the package drifted since. Unrelated to CS-071 (that code is untouched by it).
+- **Impact:** A clean full-suite run reports import errors that are environmental, muddying real-regression signal; and the A2A transport may be broken against the pinned package.
+- **Acceptance criteria:**
+  - Pin the `a2a` package to a version compatible with `agents/a2a_transport.py` (or adapt the import to the current API), declared in the subsystem requirements.
+  - The named tests either pass against the pinned version or skip cleanly behind a documented capability gate when the optional dependency is absent — never error at import.
