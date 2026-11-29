@@ -1,13 +1,18 @@
 """CS-021 / F19 compliance verification-pass tests.
 
-These pin the *encoded meaning* of the rules CS-021 promotes to VERIFIED against the
-primary sources (NY Labor Law s162, 12 NYCRR 146-1.6), independent of the workbook's
-own constants, plus the promotion-discipline invariants (which rows may carry
-VERIFIED / verified_on and which stay VERIFY with a documented blocker).
+These pin the *encoded meaning* of the one rule CS-021 promotes to VERIFIED against its primary
+source (NY Labor Law s162(3)), the engine hardening the Codex audit required (contiguous clipped
+meal windows, exact-second midway handling), and the promotion-discipline invariants (which rows
+may carry VERIFIED / verified_on and which stay VERIFY with a documented blocker).
 
-Statutory-threshold tests (AC1-AC4) build Rule objects with explicit literal values so a
-drift in the workbook cannot make them pass vacuously. AC5/AC6 read the canonical workbook
-because the workbook's verification status is the artifact under verification.
+Statutory-threshold tests build Rule objects with explicit literal values so a drift in the
+workbook cannot make them pass vacuously. The promotion-discipline tests read the canonical
+workbook because the workbook's verification status is the artifact under verification.
+
+After the Codex audit only NY-MEAL-EVENING is promoted: s162(3)'s "at least twenty minutes between
+five and seven o'clock" has no placement ambiguity. NY-SPREAD-10H (unscoped wage floor, rounded/DST
+hours, workday dedup) and NY-MEAL-EARLY-LATE-START (unsettled "midway" placement latitude) stay
+VERIFY; see docs/compliance/CS-021-evidence-matrix.md.
 
 Run: python3 -m pytest test/test_cs021_compliance_verification.py -q
 """
@@ -26,8 +31,11 @@ sys.path.insert(0, str(ROOT / "coffee-scheduler"))
 from compliance.engine import (  # noqa: E402
     Break,
     ComplianceConfigError,
+    CrewMember,
+    Employee,
     Proposal,
     Rule,
+    Snapshot,
     evaluate,
 )
 
@@ -35,13 +43,11 @@ NY = ZoneInfo("America/New_York")
 TENANT = "00000000-0000-0000-0000-000000000001"
 WORKBOOK = ROOT / "data" / "coffee_shop_labor_rules.xlsx"
 
-# The CS-021 promotion decision, encoded once. Former-VERIFY rows the evidence pass
-# promotes (source-supported AND fully engine-evaluable) vs. the ones that stay VERIFY
-# because their behavior is materially incomplete (see docs/compliance/CS-021-evidence-matrix.md).
-PROMOTED = frozenset({"NY-SPREAD-10H", "NY-MEAL-EARLY-LATE-START", "NY-MEAL-EVENING"})
+# The CS-021 promotion decision after the Codex audit, encoded once.
+PROMOTED = frozenset({"NY-MEAL-EVENING"})
 STAY_VERIFY = frozenset({
-    "NY-CALLIN-HOSP", "FED-MINOR-1415-OCCUPATION", "NYC-FWW-CHANGE-PREMIUM",
-    "NYC-FWW-CLOPEN", "NYC-ESSTA-NO-REPLACE", "NYC-FPC-COVERAGE",
+    "NY-SPREAD-10H", "NY-MEAL-EARLY-LATE-START", "NY-CALLIN-HOSP", "FED-MINOR-1415-OCCUPATION",
+    "NYC-FWW-CHANGE-PREMIUM", "NYC-FWW-CLOPEN", "NYC-ESSTA-NO-REPLACE", "NYC-FPC-COVERAGE",
 })
 STAY_ASSUMPTION = frozenset({"NY-TIPCREDIT-EXCLUDED"})
 
@@ -61,7 +67,6 @@ def _rule(**kwargs):
 
 
 def _snapshot(rules, **kwargs):
-    from compliance.engine import Employee, Snapshot
     base = dict(
         tenant_id=TENANT, timezone="America/New_York", jurisdictions=("NY-STATE", "NYC"),
         employer_flags={"fww_covered": False},
@@ -74,7 +79,6 @@ def _snapshot(rules, **kwargs):
 
 
 def _proposal(**kwargs):
-    from compliance.engine import CrewMember
     start = datetime(2026, 11, 18, 9, 0, tzinfo=NY)
     base = dict(
         tenant_id=TENANT, location_id=5, employee_id=1003, role="Barista",
@@ -95,93 +99,14 @@ def _labor_rows():
     return [dict(zip(header, r, strict=False)) for r in rows[1:] if r and r[0]]
 
 
-class SpreadOfHours(unittest.TestCase):
-    """spec: F19.ac1 — 12 NYCRR 146-1.6 spread > 10h adds 1h at the basic minimum wage."""
-
-    def _spread_rule(self):
-        return _rule(
-            rule_id="NY-SPREAD-10H", enforcement="SOFT_COST", metric="span_hours",
-            operator="TRIGGER_WHEN_GT", value_num=Decimal("10"), unit="HOURS",
-            consequence="Add 1 hr pay at basic minimum wage", priority=30,
-        )
-
-    # spec: F19.ac1
-    def test_span_over_ten_hours_adds_one_hour_at_minimum_wage_not_regular_rate(self):
-        start = datetime(2026, 11, 18, 8, 0, tzinfo=NY)
-        end = start + timedelta(hours=10, minutes=30)  # 10.5h span, strictly over 10
-        got = evaluate(
-            _proposal(start_at=start, end_at=end),
-            # regular rate 25, wage floor 17: premium must price at 17, not 25.
-            snapshot=_snapshot([self._spread_rule()], wage_floor=Decimal("17")),
-        )
-        self.assertEqual(got.results[0].result, "PREMIUM")
-        self.assertEqual(got.results[0].premium_cost_usd, Decimal("17.00"))
-
-    # spec: F19.ac1 — exactly ten hours is not "greater than", so no premium.
-    def test_span_of_exactly_ten_hours_adds_no_premium(self):
-        start = datetime(2026, 11, 18, 8, 0, tzinfo=NY)
-        got = evaluate(
-            _proposal(start_at=start, end_at=start + timedelta(hours=10)),
-            snapshot=_snapshot([self._spread_rule()]),
-        )
-        self.assertEqual(got.results[0].result, "PASS")
-
-    # spec: F19.ac1 — span is first-in to last-out including the gap, not hours worked.
-    def test_span_counts_the_gap_between_two_shifts_in_one_day(self):
-        s1 = datetime(2026, 11, 18, 7, 0, tzinfo=NY)
-        from compliance.engine import ShiftSpan
-        morning = ShiftSpan(s1, s1 + timedelta(hours=3))          # 07:00-10:00
-        evening_s = datetime(2026, 11, 18, 19, 0, tzinfo=NY)
-        evening = ShiftSpan(evening_s, evening_s + timedelta(hours=3))  # 19:00-22:00
-        got = evaluate(
-            _proposal(start_at=s1, end_at=s1 + timedelta(hours=3),
-                      week_shifts=[morning, evening]),
-            snapshot=_snapshot([self._spread_rule()]),
-        )
-        # 6 hours worked but a 15-hour spread -> premium owed.
-        self.assertEqual(got.results[0].result, "PREMIUM")
-
-
-class MidwayMeal(unittest.TestCase):
-    """spec: F19.ac2 — NY Labor Law s162(4): >6h shift starting 13:00-06:00 needs a 45-min midway meal."""
-
-    def _meal_rule(self):
-        return _rule(
-            rule_id="NY-MEAL-EARLY-LATE-START", metric="break_minutes", operator=">=",
-            value_num=Decimal("45"), value_text="start 13:00-06:00", unit="MINUTES",
-            consequence="Shift >6 hrs starting 13:00-06:00 needs 45-min meal midway", priority=41,
-        )
-
-    # spec: F19.ac2
-    def test_midway_forty_five_minute_break_passes(self):
-        start = datetime(2026, 11, 18, 14, 0, tzinfo=NY)
-        end = start + timedelta(hours=7)  # >6h, midpoint 17:30
-        mid = Break(start + timedelta(hours=3, minutes=10), start + timedelta(hours=3, minutes=55))
-        got = evaluate(_proposal(start_at=start, end_at=end, breaks=[mid]),
-                       snapshot=_snapshot([self._meal_rule()]))
-        self.assertEqual(got.results[0].result, "PASS")
-
-    # spec: F19.ac2 — a 45-min break that is not midway does not satisfy the rule.
-    def test_forty_five_minutes_at_shift_start_is_not_midway_and_fails(self):
-        start = datetime(2026, 11, 18, 14, 0, tzinfo=NY)
-        end = start + timedelta(hours=7)
-        early = Break(start, start + timedelta(minutes=45))
-        got = evaluate(_proposal(start_at=start, end_at=end, breaks=[early]),
-                       snapshot=_snapshot([self._meal_rule()]))
-        self.assertEqual(got.results[0].result, "FAIL")
-
-    # spec: F19.ac2 — a six-hour shift is not "more than six hours"; the rule does not trigger.
-    def test_six_hour_shift_does_not_trigger(self):
-        start = datetime(2026, 11, 18, 14, 0, tzinfo=NY)
-        got = evaluate(_proposal(start_at=start, end_at=start + timedelta(hours=6), breaks=[]),
-                       snapshot=_snapshot([self._meal_rule()]))
-        self.assertEqual(got.results[0].result, "PASS")
+def _at(y, mo, d, h, mi, s=0):
+    return datetime(y, mo, d, h, mi, s, tzinfo=NY)
 
 
 class EveningMeal(unittest.TestCase):
-    """spec: F19.ac3 — NY Labor Law s162(3): start before 11:00 and end after 19:00 needs 20 min in 17:00-19:00."""
+    """spec: F19.ac1 — NY LL 162(3): ONE contiguous >=20-min break inside 17:00-19:00 (promoted)."""
 
-    def _meal_rule(self):
+    def _rule(self):
         return _rule(
             rule_id="NY-MEAL-EVENING", metric="break_minutes", operator=">=",
             value_num=Decimal("20"), value_text="17:00-19:00", unit="MINUTES",
@@ -189,39 +114,108 @@ class EveningMeal(unittest.TestCase):
             priority=42,
         )
 
-    # spec: F19.ac3
-    def test_twenty_minutes_inside_evening_window_passes(self):
-        start = datetime(2026, 11, 18, 10, 0, tzinfo=NY)   # before 11:00
-        end = datetime(2026, 11, 18, 20, 0, tzinfo=NY)     # after 19:00
-        evening = Break(datetime(2026, 11, 18, 17, 30, tzinfo=NY),
-                        datetime(2026, 11, 18, 17, 55, tzinfo=NY))  # 25 min inside window
-        got = evaluate(_proposal(start_at=start, end_at=end, breaks=[evening]),
-                       snapshot=_snapshot([self._meal_rule()]))
-        self.assertEqual(got.results[0].result, "PASS")
+    def _eval(self, breaks):
+        return evaluate(
+            _proposal(start_at=_at(2026, 11, 18, 10, 0), end_at=_at(2026, 11, 18, 20, 0), breaks=breaks),
+            snapshot=_snapshot([self._rule()]),
+        ).results[0].result
 
-    # spec: F19.ac3 — a break outside 17:00-19:00 does not count toward the evening meal.
-    def test_break_outside_the_window_fails(self):
-        start = datetime(2026, 11, 18, 10, 0, tzinfo=NY)
-        end = datetime(2026, 11, 18, 20, 0, tzinfo=NY)
-        noon = Break(datetime(2026, 11, 18, 12, 0, tzinfo=NY),
-                     datetime(2026, 11, 18, 12, 30, tzinfo=NY))  # 30 min, but at noon
-        got = evaluate(_proposal(start_at=start, end_at=end, breaks=[noon]),
-                       snapshot=_snapshot([self._meal_rule()]))
-        self.assertEqual(got.results[0].result, "FAIL")
+    # spec: F19.ac1 — one contiguous 25-minute break inside the window passes.
+    def test_one_contiguous_break_passes(self):
+        self.assertEqual(self._eval([Break(_at(2026, 11, 18, 17, 30), _at(2026, 11, 18, 17, 55))]), "PASS")
 
-    # spec: F19.ac3 — a workday that ends before 19:00 does not trigger the evening meal.
-    def test_day_not_spanning_both_edges_does_not_trigger(self):
-        start = datetime(2026, 11, 18, 10, 0, tzinfo=NY)
-        end = datetime(2026, 11, 18, 17, 0, tzinfo=NY)  # ends at 17:00, not after 19:00
-        got = evaluate(_proposal(start_at=start, end_at=end, breaks=[]),
-                       snapshot=_snapshot([self._meal_rule()]))
-        self.assertEqual(got.results[0].result, "PASS")
+    # spec: F19.ac1 — two non-contiguous 10-minute breaks are NOT a 20-minute meal (no summing).
+    def test_two_short_breaks_do_not_sum_to_a_meal(self):
+        breaks = [Break(_at(2026, 11, 18, 17, 0), _at(2026, 11, 18, 17, 10)),
+                  Break(_at(2026, 11, 18, 17, 30), _at(2026, 11, 18, 17, 40))]
+        self.assertEqual(self._eval(breaks), "FAIL")
+
+    # spec: F19.ac1 — a duplicated 15-minute break row cannot inflate the total to 30.
+    def test_duplicate_break_rows_do_not_inflate(self):
+        dup = Break(_at(2026, 11, 18, 17, 30), _at(2026, 11, 18, 17, 45))
+        self.assertEqual(self._eval([dup, dup]), "FAIL")
+
+    # spec: F19.ac1 — a break on a different local date contributes nothing to today's window.
+    def test_break_on_a_different_local_date_is_not_counted(self):
+        self.assertEqual(self._eval([Break(_at(2026, 11, 19, 17, 30), _at(2026, 11, 19, 18, 0))]), "FAIL")
+
+    # spec: F19.ac1 — exact elapsed seconds: 19m59s fails, 20m00s passes.
+    def test_exact_seconds_boundary(self):
+        self.assertEqual(self._eval([Break(_at(2026, 11, 18, 17, 30, 0), _at(2026, 11, 18, 17, 49, 59))]), "FAIL")
+        self.assertEqual(self._eval([Break(_at(2026, 11, 18, 17, 30, 0), _at(2026, 11, 18, 17, 50, 0))]), "PASS")
+
+    # spec: F19.ac1 — a break only partly inside the window counts only the part inside.
+    def test_break_clipped_to_window(self):
+        # 16:50-17:05 => only 5 minutes land inside 17:00-19:00.
+        self.assertEqual(self._eval([Break(_at(2026, 11, 18, 16, 50), _at(2026, 11, 18, 17, 5))]), "FAIL")
+
+
+class NoonMealRegression(unittest.TestCase):
+    """spec: F19.ac1 — the shipped NY-MEAL-NOON (30-min) shares the fixed window handler."""
+
+    def _rule(self):
+        return _rule(
+            rule_id="NY-MEAL-NOON", metric="break_minutes", operator=">=", value_num=Decimal("30"),
+            value_text="11:00-14:00", unit="MINUTES",
+            consequence="Shift >6 hrs spanning 11:00-14:00 needs 30-min meal in that window",
+        )
+
+    def _eval(self, breaks):
+        # 09:00-16:00 is >6h and spans 11:00-14:00.
+        return evaluate(
+            _proposal(start_at=_at(2026, 11, 18, 9, 0), end_at=_at(2026, 11, 18, 16, 0), breaks=breaks),
+            snapshot=_snapshot([self._rule()]),
+        ).results[0].result
+
+    # spec: F19.ac1
+    def test_single_thirty_minute_break_passes(self):
+        self.assertEqual(self._eval([Break(_at(2026, 11, 18, 12, 0), _at(2026, 11, 18, 12, 30))]), "PASS")
+
+    # spec: F19.ac1 — two 15-minute breaks are not a 30-minute meal.
+    def test_split_breaks_fail(self):
+        breaks = [Break(_at(2026, 11, 18, 12, 0), _at(2026, 11, 18, 12, 15)),
+                  Break(_at(2026, 11, 18, 12, 30), _at(2026, 11, 18, 12, 45))]
+        self.assertEqual(self._eval(breaks), "FAIL")
+
+
+class MidwayMealHardening(unittest.TestCase):
+    """spec: F19.ac2 — _midway_break is exact + clipped (row stays VERIFY on placement ambiguity)."""
+
+    def _rule(self):
+        return _rule(
+            rule_id="NY-MEAL-EARLY-LATE-START", metric="break_minutes", operator=">=",
+            value_num=Decimal("45"), value_text="start 13:00-06:00", unit="MINUTES",
+            consequence="Shift >6 hrs starting 13:00-06:00 needs 45-min meal midway", priority=41,
+        )
+
+    def _eval(self, breaks):
+        # 14:00-21:00 (>6h, starts in 13:00-06:00); midpoint 17:30.
+        return evaluate(
+            _proposal(start_at=_at(2026, 11, 18, 14, 0), end_at=_at(2026, 11, 18, 21, 0), breaks=breaks),
+            snapshot=_snapshot([self._rule()]),
+        ).results[0].result
+
+    # spec: F19.ac2 — a 45-minute break covering the midpoint passes.
+    def test_midpoint_break_passes(self):
+        self.assertEqual(self._eval([Break(_at(2026, 11, 18, 17, 10), _at(2026, 11, 18, 17, 55))]), "PASS")
+
+    # spec: F19.ac2 — exact seconds: 44m59s across the midpoint fails.
+    def test_exact_seconds_midway(self):
+        self.assertEqual(self._eval([Break(_at(2026, 11, 18, 17, 8, 0), _at(2026, 11, 18, 17, 52, 59))]), "FAIL")
+
+    # spec: F19.ac2 — a break that does not cover the midpoint fails even at full length.
+    def test_break_not_covering_midpoint_fails(self):
+        self.assertEqual(self._eval([Break(_at(2026, 11, 18, 14, 0), _at(2026, 11, 18, 14, 45))]), "FAIL")
+
+    # spec: F19.ac2 — a break entirely outside the shift earns no credit.
+    def test_out_of_shift_break_is_not_credited(self):
+        self.assertEqual(self._eval([Break(_at(2026, 11, 18, 12, 0), _at(2026, 11, 18, 13, 0))]), "FAIL")
 
 
 class NoInventedPremium(unittest.TestCase):
-    """spec: F19.ac4 — a prose tiered premium_amount must raise, never invent a dollar figure."""
+    """spec: F19.ac3 — a prose tiered premium_amount must raise, never invent a dollar figure."""
 
-    # spec: F19.ac4
+    # spec: F19.ac3
     def test_tiered_schedule_change_premium_raises_rather_than_scoring(self):
         change = _rule(
             rule_id="NYC-FWW-CHANGE-PREMIUM", jurisdiction="NYC", enforcement="SOFT_COST",
@@ -234,20 +228,54 @@ class NoInventedPremium(unittest.TestCase):
             evaluate(_proposal(schedule_change=True), snapshot=_snapshot([change]))
 
 
+class SpreadBehaviorUnverified(unittest.TestCase):
+    """spec: F19.ac6 — the engine prices a spread premium, but NY-SPREAD-10H stays VERIFY.
+
+    These document the current behavior; the row is NOT promoted because wage_floor is an unscoped
+    max across rules, _hours is rounded/DST-sensitive, and the per-workday premium identity is
+    unresolved (see the evidence matrix). Promotion-discipline (ac4) asserts the VERIFY status.
+    """
+
+    def _rule(self):
+        return _rule(
+            rule_id="NY-SPREAD-10H", enforcement="SOFT_COST", metric="span_hours",
+            operator="TRIGGER_WHEN_GT", value_num=Decimal("10"), unit="HOURS",
+            consequence="Add 1 hr pay at basic minimum wage", priority=30,
+        )
+
+    # spec: F19.ac6 — over 10h prices one hour at the snapshot wage floor, not the regular rate.
+    def test_span_over_ten_hours_prices_at_wage_floor(self):
+        got = evaluate(
+            _proposal(start_at=_at(2026, 11, 18, 8, 0), end_at=_at(2026, 11, 18, 18, 30)),
+            snapshot=_snapshot([self._rule()], wage_floor=Decimal("17")),
+        )
+        self.assertEqual(got.results[0].result, "PREMIUM")
+        self.assertEqual(got.results[0].premium_cost_usd, Decimal("17.00"))
+
+    # spec: F19.ac6 — exactly ten hours is not "greater than".
+    def test_span_of_exactly_ten_hours_no_premium(self):
+        got = evaluate(
+            _proposal(start_at=_at(2026, 11, 18, 8, 0), end_at=_at(2026, 11, 18, 18, 0)),
+            snapshot=_snapshot([self._rule()]),
+        )
+        self.assertEqual(got.results[0].result, "PASS")
+
+
 class PromotionDiscipline(unittest.TestCase):
-    """spec: F19.ac5 / F19.ac6 — only source-supported, fully-evaluable rules carry VERIFIED."""
+    """spec: F19.ac4 / F19.ac5 — only source-supported, fully-evaluable rules carry VERIFIED."""
 
     @classmethod
     def setUpClass(cls):
         cls.rows = {r["rule_id"]: r for r in _labor_rows()}
 
-    # spec: F19.ac5
-    def test_exactly_the_three_clean_rules_are_verified(self):
+    # spec: F19.ac4 — exactly NY-MEAL-EVENING of the former nine is promoted.
+    def test_only_the_evening_meal_is_promoted(self):
         for rid in PROMOTED:
             self.assertEqual(self.rows[rid]["verification_status"], "VERIFIED", rid)
 
-    # spec: F19.ac5
-    def test_blocked_rules_stay_verify_with_a_documented_blocker_and_no_verified_on(self):
+    # spec: F19.ac4 — the other eight stay VERIFY with a documented blocker and no verified_on.
+    def test_blocked_rules_stay_verify_with_documented_blocker(self):
+        self.assertEqual(len(STAY_VERIFY), 8)
         for rid in STAY_VERIFY:
             row = self.rows[rid]
             self.assertEqual(row["verification_status"], "VERIFY", rid)
@@ -257,8 +285,18 @@ class PromotionDiscipline(unittest.TestCase):
             self.assertEqual(self.rows[rid]["verification_status"], "ASSUMPTION", rid)
             self.assertIn(self.rows[rid].get("verified_on"), (None, ""), rid)
 
-    # spec: F19.ac6
-    def test_every_verified_row_has_verified_on_and_a_host_bearing_https_source_url(self):
+    # spec: F19.ac4 — 3 promotions prior to the audit; after it, 22 VERIFIED / 8 VERIFY / 1 ASSUMPTION.
+    def test_overall_status_counts(self):
+        counts = {}
+        for row in self.rows.values():
+            counts[row["verification_status"]] = counts.get(row["verification_status"], 0) + 1
+        self.assertEqual(len(self.rows), 31)
+        self.assertEqual(counts.get("VERIFIED"), 22)
+        self.assertEqual(counts.get("VERIFY"), 8)
+        self.assertEqual(counts.get("ASSUMPTION"), 1)
+
+    # spec: F19.ac5 — every VERIFIED row has verified_on and a host-bearing https source_url.
+    def test_every_verified_row_has_verified_on_and_https_source_url(self):
         for rid, row in self.rows.items():
             if row["verification_status"] != "VERIFIED":
                 continue
