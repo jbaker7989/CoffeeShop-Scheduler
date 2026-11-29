@@ -34,7 +34,7 @@ def client_for(role="staff", employee_id=7, **options):
     return TestClient(app), database
 
 
-# spec: F72.ac1 / F72.ac2 / F72.ac5 — valid writes and reads derive identity from the staff principal.
+# spec: F72.ac5 — valid writes and reads derive identity from the staff principal.
 def test_read_and_replace_availability():
     client, database = client_for()
     database.fetch_employee_availability.return_value = []
@@ -59,7 +59,7 @@ def test_read_and_replace_availability():
     )
 
 
-# spec: F72.ac2 — reject invalid types, ordering, identity fields, and overlapping windows before I/O.
+# spec: F72.ac4 — reject invalid types, ordering, identity fields, and overlapping windows before I/O.
 @pytest.mark.parametrize("change", [
     {"windows": [WINDOW | {"end_minute": 540}]},
     {"windows": [WINDOW | {"start_minute": -1}]},
@@ -81,7 +81,7 @@ def test_invalid_replacement_returns_422(change):
     database.replace_employee_availability.assert_not_called()
 
 
-# spec: F72.ac1 — only staff with a roster link reach employee availability.
+# spec: F72.ac5 — only staff with a roster link reach employee availability.
 @pytest.mark.parametrize(("role", "employee_id"), [("owner", None), ("manager", 7), ("staff", None)])
 def test_unlinked_or_non_employee_is_forbidden(role, employee_id):
     client, database = client_for(role, employee_id)
@@ -90,7 +90,7 @@ def test_unlinked_or_non_employee_is_forbidden(role, employee_id):
     assert not database.mock_calls
 
 
-# spec: F72.ac1 — a tenant path mismatch is forbidden even for linked staff.
+# spec: F72.ac5 — a tenant path mismatch is forbidden even for linked staff.
 def test_staff_cannot_use_their_token_on_another_tenant_route():
     client, database = client_for(
         routing_config=TenantRoutingConfig(mode="production", platform_suffix="coffeescheduler.com"),
@@ -102,14 +102,14 @@ def test_staff_cannot_use_their_token_on_another_tenant_route():
     assert not database.mock_calls
 
 
-# spec: F72.ac1 — identity cannot be selected through a query argument.
+# spec: F72.ac5 — identity cannot be selected through a query argument.
 def test_employee_identity_query_is_rejected():
     client, database = client_for()
     assert client.get("/me/availability?employee_id=8", headers=HEADERS).status_code == 422
     database.fetch_employee_availability.assert_not_called()
 
 
-# spec: F72.ac2 — database exclusion conflicts are exposed as a client error.
+# spec: F72.ac4 — database exclusion conflicts are exposed as a client error.
 def test_exclusion_violation_returns_conflict():
     client, database = client_for()
     database.replace_employee_availability.side_effect = AvailabilityConflict

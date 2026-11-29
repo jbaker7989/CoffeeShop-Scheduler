@@ -34,7 +34,7 @@ def without_coverage_minima(inputs):
     ((window(480, 720, available=False),), cp_model.INFEASIBLE),
 ])
 def test_explicit_weekly_availability_contains_the_whole_shift(windows, status, monkeypatch):
-    # spec: F72.ac3 — an excluded assignment names availability in the infeasibility core.
+    # spec: F72.ac1 — an excluded assignment names availability in the infeasibility core.
     inputs = _inputs(1, 2)
     employees = (replace(inputs.employees[0], availability=windows), inputs.employees[1])
     # Keep coverage satisfiable by the other employee even if the first is fully unavailable.
@@ -58,7 +58,7 @@ def test_explicit_weekly_availability_contains_the_whole_shift(windows, status, 
 
 
 def test_closed_store_day_availability_cannot_create_slots():
-    # spec: F72.ac3 — availability is intersected with the candidate grid.
+    # spec: F72.ac1 — availability is intersected with the candidate grid.
     inputs = without_coverage_minima(_inputs(7, 1))
     employee = replace(inputs.employees[0], availability=(window(0, 1440, day=6),))
     model = build_model(replace(inputs, employees=(employee,)), legality=_allow)
@@ -70,7 +70,7 @@ def test_closed_store_day_availability_cannot_create_slots():
 
 
 def test_no_applicable_rows_preserve_the_persona_model_and_known_objective():
-    # spec: F72.ac4 / F72.ac5 — future or expired rows do not affect the active dates.
+    # spec: F72.ac2 / F72.ac7 — future or expired rows do not affect the active dates.
     inputs = _inputs(3, 4)
     original = build_model(inputs, legality=_allow)
     windows = (window(0, 1440, effective_from=DAY + timedelta(days=30)),
@@ -86,7 +86,7 @@ def test_no_applicable_rows_preserve_the_persona_model_and_known_objective():
 
 
 def test_superseding_pattern_applies_on_its_first_date():
-    # spec: F72.ac5 — the end date of the earlier pattern is exclusive.
+    # spec: F72.ac2 — the end date of the earlier pattern is exclusive.
     inputs = without_coverage_minima(_inputs(2, 1))
     tomorrow = DAY + timedelta(days=1)
     employee = replace(inputs.employees[0], availability=(
