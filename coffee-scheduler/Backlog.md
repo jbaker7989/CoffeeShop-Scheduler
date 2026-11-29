@@ -1009,7 +1009,7 @@ prerequisites for others (F73 actuals feed F78 payroll and F80 MLOps; F72 availa
 
 ### CS-073 — Availability model & intake
 - **Feature:** [F72](./FEATURES.md) · **Priority:** P1 · **Size:** M
-- **Status:** Not started · **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Status:** ✅ Done (2026-11-29) — Migration `0028` adds effective-dated `employee_availability` with GiST overlap exclusion and `app_employee` self-scoped RLS. The solver adds the `availability` assumption group and keeps the persona fallback, preserving the objective of 38300. Employees manage their weekly windows through `GET /me/availability`, `PUT /me/availability`, and the `(employee)/availability` UI. Verified against real PostgreSQL at `0028` (availability 5/5, solver 10/10, gateway 19/19, migration round-trip 7/7, CS-016b DB 12/12, CS-016c DB 9/9, CS-068 isolation 14/14, CS-068b HTTP isolation 11/11, and CS-071 suites passing).
 - **Description:** Replace the static `availability_persona` with real, effective-dated availability.
 - **Detailed specifications:**
   - New `employee_availability` table: recurring weekly pattern + dated exceptions as time windows, `DATERANGE` effective-dating, RLS by employee; GiST exclusion rejects overlapping/contradictory rows at write.
@@ -2484,7 +2484,7 @@ closing regression evidence.
 | CS-087 | F69 | P1 | M | ✅ Done — restrictive soft-delete lifecycle, helper, guard, and schema contract |
 | CS-071 | F71 | P1 | M | ✅ Done (2026-11-29) — employee shell and self-scoped authorization |
 | CS-072 | F71 | P1 | S | Not started — my-schedule view (published-only, offline-cached) |
-| CS-073 | F72 | P1 | M | Not started — availability model & intake (effective-dated, solver constraint) |
+| CS-073 | F72 | P1 | M | ✅ Done (2026-11-29) — effective-dated availability, solver enforcement, and employee intake |
 | CS-074 | F72 | P1 | M | Not started — time-off / PTO request & approval workflow |
 | CS-075 | F73 | P1 | M | Not started — time & attendance capture (punches, actual-vs-scheduled) |
 | CS-076 | F73 | P1 | S | Not started — no-show detection → F14 cover trigger (idempotent) |
