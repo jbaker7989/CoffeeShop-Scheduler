@@ -10,11 +10,13 @@ from datetime import date
 from threading import Lock
 from uuid import UUID
 
+from psycopg.errors import ExclusionViolation
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 from data_access.session import open_session_context
 
+from .availability import AvailabilityQuery, AvailabilityReplacement
 from .config import GATEWAY_DATABASE_URL
 
 _STORE_COLUMNS = (
@@ -25,6 +27,14 @@ _STORE_COLUMNS = (
     "profile_type",
     "basis",
 )
+
+_AVAILABILITY_COLUMNS = """
+    day_of_week, start_minute, end_minute, is_available, effective_from, effective_to
+"""
+
+
+class AvailabilityConflict(Exception):
+    """An overlapping availability write conflicted with the replacement."""
 
 
 class GatewayDatabase:
@@ -71,6 +81,60 @@ class GatewayDatabase:
                     (tenant_id, employee_id),
                 )
                 return cur.fetchone()
+
+    def fetch_employee_availability(self, tenant_id: str, employee_id: int, span: AvailabilityQuery) -> list[dict]:
+        with self._pool_for_request().connection() as conn, conn.transaction():
+            open_session_context(conn, role="app_employee", tenant_id=tenant_id, employee_id=employee_id)
+            with conn.cursor(row_factory=dict_row) as cursor:
+                return cursor.execute(
+                    f"""
+                    SELECT {_AVAILABILITY_COLUMNS} FROM employee_availability
+                    WHERE tenant_id = %(tenant)s AND employee_id = %(employee)s
+                      AND (effective_to IS NULL OR effective_to > %(span_start)s)
+                      AND CASE WHEN %(span_end)s::date IS NULL THEN effective_from <= %(span_start)s
+                               ELSE effective_from < %(span_end)s END
+                    ORDER BY effective_from, day_of_week, start_minute
+                    """,
+                    {"tenant": tenant_id, "employee": employee_id,
+                     "span_start": span.effective_from, "span_end": span.effective_to},
+                ).fetchall()
+
+    def replace_employee_availability(
+        self, tenant_id: str, employee_id: int, replacement: AvailabilityReplacement,
+    ) -> list[dict]:
+        start, end = replacement.effective_from, replacement.effective_to
+        try:
+            with self._pool_for_request().connection() as conn, conn.transaction():
+                open_session_context(conn, role="app_employee", tenant_id=tenant_id, employee_id=employee_id)
+                # Concurrent PUTs for the same employee must serialize even if the span starts empty.
+                conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                             (f"employee_availability:{tenant_id}:{employee_id}",))
+                with conn.cursor(row_factory=dict_row) as cursor:
+                    previous = cursor.execute(
+                        f"SELECT {_AVAILABILITY_COLUMNS} FROM employee_remove_availability(%s, %s)", (start, end),
+                    ).fetchall()
+                    rows = [
+                        window.model_dump() | {"effective_from": start, "effective_to": end}
+                        for window in sorted(replacement.windows, key=lambda row: (row.day_of_week, row.start_minute))
+                    ]
+                    preserved = []
+                    for row in previous:
+                        if row["effective_from"] < start:
+                            preserved.append(row | {"effective_to": start})
+                        if end is not None and (row["effective_to"] is None or row["effective_to"] > end):
+                            preserved.append(row | {"effective_from": end})
+                    if preserved or rows:
+                        cursor.executemany(
+                            f"""
+                            INSERT INTO employee_availability (tenant_id, employee_id, {_AVAILABILITY_COLUMNS})
+                            VALUES (%(tenant)s, %(employee)s, %(day_of_week)s, %(start_minute)s, %(end_minute)s,
+                                    %(is_available)s, %(effective_from)s, %(effective_to)s)
+                            """,
+                            [row | {"tenant": tenant_id, "employee": employee_id} for row in preserved + rows],
+                        )
+        except ExclusionViolation as exc:
+            raise AvailabilityConflict from exc
+        return rows
 
     def fetch_stores(self, tenant_id: str) -> list[dict]:
         """Return stores visible to the signed-in tenant under RLS."""

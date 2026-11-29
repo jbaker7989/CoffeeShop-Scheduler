@@ -56,7 +56,7 @@ TENANT_TABLES = [
     "taxonomy_meta", "stores", "store_hours", "school_calendars", "school_calendar_days",
     "holidays", "employer_config", "stations", "fixed_tasks", "coverage_rules", "shift_rules",
     "cost_targets", "throughput_standards", "demand_adjustments", "product_taxonomy",
-    "calibration_log", "employees", "labor_rules", "consent_waivers", "events", "schedules",
+    "calibration_log", "employees", "employee_availability", "labor_rules", "consent_waivers", "events", "schedules",
     "shifts", "shift_assignments", "forecasts", "rule_eval_log", "transactions",
     "weather_hourly", "weather_daily", "employee_pii", "langgraph_checkpoints", "schedule_draft_runs",
     "tenant_users", "auth_refresh_tokens", "auth_revoked_tokens", "auth_password_reset_tokens",

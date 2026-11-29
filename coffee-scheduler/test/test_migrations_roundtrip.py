@@ -10,7 +10,7 @@ EXPECTED_TABLES = {
     "school_calendars", "school_calendar_days", "holidays", "employer_config",
     "stations", "fixed_tasks", "coverage_rules", "shift_rules", "cost_targets",
     "throughput_standards", "demand_adjustments", "product_taxonomy",
-    "calibration_log", "employees", "employee_pii", "labor_rules",
+    "calibration_log", "employees", "employee_availability", "employee_pii", "labor_rules",
     "consent_waivers", "events", "schedules", "shifts", "shift_assignments",
     "forecasts", "rule_eval_log", "rule_eval_log_default", "transactions",
     "transactions_default", "weather_hourly", "weather_hourly_default", "weather_daily", "schedule_draft_runs",

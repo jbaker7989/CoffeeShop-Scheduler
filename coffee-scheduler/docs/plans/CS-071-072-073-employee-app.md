@@ -223,6 +223,25 @@ that employees enter and the solver honours, without breaking existing solves.
 - Availability tighter than the store's open hours, and availability on a store-closed day.
 - Effective span with open end (`effective_to IS NULL`) vs a later superseding row.
 
+### CS-073 implementation decisions
+
+- Weekdays run Monday (0) through Sunday (6). Overnight availability uses two rows split at
+  midnight. Each row uses local wall-clock minutes with an exclusive end. Adjacent available
+  windows can jointly cover a candidate slot.
+- The solver evaluates availability on each slot date. If any row is in force for that date,
+  the slot must fit within available minutes on its weekday. A pattern with only unavailable
+  rows excludes that employee's slots. Dates without a pattern retain the persona behavior.
+  The solver creates the `availability` assumption only when a pattern applies in the target window.
+- `GET /me/availability` reads the rows active on `effective_from` (defaults to today), or the
+  rows intersecting `[effective_from, effective_to)` when both dates are supplied.
+  `PUT /me/availability` replaces all windows in that span, preserving earlier and later pieces.
+  A null end replaces all dates from the start onward. An empty window list clears explicit
+  availability for the span.
+- The gateway serializes writes per employee inside the transaction. PostgreSQL rejects windows
+  for the same weekday when their minute and date ranges both overlap. A scoped database
+  function handles removal during replacement so the employee role needs only direct SELECT,
+  INSERT, and UPDATE grants.
+
 ---
 
 ## CS-072 — My-schedule view (published-only, self-scoped) (F71)

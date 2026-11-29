@@ -49,7 +49,9 @@ from auth.service import (
 from otel.boundary import boundary_span, incoming_context, mark_error
 
 from .auth_gateway import ACCESS_COOKIE_NAME, build_auth_service_from_env, extract_access_credential
+from .availability import AvailabilityQuery, AvailabilityReplacement, EmployeeAvailability
 from .config import gateway_cors_origins_from_env
+from .db import AvailabilityConflict, GatewayDatabase
 from .onboarding import (
     EmailNotVerifiedError,
     InvalidSignupError,
@@ -141,6 +143,7 @@ def create_app(
     *,
     fetch_stores: Callable[[str], list[dict]] | None = None,
     fetch_employee_profile: Callable[[str, int], dict | None] | None = None,
+    availability_database: GatewayDatabase | None = None,
     routing_config: TenantRoutingConfig | None = None,
     tenant_lookup: Callable[[str], str | None] | None = None,
     onboarding_service: OnboardingService | None = None,
@@ -148,9 +151,8 @@ def create_app(
     """Build the gateway with app-owned database accessors or caller-supplied functions."""
     # BUG-031: instantiate a pool owner only when an accessor needs the gateway DB.
     database = None
-    if fetch_stores is None or fetch_employee_profile is None or (routing_config is not None and tenant_lookup is None):
-        from .db import GatewayDatabase
-
+    if (availability_database is None or fetch_stores is None or fetch_employee_profile is None
+            or (routing_config is not None and tenant_lookup is None)):
         database = GatewayDatabase()
         if fetch_stores is None:
             fetch_stores = database.fetch_stores
@@ -158,6 +160,7 @@ def create_app(
             fetch_employee_profile = database.fetch_employee_profile
         if tenant_lookup is None:
             tenant_lookup = database.resolve_active_slug
+    availability_database = availability_database or database
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -178,7 +181,7 @@ def create_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origins=gateway_cors_origins_from_env(),
-        allow_methods=["DELETE", "GET", "POST"],
+        allow_methods=["DELETE", "GET", "POST", "PUT"],
         allow_headers=["Authorization"],
     )
     onboarding = onboarding_service or OnboardingService(auth_service)
@@ -408,6 +411,30 @@ def create_app(
                 home_location_id=profile["home_location_id"],
             )
         return identity
+
+    @app.get("/me/availability", response_model=EmployeeAvailability)
+    def get_availability(
+        span: Annotated[AvailabilityQuery, Query()],
+        principal: Principal = Depends(employee_principal),
+    ) -> dict[str, Any]:
+        assert principal.employee_id is not None
+        return {"windows": availability_database.fetch_employee_availability(
+            principal.tenant_id, principal.employee_id, span,
+        )}
+
+    @app.put("/me/availability", response_model=EmployeeAvailability)
+    def put_availability(
+        replacement: AvailabilityReplacement,
+        principal: Principal = Depends(employee_principal),
+    ) -> dict[str, Any]:
+        assert principal.employee_id is not None
+        try:
+            windows = availability_database.replace_employee_availability(
+                principal.tenant_id, principal.employee_id, replacement,
+            )
+        except AvailabilityConflict:
+            raise HTTPException(status_code=409, detail="Availability windows overlap") from None
+        return {"windows": windows}
 
     @app.get("/stores")
     def stores(principal: Principal = Depends(require_role("owner", "manager", "read_only"))) -> dict[str, list[dict]]:

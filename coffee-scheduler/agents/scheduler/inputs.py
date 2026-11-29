@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
@@ -111,6 +112,16 @@ class ThroughputInput:
 
 
 @dataclass(frozen=True, slots=True)
+class AvailabilityWindow:
+    day_of_week: int
+    start_minute: int
+    end_minute: int
+    is_available: bool
+    effective_from: date
+    effective_to: date | None
+
+
+@dataclass(frozen=True, slots=True)
 class EmployeeInput:
     employee_id: int
     role: str
@@ -129,6 +140,7 @@ class EmployeeInput:
     school_calendar_id: str | None
     grade_band: str
     has_other_employer: bool
+    availability: tuple[AvailabilityWindow, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -313,7 +325,15 @@ def build_throughput(rows):
     return tuple(x for x in items if x.product_category != OVERHEAD_CATEGORY), overhead
 
 
-def build_employees(rows):
+def build_employees(rows, availability_rows=()):
+    availability = defaultdict(list)
+    for row in availability_rows:
+        availability[row["employee_id"]].append(
+            AvailabilityWindow(
+                row["day_of_week"], row["start_minute"], row["end_minute"], row["is_available"],
+                row["effective_from"], row["effective_to"],
+            )
+        )
     result = []
     for r in _unique("employees", rows, "employee_id"):
         key = int(r["employee_id"])
@@ -341,6 +361,7 @@ def build_employees(rows):
                 calendar,
                 str(r["grade_band"]),
                 bool(r["has_other_employer"]),
+                tuple(availability[key]),
             )
         )
     return tuple(result)
@@ -406,13 +427,27 @@ def load_throughput(conn):
     )
 
 
-def load_employees(conn):
+def load_employees(conn, *, target_window: tuple[date, date]):
+    from psycopg.rows import dict_row
+
+    with conn.cursor(row_factory=dict_row) as cursor:
+        availability = cursor.execute(
+            """
+            SELECT employee_id, day_of_week, start_minute, end_minute,
+                   is_available, effective_from, effective_to
+            FROM employee_availability
+            WHERE effective_from <= %s AND (effective_to IS NULL OR effective_to > %s)
+            ORDER BY employee_id, effective_from, day_of_week, start_minute
+            """,
+            (target_window[1], target_window[0]),
+        ).fetchall()
     return build_employees(
         _rows(
             conn,
             "employees",
             "employee_id, role, skill_level, home_location_id, cross_location_eligible, is_key_holder, cash_authorised, food_protection_cert, hourly_rate, availability_persona, min_hours_week, max_hours_week, dob, is_enrolled, school_calendar_id, grade_band, has_other_employer",
-        )
+        ),
+        availability,
     )
 
 
@@ -457,7 +492,7 @@ def assemble_solver_inputs(
     coverage, shifts, costs = load_coverage_rules(conn), load_shift_rules(conn), load_cost_targets(conn)
     (throughput, overhead), employees, calendars = (
         load_throughput(conn),
-        load_employees(conn),
+        load_employees(conn, target_window=target_window),
         load_school_calendars(conn),
     )
     demand = forecast if forecast is not None else load_demand(conn, target_window=target_window, model_version=model_version)
