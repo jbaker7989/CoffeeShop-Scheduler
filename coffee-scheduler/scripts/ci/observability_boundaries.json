@@ -324,6 +324,16 @@
         "DatabaseAuthRepository.store_mfa|DB|self.conn.commit|2b290d551ba3d77224cc": 1
       }
     },
+    "compliance/coverage_law_gate.py": {
+      "owner": "Labor Compliance",
+      "reason": "CS-022 coverage-vs-law reconciliation gate: read-only canonical rule and RLS-context queries inside a caller-scoped app_ro read transaction (standalone CLI).",
+      "sites": {
+        "load_tenant_rules|DB|conn.execute|f09bb7c4d077478b5ed3": 1,
+        "load_tenant_rules|DB|conn.execute|d239fb4eb678af9e2ff0": 1,
+        "load_tenant_rules|DB|conn.execute|daab2f4b8c74c3264f15": 1,
+        "load_tenant_rules|DB|conn.execute|62e020f4d669120435d1": 1
+      }
+    },
     "compliance/engine.py": {
       "owner": "Labor Compliance",
       "reason": "Existing database statements and connection operations at the CS-041 baseline.",
@@ -795,7 +805,10 @@
         "seed|DB|conn.commit|b580f1aea98beed7e28e": 1,
         "seed|DB|cur.execute|7e4ed4fc5eefc02d165f": 1,
         "seed|DB|cur.execute|f54cdde22db129d684ac": 1,
-        "seed|DB|psycopg.connect|39ae75614ef11706d166": 1
+        "seed|DB|psycopg.connect|39ae75614ef11706d166": 1,
+        "upgrade_cs021_templates|DB|cur.execute|b5f49d187c951b632696": 1,
+        "apply_cs021_template_upgrade|DB|psycopg.connect|39ae75614ef11706d166": 1,
+        "apply_cs021_template_upgrade|DB|conn.commit|b580f1aea98beed7e28e": 1
       }
     },
     "scripts/suspend_expired_trials.py": {
