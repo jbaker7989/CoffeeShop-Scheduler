@@ -1054,12 +1054,13 @@ prerequisites for others (F73 actuals feed F78 payroll and F80 MLOps; F72 availa
 
 ### CS-078 — Schedule publish, versioning & notify
 - **Feature:** [F74](./FEATURES.md) · **Priority:** P1 · **Size:** M
-- **Status:** Not started · **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Status:** ✅ Done (2026-11-29) · **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
 - **Description:** Ship the approved schedule to staff and lock it.
 - **Detailed specifications:**
   - Publish transitions `draft → published`, writes an immutable version, and notifies affected employees **once** (idempotent) via F15/F71.
   - Publishing a week with an unresolved **hard** violation is refused (not warned); post-publish edits create a new version with a diff.
   - Only the published version is visible to employees (CS-072); every publish/edit is audited.
+- **Outcome:** Migration `0030` adds `schedules.version`, `published_at`, and `published_by`, a partial unique index enforcing one live publication per tenant, store, and week, immutable `schedule_versions` snapshots with diffs, and idempotent `schedule_notifications`. `POST /schedule/{schedule_id}/publish` refuses drafts with a cited hard violation and sends affected employees an in-app notice on success. `GET /schedule/{schedule_id}/versions` and `GET /schedule/versions/{version}` expose history and diffs, and `GET /me/notifications` and `POST /me/notifications/{id}/read` support self-scoped notices. Verified on PostgreSQL at `0030` with F74.ac1–ac6, CS-072 published-only visibility, migration round-trip, gateway 11/11, CS-068 isolation 14/14, solver and compliance regressions (CS-016b/c/d, CS-092 objective 38300, BUG-072/073), and the BUG-031 and BUG-019 guards.
 
 ### CS-079 — Open-shift post + atomic claim with legality gate
 - **Feature:** [F75](./FEATURES.md) · **Priority:** P2 · **Size:** M
@@ -2489,7 +2490,7 @@ closing regression evidence.
 | CS-075 | F73 | P1 | M | Not started — time & attendance capture (punches, actual-vs-scheduled) |
 | CS-076 | F73 | P1 | S | Not started — no-show detection → F14 cover trigger (idempotent) |
 | CS-077 | F74 | P1 | M | Not started — schedule draft edit + live F10/F26 re-validation |
-| CS-078 | F74 | P1 | M | Not started — schedule publish, versioning & notify |
+| CS-078 | F74 | P1 | M | ✅ Done (2026-11-29) — schedule publish, immutable versions, and in-app notifications |
 | CS-079 | F75 | P2 | M | Not started — open-shift post + atomic claim with legality gate |
 | CS-080 | F75 | P2 | S | Not started — employee-initiated shift swap |
 | CS-081 | F76 | P2 | M | Not started — fairness objective terms + per-tenant weights |
