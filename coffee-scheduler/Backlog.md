@@ -1000,7 +1000,7 @@ prerequisites for others (F73 actuals feed F78 payroll and F80 MLOps; F72 availa
 
 ### CS-072 — My-schedule view (published-only, offline-cached)
 - **Feature:** [F71](./FEATURES.md) · **Priority:** P1 · **Size:** S
-- **Status:** Not started · **Developer:** Unassigned · **Started:** — · **Duration:** ~2d (est.)
+- **Status:** ✅ Done (2026-11-29) — `GET /me/schedule` returns only the signed-in employee’s published shifts through the locked `employee_published_schedule()` definer, and the `(employee)/me/schedule` weekly grid uses a thin `localStorage` offline cache. Verified on PostgreSQL at `0029` with the my-schedule suite (including BUG-078), gateway 11/11, migration round-trip, CS-071 RLS, CS-073 availability, and CS-068 isolation 14/14. BUG-031 passed 3/3 with `api.db` unloaded on `api.app` import, and the BUG-019 guard passed.
 - **Description:** The employee sees their published schedule.
 - **Detailed specifications:**
   - Render only **published** schedule versions (F74); drafts are never visible to staff.
@@ -2974,14 +2974,14 @@ closing regression evidence.
 ## QA follow-ups — raised by the CS-071 code review (2026-11-29)
 
 ### BUG-078 — `employee_published_schedule()` leaks soft-deleted shifts to the employee
-- **Feature:** [F71](./FEATURES.md) (CS-071/CS-072) · **Priority:** P1 · **Size:** XS · **Status:** 🐞 Open · **Type:** Soft-delete leak through a SECURITY DEFINER function · **Found:** 2026-11-29 (Claude QA of CS-071)
+- **Feature:** [F71](./FEATURES.md) (CS-071/CS-072) · **Priority:** P1 · **Size:** XS · **Status:** ✅ Fixed (2026-11-29, migration 0029) · **Type:** Soft-delete leak through a SECURITY DEFINER function · **Found:** 2026-11-29 (Claude QA of CS-071)
 - **Root cause:** `db/migrations/versions/0027_cs071_employee_identity.py` defines `employee_published_schedule(p_employee_id)` as `SECURITY DEFINER`, so it runs as the function owner and **bypasses row-level security** — including the CS-087 soft-delete RLS (migration `0013`). `schedules`, `shifts`, and `shift_assignments` all carry `deleted_at`, but the function's `WHERE` clause filters only `tenant_id`, `employee_id`, and `status = 'published'` — it never checks `deleted_at IS NULL`. A soft-deleted shift or assignment that still sits under a published schedule is therefore returned to the employee.
 - **Impact:** CS-072's `GET /me/schedule` (which reads through this function) can show an employee a shift that was soft-deleted (e.g. a cancelled/removed assignment), contradicting the soft-delete contract. The manager side (direct RLS reads) is unaffected; only the definer path leaks.
 - **Story:** As an employee, I only see shifts that are actually live in my published schedule, never soft-deleted ones.
 - **Acceptance criteria:**
   - `employee_published_schedule()` adds `a.deleted_at IS NULL AND sh.deleted_at IS NULL AND s.deleted_at IS NULL` (match the soft-delete predicate the RLS policy would apply) so a soft-deleted assignment/shift/schedule is excluded.
   - A DB-gated regression soft-deletes an assignment under a published schedule and proves the employee no longer sees it, while a live assignment still appears; migration reversibility preserved.
-- **Note:** Fix before CS-072 ships, since CS-072 is the consumer of this function.
+- **Note:** `employee_published_schedule()` now requires `deleted_at IS NULL` on assignments, shifts, and schedules. A PostgreSQL regression confirms that the `SECURITY DEFINER` excludes soft-deleted rows and returns live assignments.
 
 ### BUG-079 — `a2a` package drift breaks the agent-contract and A2A-observability tests at import
 - **Feature:** [F37](./FEATURES.md) / CI · **Priority:** P2 · **Size:** S · **Status:** 🐞 Open · **Type:** Dependency version drift (tests error, not skip) · **Found:** 2026-11-29 (surfaced during CS-071 full-suite run)
