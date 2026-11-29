@@ -154,11 +154,11 @@ class InvitationDatabaseIntegrationTests(unittest.TestCase):
             refresh_token_service=OpaqueRefreshTokenService(pepper=self.refresh_pepper),
         )
 
-    def _create_invitation(self, email: str) -> dict:
+    def _create_invitation(self, email: str, *, role: str = "staff") -> dict:
         response = self.client_a.post(
             "/invitations",
             headers=self.owner_headers,
-            json={"email": email, "role": "staff"},
+            json={"email": email, "role": role},
         )
         self.assertEqual(200, response.status_code, response.text)
         return response.json()
@@ -199,7 +199,7 @@ class InvitationDatabaseIntegrationTests(unittest.TestCase):
     def test_pooled_gateway_throttle_persists_across_pools_and_is_ip_scoped(self) -> None:
         from auth.ratelimit import MAX_FAILED_ATTEMPTS
 
-        issued = self._create_invitation(f"accept-{uuid.uuid4().hex}@example.test")
+        issued = self._create_invitation(f"accept-{uuid.uuid4().hex}@example.test", role="read_only")
         for _ in range(MAX_FAILED_ATTEMPTS):
             response = self.client_a.post(
                 "/invitations/accept", json={"token": "not-a-token", "password": "password"},
@@ -218,7 +218,7 @@ class InvitationDatabaseIntegrationTests(unittest.TestCase):
     def test_successful_gateway_accept_clears_its_ip_bucket(self) -> None:
         from auth.ratelimit import MAX_FAILED_ATTEMPTS
 
-        invitation = self._create_invitation(f"reset-{uuid.uuid4().hex}@example.test")
+        invitation = self._create_invitation(f"reset-{uuid.uuid4().hex}@example.test", role="read_only")
         for _ in range(MAX_FAILED_ATTEMPTS - 1):
             failed = self.client_a.post(
                 "/invitations/accept", json={"token": "not-a-token", "password": "password"},
@@ -236,6 +236,16 @@ class InvitationDatabaseIntegrationTests(unittest.TestCase):
             "/invitations/accept", json={"token": "not-a-token", "password": "password"},
         )
         self.assertEqual(401, after_reset.status_code, after_reset.text)
+
+    # spec: F71.ac1 — staff invitation redemption cannot create an unlinked login.
+    def test_unlinked_staff_invitation_redemption_fails_closed(self) -> None:
+        invitation = self._create_invitation(f"unlinked-{uuid.uuid4().hex}@example.test")
+        denied = self.client_a.post(
+            "/invitations/accept", json={"token": invitation["token"], "password": "synthetic password"},
+        )
+        self.assertEqual(401, denied.status_code, denied.text)
+        pending = self.client_a.get(f"/invitations/{invitation['invitation_id']}", headers=self.owner_headers)
+        self.assertEqual("pending", pending.json()["status"])
 
     # spec: F61.ac8 — concurrent reservations across pools cannot lose increments.
     def test_concurrent_pooled_reservations_are_serialized(self) -> None:

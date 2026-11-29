@@ -746,7 +746,7 @@ new **surfaces** (employee app, publish gate) — never LLM-authored schedules.
 - **Status:** Not started · **Size:** L · **Priority:** P1
 - **Description:** The employee-facing counterpart to the manager UI (F30). A mobile-first web surface where
   staff see their published schedule, set availability, request time off (F72), clock in/out (F73), and
-  claim/offer shifts (F75). Authenticated via F61 with an `employee` role (not `manager`), RLS-scoped to the
+  claim/offer shifts (F75). Authenticated via F61 with the `staff` role, RLS-scoped to the
   signed-in employee: they see only their own rows plus open shifts at location(s) they are eligible for.
   No new agent authority — this is a read/write surface over the same Postgres and the existing F14 workflow.
 - **Acceptance criteria:**
@@ -757,9 +757,14 @@ new **surfaces** (employee app, publish gate) — never LLM-authored schedules.
      `labor_rules`, schedules, or another employee's data.
   3. **AC3** — Works at phone width; a published schedule renders offline-cached (last-fetched) when the
      network drops, with a clear "last updated" stamp.
+  4. **AC4** — Employee RLS rejects cross-tenant access even when tenants reuse the same employee ID.
+  5. **AC5** — The CS-068 isolation gates pass with employee RLS enabled.
+  6. **AC6** — The employee gateway requires a staff principal with a reconciled employee ID.
+  7. **AC7** — Migration `0027` supports an upgrade, downgrade, and re-upgrade without schema or role residue.
 - **Edge / adversarial:** an employee crafting a request with another `employee_id` or another `tenant_id`
   gets 404; a suspended/terminated employee loses access immediately (F61).
-- **Cross-references:** F30 (manager UI pattern), F61 (auth/RBAC), F60 (RLS), F14 (swap workflow), F72–F75.
+- **Cross-references:** F30 (manager UI pattern), F61 (auth/RBAC), F60 (RLS), F14 (swap workflow), F72–F75,
+  and the [CS-071 authorization foundation](docs/plans/CS-071-072-073-employee-app.md#cs-071--employee-app-shell--employee-role--self-scoped-rls-f71).
 - **Expected outcome:** Staff self-serve the things that today only exist as assumptions or SMS, on their phone.
 
 ### F72. Availability & time-off / PTO intake

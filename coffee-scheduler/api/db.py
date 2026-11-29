@@ -60,6 +60,18 @@ class GatewayDatabase:
             ).fetchone()
         return str(row[0]) if row else None
 
+    def fetch_employee_profile(self, tenant_id: str, employee_id: int) -> dict | None:
+        """Read the shell identity through employee RLS on the roster."""
+        with self._pool_for_request().connection() as conn, conn.transaction():
+            open_session_context(conn, role="app_employee", tenant_id=tenant_id, employee_id=employee_id)
+            with conn.cursor(row_factory=dict_row) as cur:
+                cur.execute(
+                    "SELECT first_name, last_name, home_location_id FROM employees "
+                    "WHERE tenant_id = %s AND employee_id = %s",
+                    (tenant_id, employee_id),
+                )
+                return cur.fetchone()
+
     def fetch_stores(self, tenant_id: str) -> list[dict]:
         """Return stores visible to the signed-in tenant under RLS."""
         with self._pool_for_request().connection() as conn, conn.transaction():

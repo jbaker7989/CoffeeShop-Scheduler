@@ -1,40 +1,12 @@
-import { cookies } from "next/headers";
-import { redirect } from "next/navigation";
 import type { ReactNode } from "react";
-import { LogoutButton } from "./logout-button";
-
-type Me = {
-  tenant_id: string;
-  user_id: string;
-  role: string;
-};
-
-const apiBaseUrl = process.env.API_BASE_URL ?? "http://localhost:8000";
+import { requireArea } from "../auth-session";
+import { LogoutButton } from "../logout-button";
 
 // Auth-gated shell that reads the CS-061a access-token cookie per request — block, render dynamically.
 export const instant = false;
 
 export default async function ManagerLayout({ children }: { children: ReactNode }) {
-  const cookieStore = await cookies();
-  const accessToken = cookieStore.get("access_token")?.value;
-  // Forward ONLY the access-token cookie as the single credential the gateway reconciles; the
-  // tenant is derived from the signed claims, never from anything the client could set.
-  const response = await fetch(`${apiBaseUrl}/me`, {
-    cache: "no-store",
-    headers: accessToken ? { Cookie: `access_token=${accessToken}` } : {},
-  });
-
-  if (response.status === 401) {
-    // Access credential expired/absent: hand off to the same-origin recovery step, which attempts
-    // one refresh and then either retries this page or fails closed to /login (BUG-037).
-    redirect("/session-refresh");
-  }
-
-  if (!response.ok) {
-    throw new Error("Unable to load the current session.");
-  }
-
-  const me = (await response.json()) as Me;
+  const me = await requireArea("manager");
 
   return (
     <div className="min-h-screen bg-[#f7f5f0] text-[#1f271f]">

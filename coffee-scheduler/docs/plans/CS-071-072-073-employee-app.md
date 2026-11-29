@@ -87,6 +87,19 @@ isolation guarantees unchanged.
   employee role gets on `schedules`/`shifts`, keeping raw table RLS simple).
 - Downgrade drops the policies, role, function, and column in dependency order.
 
+CS-071 uses `employee_published_schedule(integer)` as the employee role's sole read path into
+`schedules` and `shifts`. The function checks both GUCs, matches the supplied employee ID to the
+session, and returns only published assignments. The direct employee tables use restrictive
+policies so the existing permissive tenant policies still require the employee match.
+
+Provision staff with an explicit roster link. If upgrading a database with legacy staff rows,
+the staff CHECK enforces new writes immediately and the gateway denies unlinked logins. Once
+those rows are linked, validate `tenant_users_staff_employee_check`. Legacy invitations lack a
+roster link and their staff redemptions remain pending until staff are provisioned separately.
+The roster has no retirement flag. Deactivate the linked `tenant_users` account with
+`is_active = false` when retiring an employee. The migration grants `app_employee` to the
+default gateway database owner. A separate gateway login also needs that role grant.
+
 ### Gateway (`api/`)
 - `Principal.employee_id`; mint it into the access token claims and surface via `/me`.
 - `require_employee()` dependency (role `staff` + non-null `employee_id` → else 403).

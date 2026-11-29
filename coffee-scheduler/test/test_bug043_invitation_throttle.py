@@ -115,7 +115,7 @@ class InvitationThrottleGatewayTests(unittest.TestCase):
             FixtureRepository._FIXTURE_USER_ID,
             "owner",
         )
-        invitation = service.create_invitation(principal, "different-ip@maven.example", "staff")
+        invitation = service.create_invitation(principal, "different-ip@maven.example", "read_only")
         app_a = create_app(service, fetch_stores=lambda _tenant: [])
         app_b = create_app(service, fetch_stores=lambda _tenant: [])
         client_a = TestClient(app_a, client=("203.0.113.30", 41000))

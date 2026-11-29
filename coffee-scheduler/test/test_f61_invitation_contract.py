@@ -11,15 +11,16 @@ from auth.repository import InMemoryAuthRepository
 from auth.service import (AuthenticationError, InvitationConflictError, InvitationPermissionError,
                           Principal, TenantAuthService)
 
+# spec: F61.ac5 — eligible invitations create tenant members by email.
 class InvitationContractTests(unittest.TestCase):
     def setUp(self):
         self.service = TenantAuthService.for_contract_fixture()
         self.owner = Principal(InMemoryAuthRepository._FIXTURE_TENANT_ID, InMemoryAuthRepository._FIXTURE_USER_ID, "owner")
     def test_invite_accept_creates_member_and_logs_in(self):
-        issued = self.service.create_invitation(self.owner, "new@maven.example", "staff")
+        issued = self.service.create_invitation(self.owner, "new@maven.example", "read_only")
         tokens = self.service.accept_invitation(issued.token, "new password")
         principal = self.service.authenticate_access_token(tokens.access_token)
-        self.assertEqual("staff", principal.role)
+        self.assertEqual("read_only", principal.role)
         self.assertEqual(self.owner.tenant_id, principal.tenant_id)
     def test_role_escalation_and_duplicate_pending_are_rejected(self):
         manager = Principal(self.owner.tenant_id, self.owner.user_id, "manager")
@@ -31,7 +32,7 @@ class InvitationContractTests(unittest.TestCase):
         self.service.revoke_invitation(self.owner, issued.invitation_id)
         for token in (issued.token, "not-a-real-token"):
             with self.assertRaises(AuthenticationError): self.service.accept_invitation(token, "password")
-        issued = self.service.create_invitation(self.owner, "race@maven.example", "staff")
+        issued = self.service.create_invitation(self.owner, "race@maven.example", "read_only")
         self.service.accept_invitation(issued.token, "password")
         with self.assertRaises(AuthenticationError): self.service.accept_invitation(issued.token, "password")
     def test_reinvite_after_revoke(self):
@@ -47,7 +48,7 @@ class InvitationContractTests(unittest.TestCase):
             client=("203.0.113.12", 41000),
         )
         login = client.post("/auth/login", json={"tenant_slug": "maven-demo", "email": "owner@maven.example", "password": "correct horse battery staple"})
-        created = client.post("/invitations", json={"email":"api@maven.example","role":"staff"}, headers={"Authorization": "Bearer " + login.json()["access_token"]})
+        created = client.post("/invitations", json={"email":"api@maven.example","role":"read_only"}, headers={"Authorization": "Bearer " + login.json()["access_token"]})
         self.assertEqual(200, created.status_code)
         accepted = client.post("/invitations/accept", json={"token":created.json()["token"],"password":"password"})
         self.assertEqual(200, accepted.status_code)
@@ -58,7 +59,7 @@ class InvitationContractTests(unittest.TestCase):
         from fastapi.testclient import TestClient
         from api.app import create_app
 
-        issued = self.service.create_invitation(self.owner, "isolated@maven.example", "staff")
+        issued = self.service.create_invitation(self.owner, "isolated@maven.example", "read_only")
         app = create_app(self.service, fetch_stores=lambda _: [])
         client_a = TestClient(app, client=("203.0.113.10", 41000))
         client_b = TestClient(app, client=("203.0.113.11", 41001))

@@ -216,6 +216,7 @@ class RS256TokenService:
         tenant_id: str,
         user_id: str,
         role: str,
+        employee_id: int | None = None,
         is_saas_admin: bool = False,
         jti: str | None = None,
         now: datetime | None = None,
@@ -258,6 +259,9 @@ class RS256TokenService:
             "nbf": iat,
             "exp": exp,
         }
+        if employee_id is not None:
+            self._validate_employee_claim(role, employee_id)
+            claims["employee_id"] = employee_id
         signing_kid, private_key = self._key_ring.signing_material()
         return jwt.encode(
             claims,
@@ -332,6 +336,13 @@ class RS256TokenService:
             raise TokenValidationError("is_saas_admin must be exactly False")
         if claims.get("role") not in TENANT_ROLES:
             raise TokenValidationError("role is not an allowed tenant role")
+        if "employee_id" in claims:
+            RS256TokenService._validate_employee_claim(claims["role"], claims["employee_id"])
+
+    @staticmethod
+    def _validate_employee_claim(role: str, employee_id: object) -> None:
+        if role != "staff" or type(employee_id) is not int or not -(2**31) <= employee_id < 2**31:
+            raise TokenValidationError("employee_id must be a PostgreSQL integer on a staff access token")
 
     def public_jwks(self) -> dict:
         """Publish the verification keyring as a JWKS document (public keys only)."""

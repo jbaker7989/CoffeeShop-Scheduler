@@ -48,6 +48,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone, timedelta
 import uuid
 
+from psycopg.errors import CheckViolation
 from psycopg.rows import dict_row
 
 
@@ -88,6 +89,7 @@ class TenantUserRecord:
     password_hash: str
     role: str
     is_active: bool
+    employee_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -104,6 +106,7 @@ class TenantMembershipRecord:
     tenant_id: str
     role: str
     is_active: bool
+    employee_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -473,6 +476,7 @@ class InMemoryAuthRepository(AuthRepository):
         user_is_active: bool = True,
         user_exists: bool = True,
         role: str = "owner",
+        employee_id: int | None = None,
     ) -> InMemoryAuthRepository:
         """Seed the single ``maven-demo`` owner identity the contract tests expect.
 
@@ -494,6 +498,7 @@ class InMemoryAuthRepository(AuthRepository):
                 password_hash=password_hash,
                 role=role,
                 is_active=user_is_active,
+                employee_id=employee_id,
             )
         )
         return repo
@@ -506,7 +511,8 @@ class InMemoryAuthRepository(AuthRepository):
         for user in self._users.values():
             if user.id == user_id and user.tenant_id == tenant_id:
                 return TenantMembershipRecord(
-                    id=user.id, tenant_id=user.tenant_id, role=user.role, is_active=user.is_active
+                    id=user.id, tenant_id=user.tenant_id, role=user.role, is_active=user.is_active,
+                    employee_id=user.employee_id,
                 )
         return None
 
@@ -534,7 +540,7 @@ class InMemoryAuthRepository(AuthRepository):
     def accept_invitation(self, token_digest: str, password_hash: str, when: datetime) -> AcceptedInvite | None:
         with self._hardening_lock:
             record = self.get_invitation(token_digest)
-            if record is None or record.status != "pending" or record.expires_at <= when:
+            if record is None or record.status != "pending" or record.expires_at <= when or record.role == "staff":
                 return None
             if any(u.tenant_id == record.tenant_id and u.email.lower() == record.email.lower() for u in self._users.values()):
                 return None
@@ -696,7 +702,7 @@ class DatabaseAuthRepository(AuthRepository):
     def get_tenant_user_by_email(self, tenant_slug: str, email: str) -> TenantUserRecord | None:
         with self.conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
-                "SELECT id, tenant_id, tenant_slug, email, password_hash, role, is_active "
+                "SELECT id, tenant_id, tenant_slug, email, password_hash, role, is_active, employee_id "
                 "FROM auth_find_tenant_user(%s, %s)",
                 (tenant_slug, email),
             )
@@ -711,12 +717,13 @@ class DatabaseAuthRepository(AuthRepository):
             password_hash=row["password_hash"],
             role=row["role"],
             is_active=row["is_active"],
+            employee_id=row["employee_id"],
         )
 
     def get_tenant_user_by_id(self, tenant_id: str, user_id: str) -> TenantMembershipRecord | None:
         with self.conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
-                "SELECT id, tenant_id, role, is_active FROM auth_get_tenant_user_by_id(%s, %s)",
+                "SELECT id, tenant_id, role, is_active, employee_id FROM auth_get_tenant_user_by_id(%s, %s)",
                 (tenant_id, user_id),
             )
             row = cur.fetchone()
@@ -727,6 +734,7 @@ class DatabaseAuthRepository(AuthRepository):
             tenant_id=str(row["tenant_id"]),
             role=row["role"],
             is_active=row["is_active"],
+            employee_id=row["employee_id"],
         )
 
     def record_login(self, user_id: str, when: datetime | None = None) -> None:
@@ -890,8 +898,18 @@ class DatabaseAuthRepository(AuthRepository):
         with self.conn.cursor(row_factory=dict_row) as cur: cur.execute("SELECT * FROM auth_get_invitation(%s)",(token_digest,)); row=cur.fetchone()
         return None if row is None else self._invitation(row)
     def accept_invitation(self, token_digest: str, password_hash: str, when: datetime) -> AcceptedInvite | None:
-        with self.conn.cursor(row_factory=dict_row) as cur: cur.execute("SELECT * FROM auth_accept_invitation(%s,%s,%s)",(token_digest,password_hash,when)); row=cur.fetchone()
-        self.conn.commit(); return None if row is None else AcceptedInvite(str(row['tenant_id']),str(row['user_id']),row['role'])
+        try:
+            with self.conn.transaction(), self.conn.cursor(row_factory=dict_row) as cur:
+                cur.execute("SELECT * FROM auth_accept_invitation(%s,%s,%s)", (token_digest, password_hash, when))
+                row = cur.fetchone()
+        except CheckViolation as exc:
+            # The legacy invitation has no roster link. Keep it pending and return the
+            # ordinary redemption failure rather than creating an unscoped staff account.
+            if exc.diag.constraint_name == "tenant_users_staff_employee_check":
+                return None
+            raise
+        self.conn.commit()
+        return None if row is None else AcceptedInvite(str(row["tenant_id"]), str(row["user_id"]), row["role"])
     def list_invitations(self, tenant_id: str) -> list[InvitationRecord]:
         with self.conn.cursor(row_factory=dict_row) as cur: cur.execute("SELECT * FROM auth_list_invitations(%s)",(tenant_id,)); return [self._invitation(r) for r in cur.fetchall()]
     def revoke_invitation(self, tenant_id: str, invitation_id: str) -> bool:

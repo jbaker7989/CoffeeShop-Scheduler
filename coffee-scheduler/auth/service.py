@@ -147,6 +147,7 @@ class Principal:
     user_id: str
     role: str
     is_saas_admin: bool = False
+    employee_id: int | None = None
 
 
 def _utcnow() -> datetime:
@@ -243,7 +244,10 @@ class TenantAuthService:
             AuditEntry(user.tenant_id, user.id, "tenant_user", "auth.login.succeeded", ip=client_ip),
             policy=AuditPolicy.BEST_EFFORT,
         )
-        return self._issue(tenant_id=user.tenant_id, user_id=user.id, role=user.role, now=now)
+        return self._issue(
+            tenant_id=user.tenant_id, user_id=user.id, role=user.role, now=now,
+            employee_id=user.employee_id if user.role == "staff" else None,
+        )
 
     # The browser login shares identical credential semantics; the cookie/body transport
     # split is enforced in auth.api, keeping CSRF/token-exposure rules out of this layer.
@@ -328,7 +332,7 @@ class TenantAuthService:
             # A stored credential that is not a valid Argon2id hash fails closed, with the
             # same opaque error — never a silent non-match that masks misconfiguration.
             raise AuthenticationError(_GENERIC_AUTH_FAILURE) from None
-        if not password_ok or not user.is_active:
+        if not password_ok or not user.is_active or (user.role == "staff" and user.employee_id is None):
             raise AuthenticationError(_GENERIC_AUTH_FAILURE)
         return user
 
@@ -370,10 +374,11 @@ class TenantAuthService:
         # the remaining refresh life.
         rotated = result.child
         member = self._repo.get_tenant_user_by_id(rotated.tenant_id, rotated.user_id)
-        if member is None or not member.is_active:
+        if member is None or not member.is_active or (member.role == "staff" and member.employee_id is None):
             raise AuthenticationError(_GENERIC_AUTH_FAILURE)
         access = self._tokens.issue_access_token(
-            sub=member.id, tenant_id=member.tenant_id, user_id=member.id, role=member.role, now=now
+            sub=member.id, tenant_id=member.tenant_id, user_id=member.id, role=member.role, now=now,
+            employee_id=member.employee_id if member.role == "staff" else None,
         )
         return IssuedTokens(access_token=access, expires_in=ACCESS_TOKEN_TTL_SECONDS, refresh_token=minted.secret)
 
@@ -393,7 +398,14 @@ class TenantAuthService:
             raise AuthenticationError(_GENERIC_AUTH_FAILURE)
         if str(user.tenant_id) != str(tenant_id) or user.role != claims["role"]:
             raise AuthenticationError(_GENERIC_AUTH_FAILURE)
-        return Principal(tenant_id=str(user.tenant_id), user_id=str(user.id), role=user.role), claims
+        # A legacy token without the claim carries no employee authority. A claimed
+        # link must still match the current membership to prevent stale access.
+        employee_id = claims.get("employee_id")
+        if employee_id is not None and employee_id != user.employee_id:
+            raise AuthenticationError(_GENERIC_AUTH_FAILURE)
+        return Principal(
+            tenant_id=str(user.tenant_id), user_id=str(user.id), role=user.role, employee_id=employee_id,
+        ), claims
 
     def authenticate_access_token(self, token: str) -> Principal:
         """Validate an access token and reconcile it against the canonical identity."""
@@ -468,9 +480,11 @@ class TenantAuthService:
         return self._tokens.public_jwks()
 
     # ----- helpers / fixtures -----
-    def _issue(self, *, tenant_id: str, user_id: str, role: str, now: datetime) -> IssuedTokens:
+    def _issue(
+        self, *, tenant_id: str, user_id: str, role: str, now: datetime, employee_id: int | None = None,
+    ) -> IssuedTokens:
         access = self._tokens.issue_access_token(
-            sub=user_id, tenant_id=tenant_id, user_id=user_id, role=role, now=now
+            sub=user_id, tenant_id=tenant_id, user_id=user_id, role=role, now=now, employee_id=employee_id,
         )
         payload=access.split('.')[1]; claims=json.loads(base64.urlsafe_b64decode(payload+'='*(-len(payload)%4)))
         # JWT ``iat`` is second-granular.  If a session cutoff occurs mid-second, issue a
@@ -482,7 +496,9 @@ class TenantAuthService:
             # second so normal JWT temporal validation remains strict.
             time.sleep(1.01)
             now = self._now()
-            access = self._tokens.issue_access_token(sub=user_id, tenant_id=tenant_id, user_id=user_id, role=role, now=now)
+            access = self._tokens.issue_access_token(
+                sub=user_id, tenant_id=tenant_id, user_id=user_id, role=role, now=now, employee_id=employee_id,
+            )
         minted = self._refresh.mint(now=now)
         record = RefreshTokenRecord(
             id=str(uuid.uuid4()),
@@ -539,6 +555,7 @@ class TenantAuthService:
         user_exists: bool = True,
         stored_password_hash: str | None = None,
         tenant_status: str = "active", role: str = "owner", mfa_env: Mapping[str,str] | None = None,
+        employee_id: int | None = None,
     ) -> "TenantAuthService":
         """Build a fully in-memory service for the CS-061a contract tests: the seeded
         ``maven-demo`` owner identity, an ephemeral RS256 keypair, and a test pepper.
@@ -561,6 +578,7 @@ class TenantAuthService:
             user_is_active=user_is_active,
             user_exists=user_exists,
             role=role,
+            employee_id=employee_id,
         )
         service = cls(
             repository=repository,

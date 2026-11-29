@@ -33,7 +33,11 @@ class GatewayPoolLifecycleTests(unittest.TestCase):
     # spec: F30.ac2 — fully injected accessors work even without the production module.
     def test_injected_access(self):
         with patch.dict(sys.modules, {"api.db": None}):
-            app = create_app(TenantAuthService.for_contract_fixture(), fetch_stores=lambda _: [])
+            app = create_app(
+                TenantAuthService.for_contract_fixture(),
+                fetch_stores=lambda _: [],
+                fetch_employee_profile=lambda _tenant_id, _employee_id: None,
+            )
             with TestClient(app) as client:
                 self.assertEqual(200, client.get("/healthz").status_code)
 
