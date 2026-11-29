@@ -990,7 +990,7 @@ prerequisites for others (F73 actuals feed F78 payroll and F80 MLOps; F72 availa
 
 ### CS-071 — Employee app shell + `employee` role & self-scoped RLS
 - **Feature:** [F71](./FEATURES.md) · **Priority:** P1 · **Size:** M
-- **Status:** Not started · **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Status:** ✅ Done (2026-11-29) — Migration `0027` links `tenant_users.employee_id` to the roster and adds the `app_employee` role, `app.employee_id` GUC, fail-closed `app_current_employee()`, `employee_self_scope` RLS, and `employee_published_schedule()` as a `SECURITY DEFINER` function. The gateway adds `Principal.employee_id` and `require_employee()`, and the `(employee)` UI group adds the staff shell. Verified with real Postgres at `0027` and offline gateway checks (employee RLS 6/6, gateway 14/14, migration round-trip 7/7, seeded CS-068 isolation 14/14, CS-068b HTTP isolation 11/11, BUG-031 3/3).
 - **Description:** Stand up the employee-facing surface and its authorization boundary.
 - **Detailed specifications:**
   - Add an `employee` RBAC role (F61) distinct from `manager`; the app authenticates and resolves the signed-in `employee_id`.
@@ -2482,7 +2482,7 @@ closing regression evidence.
 | CS-069 | F69 | P2 | M | Blocked |
 | CS-070 | F70 | P0 | S | Ready for independent review |
 | CS-087 | F69 | P1 | M | ✅ Done — restrictive soft-delete lifecycle, helper, guard, and schema contract |
-| CS-071 | F71 | P1 | M | Not started — employee app shell + `employee` role & self-scoped RLS |
+| CS-071 | F71 | P1 | M | ✅ Done (2026-11-29) — employee shell and self-scoped authorization |
 | CS-072 | F71 | P1 | S | Not started — my-schedule view (published-only, offline-cached) |
 | CS-073 | F72 | P1 | M | Not started — availability model & intake (effective-dated, solver constraint) |
 | CS-074 | F72 | P1 | M | Not started — time-off / PTO request & approval workflow |
