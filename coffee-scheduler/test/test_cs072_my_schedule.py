@@ -67,7 +67,7 @@ class EmployeeScheduleTests(unittest.TestCase):
 
     # spec: F71.ac8 — the latest live published roster per store is the source of employee shifts.
     def test_only_own_shifts_in_latest_published_schedules_for_week(self):
-        older = self._schedule()
+        older = self._schedule("superseded")
         self._shift(older)
         latest = self._schedule(created="2027-01-02T00:00:00Z")
         expected = self._shift(latest)
@@ -83,7 +83,7 @@ class EmployeeScheduleTests(unittest.TestCase):
 
     # spec: F71.ac8 — an employee removed by a new publication does not see their old shift.
     def test_new_publication_without_my_assignment_hides_earlier_roster(self):
-        self._shift(self._schedule())
+        self._shift(self._schedule("superseded"))
         self._shift(self._schedule(created="2027-01-02T00:00:00Z"), 12)
         self.assertEqual([], self._read()["shifts"])
 

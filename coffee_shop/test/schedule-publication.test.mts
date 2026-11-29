@@ -1,0 +1,84 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+
+const app = new URL("../app/", import.meta.url).href;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (context.parentURL?.startsWith(app) && specifier === "next/navigation") {
+      return nextResolve("next/navigation.js", context);
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url.startsWith(app) && url.endsWith(".tsx")) {
+      const { outputText } = ts.transpileModule(readFileSync(new URL(url), "utf8"), {
+        compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext },
+      });
+      return { format: "module", source: outputText, shortCircuit: true };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const { PublishControls, VersionHistory } = await import("../app/(manager)/schedule/publication.tsx");
+const { NotificationList } = await import("../app/(employee)/me/notifications/notice.tsx");
+
+// spec: F74.ac3
+test("a binding rule disables Publish and explains the refusal", () => {
+  const markup = renderToStaticMarkup(createElement(PublishControls, { check: {
+    can_publish: false, issues: [{
+      group: "legality", rule_id: "minor-cap", reason: "Four hours maximum", employee_id: 11, shift_id: "shift-a",
+    }],
+  }}));
+  assert.match(markup, /Publication blocked/);
+  assert.match(markup, /minor-cap.*Four hours maximum/);
+  assert.match(markup, /<button[^>]*disabled/);
+});
+
+// spec: F74.ac1
+test("a passing check enables Publish and success shows the new version", () => {
+  const check = { can_publish: true, issues: [] };
+  const ready = renderToStaticMarkup(createElement(PublishControls, { check }));
+  assert.match(ready, /Pre-publish checks passed/);
+  assert.doesNotMatch(ready, / disabled=""/);
+  const published = renderToStaticMarkup(createElement(PublishControls, {
+    check, feedback: { message: "Published version 2." },
+  }));
+  assert.match(published, /Published version 2\./);
+});
+
+// spec: F74.ac5
+test("version history identifies the assignment removed from a week", () => {
+  const removed = {
+    shift_id: "shift-a", employee_id: 11, role: "Barista", station_id: "bar", is_meal_break_covered: true,
+    start_at: "2027-01-04T14:00:00Z", end_at: "2027-01-04T18:00:00Z",
+  };
+  const markup = renderToStaticMarkup(createElement(VersionHistory, {
+    timezone: "America/New_York", versions: [{
+      schedule_id: "schedule-a", version: 2, published_at: "2027-01-01T12:00:00Z",
+      diff: { removed: [removed], added: [], changed: [] },
+    }],
+  }));
+  assert.match(markup, /Version 2/);
+  assert.match(markup, /Removed.*Employee 11.*Meal break covered/);
+});
+
+// spec: F74.ac4
+test("notifications render the published week and allow only unread entries to be dismissed", () => {
+  const notice = {
+    id: "notice-a", schedule_id: "schedule-a", location_id: 17, week_start: "2027-01-04",
+    created_at: "2027-01-01T12:00:00Z", version: 2, read_at: null,
+  };
+  const markup = renderToStaticMarkup(createElement(NotificationList, {
+    notices: [notice, { ...notice, id: "notice-b", version: 1, read_at: notice.created_at }], dismiss() {},
+  }));
+  assert.match(markup, /Schedule version 2 published/);
+  assert.match(markup, /Store #17.*2027-01-04/);
+  assert.match(markup, /Schedule version 1 published/);
+  assert.equal(markup.match(/Mark as read/g)?.length, 1);
+});

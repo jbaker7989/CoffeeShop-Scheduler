@@ -487,7 +487,7 @@ def legality_from_compliance(
             week_start=date.fromisocalendar(*workweek(day), 1),
         )
         evaluation: Evaluation = judge(snapshot_for(proposal), proposal)
-        binding = tuple((row.rule_id, row.reason) for row in evaluation.binding if row.result == "FAIL")
+        binding = tuple((row.rule_id, row.reason) for row in evaluation.hard_failures)
         premiums = tuple(
             (row.rule_id, row.premium_cost_usd or Decimal()) for row in evaluation.results if row.result == "PREMIUM"
         )

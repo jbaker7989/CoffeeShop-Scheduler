@@ -199,6 +199,11 @@ class Evaluation:
     binding: tuple[RuleResult, ...]
     claims_legal_accuracy: bool
 
+    @property
+    def hard_failures(self) -> tuple[RuleResult, ...]:
+        """Return the binding hard rules that refuse a proposed assignment."""
+        return tuple(row for row in self.binding if row.enforcement == "HARD" and row.result == "FAIL")
+
 
 @dataclass
 class MemoryLog:

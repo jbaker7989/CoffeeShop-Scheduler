@@ -203,7 +203,6 @@
         "persist_schedule|DB|conn.execute|606029ff140ec736de90": 1,
         "persist_schedule|DB|conn.execute|9852a53fd00e948d195a": 1,
         "persist_schedule|DB|conn.execute|9a96f02d3618327c4729": 1,
-        "persist_schedule|DB|conn.execute|a07cb7f73ee5cb996c9c": 1,
         "persist_schedule|DB|conn.execute|bbf6eed3c770c8a97d15": 1,
         "persist_schedule|DB|conn.execute|df04d6e39244d858f5de": 1,
         "persist_schedule|DB|conn.execute|fbd057ed7964e0896ffc": 1
@@ -254,14 +253,13 @@
         "GatewayDatabase.__init__|DB|ConnectionPool|fe1ce4f75a099db21dd7": 1,
         "GatewayDatabase._pool_for_request|DB|ConnectionPool|d847a2b61b2358b29ebd": 1,
         "GatewayDatabase._pool_for_request|DB|ConnectionPool|fe1ce4f75a099db21dd7": 1,
+        "GatewayDatabase._publication_session|DB|.connection|de59c24dba16a12af910": 1,
         "GatewayDatabase.fetch_employee_availability|DB|.connection|de59c24dba16a12af910": 1,
         "GatewayDatabase.fetch_employee_profile|DB|.connection|de59c24dba16a12af910": 1,
         "GatewayDatabase.fetch_employee_schedule|DB|.connection|de59c24dba16a12af910": 1,
         "GatewayDatabase.fetch_schedule|DB|.connection|de59c24dba16a12af910": 1,
-        "GatewayDatabase.fetch_schedule|DB|cursor.execute|5c9a61109a8388457cb7": 1,
         "GatewayDatabase.fetch_schedule|DB|cursor.execute|8e5a5a41e919e1471a54": 1,
         "GatewayDatabase.fetch_shift_rule_evals|DB|.connection|de59c24dba16a12af910": 1,
-        "GatewayDatabase.fetch_shift_rule_evals|DB|cursor.execute|528613befc23c49a9940": 1,
         "GatewayDatabase.fetch_stores|DB|.connection|de59c24dba16a12af910": 1,
         "GatewayDatabase.fetch_stores|DB|conn.execute|dc7849309d99bd87c284": 1,
         "GatewayDatabase.replace_employee_availability|DB|.connection|de59c24dba16a12af910": 1,
@@ -778,6 +776,33 @@
         "upgrade|DB|op.execute|189fb056935f23033b07": 1,
         "upgrade|DB|op.execute|3f9829eda7f1674c5838": 1,
         "upgrade|DB|op.execute|fcf76fb29c9e6dc24660": 1
+      }
+    },
+    "db/migrations/versions/0030_cs078_schedule_publish.py": {
+      "owner": "Data Platform",
+      "reason": "Alembic schema operations run in the migration job outside the application runtime.",
+      "sites": {
+        "downgrade|DB|op.execute|132465aefafa72b7c77b": 1,
+        "downgrade|DB|op.execute|1da0fc41a515e4c8d6f2": 1,
+        "downgrade|DB|op.execute|77645cc3f9fec0dfe605": 1,
+        "downgrade|DB|op.execute|a98a1ca6f38bc5bef6b5": 1,
+        "downgrade|DB|op.execute|da3d6d89f20326db3233": 1,
+        "upgrade|DB|op.execute|05fd0207a531abcc9022": 1,
+        "upgrade|DB|op.execute|1cc04b50d8d43985297b": 1,
+        "upgrade|DB|op.execute|32a757c5506e02a43883": 1,
+        "upgrade|DB|op.execute|363b12d0297a906ef85c": 1,
+        "upgrade|DB|op.execute|5cbef7a98e8cb73cb894": 1,
+        "upgrade|DB|op.execute|61b5e4a326b446b4dffb": 1,
+        "upgrade|DB|op.execute|72a63e1bf01fe15cb197": 1,
+        "upgrade|DB|op.execute|87d8b946c6671f406533": 1,
+        "upgrade|DB|op.execute|90242352826d373e89fd": 1,
+        "upgrade|DB|op.execute|9e2e0d915d5d86d20073": 1,
+        "upgrade|DB|op.execute|a70a20be766b7d5db2d5": 1,
+        "upgrade|DB|op.execute|a70e2fe47df820756745": 1,
+        "upgrade|DB|op.execute|cd2e705c990a31e8a168": 1,
+        "upgrade|DB|op.execute|d202b4902c32eac52e44": 1,
+        "upgrade|DB|op.execute|d8fff51b3c8c2dd6b7f9": 1,
+        "upgrade|DB|op.execute|eae684bd0871c458b927": 1
       }
     },
     "db/partition_migrations.py": {

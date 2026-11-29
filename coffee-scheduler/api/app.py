@@ -26,7 +26,7 @@ from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Annotated, Any
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from opentelemetry.trace import SpanKind
 from pydantic import BaseModel, ConfigDict, Field
@@ -148,6 +148,7 @@ def create_app(
     fetch_employee_profile: Callable[[str, int], dict | None] | None = None,
     fetch_employee_schedule: Callable[[str, int, date], dict | None] | None = None,
     availability_database: GatewayDatabase | None = None,
+    schedule_database: GatewayDatabase | None = None,
     routing_config: TenantRoutingConfig | None = None,
     tenant_lookup: Callable[[str], str | None] | None = None,
     onboarding_service: OnboardingService | None = None,
@@ -170,6 +171,7 @@ def create_app(
         if tenant_lookup is None:
             tenant_lookup = database.resolve_active_slug
     availability_database = availability_database or database
+    schedule_database = schedule_database or database
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -399,6 +401,20 @@ def create_app(
         }
 
     employee_principal = require_employee()
+    schedule_manager = require_role("owner", "manager")
+
+    def publication_database():
+        if schedule_database is None:
+            raise HTTPException(status_code=503, detail="Schedule storage is unavailable.")
+        return schedule_database
+
+    def publication_call(operation: Callable, *args, **kwargs):
+        from .schedule_publish import PublicationError
+
+        try:
+            return operation(*args, **kwargs)
+        except PublicationError as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.detail) from None
 
     @app.get("/me")
     def me(principal: Principal = Depends(current_principal)) -> dict[str, Any]:
@@ -441,6 +457,22 @@ def create_app(
             "week_start": week.week_start,
         }
 
+    @app.get("/me/notifications")
+    def my_notifications(principal: Principal = Depends(employee_principal)) -> dict[str, list[dict]]:
+        assert principal.employee_id is not None
+        notifications = publication_database().fetch_employee_notifications(principal.tenant_id, principal.employee_id)
+        return {"notifications": notifications}
+
+    @app.post("/me/notifications/{notice_id}/read")
+    def read_notification(notice_id: UUID, principal: Principal = Depends(employee_principal)) -> dict:
+        assert principal.employee_id is not None
+        notice = publication_database().mark_employee_notification_read(
+            principal.tenant_id, principal.employee_id, notice_id,
+        )
+        if notice is None:
+            raise HTTPException(status_code=404, detail="Notification not found.")
+        return notice
+
     @app.get("/me/availability", response_model=EmployeeAvailability)
     def get_availability(
         span: Annotated[AvailabilityQuery, Query()],
@@ -476,18 +508,54 @@ def create_app(
     def schedule(
         location_id: Annotated[int, Query(ge=-(2**31), le=2**31 - 1)],
         week_start: date | None = None,
-        principal: Principal = Depends(require_role("owner", "manager")),
+        include_draft: bool = False,
+        principal: Principal = Depends(schedule_manager),
         _verified: Principal = Depends(require_email_verified),
     ) -> dict[str, Any]:
-        return database.fetch_schedule(principal.tenant_id, location_id=location_id, week_start=week_start)
+        return publication_database().fetch_schedule(
+            principal.tenant_id, location_id=location_id, week_start=week_start, include_draft=include_draft,
+        )
+
+    @app.get("/schedule/{schedule_id}/publish-check")
+    def check_publication(schedule_id: UUID, principal: Principal = Depends(schedule_manager)) -> dict:
+        return publication_call(publication_database().check_schedule_publication, principal.tenant_id, schedule_id)
+
+    @app.post("/schedule/{schedule_id}/publish")
+    def publish_schedule(schedule_id: UUID, principal: Principal = Depends(schedule_manager)) -> dict:
+        return publication_call(
+            publication_database().publish_schedule, principal.tenant_id, principal.user_id, schedule_id,
+        )
+
+    @app.get("/schedule/{schedule_id}/versions")
+    def schedule_versions(schedule_id: UUID, principal: Principal = Depends(schedule_manager)) -> dict:
+        history = publication_call(
+            publication_database().fetch_schedule_versions, principal.tenant_id, schedule_id,
+        )
+        return {"versions": history}
+
+    @app.get("/schedule/versions/{version}")
+    def schedule_version(
+        version: Annotated[int, Path(ge=1, le=2**31 - 1)],
+        schedule_id: UUID,
+        principal: Principal = Depends(schedule_manager),
+    ) -> dict:
+        history = publication_call(
+            publication_database().fetch_schedule_versions, principal.tenant_id, schedule_id, version=version,
+        )
+        if not history:
+            raise HTTPException(status_code=404, detail="Schedule version not found.")
+        return history[0]
 
     @app.get("/schedule/shift/{shift_id}/rules")
     def shift_rules(
         shift_id: UUID,
+        include_draft: bool = False,
         principal: Principal = Depends(require_role("owner", "manager")),
         _verified: Principal = Depends(require_email_verified),
     ) -> dict[str, list[dict]]:
-        return {"rules": database.fetch_shift_rule_evals(principal.tenant_id, shift_id)}
+        return {"rules": publication_database().fetch_shift_rule_evals(
+            principal.tenant_id, shift_id, include_draft=include_draft,
+        )}
 
     @app.get("/schedule/shift/{shift_id}/explain")
     def shift_explanation(

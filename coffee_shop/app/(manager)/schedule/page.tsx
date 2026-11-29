@@ -3,10 +3,12 @@ import { fetchGateway, requireArea } from "../../auth-session";
 import {
   applyFilters, buildWeekGrid, dayparts, stationCoverage, weekDays, weekNav, type Shift, type Station,
 } from "../../schedule/grid";
+import { DraftPublication, VersionHistory, type PublishCheck, type ScheduleVersion } from "./publication";
 
 type Store = { location_id: number; store_location: string };
 type Roster = {
   schedule_id: string | null;
+  status: string | null;
   week_start: string;
   timezone: string;
   shifts: Shift[];
@@ -51,7 +53,17 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
   const rosterQuery = new URLSearchParams();
   if (location !== undefined) rosterQuery.set("location_id", String(location));
   if (week) rosterQuery.set("week_start", week);
-  const roster = location === undefined ? null : await read<Roster>(`/schedule?${rosterQuery}`);
+  const roster = location === undefined ? null
+    : await read<Roster>(`/schedule?${rosterQuery}&include_draft=${status !== "published"}`);
+  const scheduleId = roster?.schedule_id;
+  const [history, check] = scheduleId ? await Promise.all([
+    read<{ versions: ScheduleVersion[] }>(`/schedule/${encodeURIComponent(scheduleId)}/versions`),
+    roster.status === "draft" ? fetchGateway(`/schedule/${encodeURIComponent(scheduleId)}/publish-check`)
+      .then(async (response) => {
+        if (response.status === 401) redirect("/session-refresh");
+        return response.ok ? response.json() as Promise<PublishCheck> : null;
+      }) : null,
+  ]) : [null, null];
 
   const shifts = roster?.shifts ?? [];
   const filtered = applyFilters(shifts, { role, status });
@@ -62,7 +74,9 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
   if (role && !roles.includes(role)) roles.push(role);
   const selected = filtered.find((shift) => shift.shift_id === field("shift"));
   const rules = selected
-    ? (await read<{ rules: Rule[] }>(`/schedule/shift/${encodeURIComponent(selected.shift_id)}/rules`)).rules
+    ? (await read<{ rules: Rule[] }>(
+      `/schedule/shift/${encodeURIComponent(selected.shift_id)}/rules?include_draft=${roster?.status === "draft"}`,
+    )).rules
     : [];
   function scheduleLink(weekStart: string, shiftId?: string) {
     const params = new URLSearchParams(rosterQuery);
@@ -101,7 +115,7 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
             <label className="grid gap-1 text-sm font-medium">
               Status
               <select className={control} name="status" defaultValue={status}>
-                <option value="">All visible statuses</option>
+                <option value="">Draft when available</option>
                 <option value="published">Published</option>
               </select>
             </label>
@@ -117,10 +131,18 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
 
       {!roster?.schedule_id ? (
         <p className="rounded-2xl border border-dashed border-[#cbd4c7] bg-white/60 p-8 text-sm text-[#657064]">
-          No published schedule for this week.
+          No schedule for this week.
         </p>
       ) : (
         <>
+          {roster.status === "draft" && (
+            <section className={panel}>
+              <DraftPublication key={roster.schedule_id} scheduleId={roster.schedule_id} check={check} />
+            </section>
+          )}
+          <section className={panel}>
+            <VersionHistory versions={history?.versions ?? []} timezone={roster.timezone} />
+          </section>
           {selected && (
             <aside id="shift-rules" className={panel}>
               <div className="flex flex-wrap items-center justify-between gap-2">

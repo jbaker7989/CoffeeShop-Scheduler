@@ -833,12 +833,17 @@ new **surfaces** (employee app, publish gate) — never LLM-authored schedules.
   can be saved; then approves and **publishes**, which notifies staff (F15/F71) and locks the version.
   Draft → published state machine with a republish diff; the LLM explains changes (F13) but never edits.
 - **Acceptance criteria:**
-  1. **AC1** — A manual assignment edit is rejected if it fails F10 legality or coverage, with the specific
-     rule/constraint cited inline (reuses the F34/F10 evaluation path); the schedule is not saved invalid.
-  2. **AC2** — Publishing transitions the schedule `draft → published`, writes an immutable version, and
-     notifies affected employees once (idempotent); edits after publish create a new version with a diff.
-  3. **AC3** — A published schedule is the one employees see (F71); a draft is never visible to staff.
-  4. **AC4** — Every publish/edit is audited (who/when/what) in the rule-eval/audit log.
+  1. **AC1** — Publishing a draft sets publication metadata and writes an immutable snapshot.
+  2. **AC2** — The database enforces one live publication per store and week. Employees see that publication.
+  3. **AC3** — A hard violation blocks publication and cites the binding group or rule.
+  4. **AC4** — Each affected employee receives one in-app notice per published version, including on retry.
+  5. **AC5** — Publishing a changed draft creates a new version with an assignment diff.
+  6. **AC6** — Publishing writes a tenant-user audit event, and the publication migration round-trips.
+  7. **AC7** — A manual edit that violates F10 is refused with the cited rule.
+  8. **AC8** — Edits apply only to drafts.
+  9. **AC9** — A legal edit is saved and audited, bumps the draft revision, and reports coverage impact.
+  10. **AC10** — A stale draft revision is rejected. A fresh revision can be saved.
+  11. **AC11** — The draft-edit migration round-trips.
 - **Edge / adversarial:** two managers editing the same week → optimistic concurrency (version/etag) blocks
   the stale save; publishing a week with an unresolved hard violation is refused, not warned.
 - **Cross-references:** F11/F12 (solver output), F10/F26/F34 (live validation), F13 (explanation), F15/F71
