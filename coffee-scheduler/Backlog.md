@@ -2984,9 +2984,10 @@ closing regression evidence.
 - **Note:** `employee_published_schedule()` now requires `deleted_at IS NULL` on assignments, shifts, and schedules. A PostgreSQL regression confirms that the `SECURITY DEFINER` excludes soft-deleted rows and returns live assignments.
 
 ### BUG-079 — `a2a` package drift breaks the agent-contract and A2A-observability tests at import
-- **Feature:** [F37](./FEATURES.md) / CI · **Priority:** P2 · **Size:** S · **Status:** 🐞 Open · **Type:** Dependency version drift (tests error, not skip) · **Found:** 2026-11-29 (surfaced during CS-071 full-suite run)
+- **Feature:** [F37](./FEATURES.md) / CI · **Priority:** P2 · **Size:** S · **Status:** ✅ Fixed (2026-11-29) · **Type:** Dependency version drift (tests error, not skip) · **Found:** 2026-11-29 (surfaced during CS-071 full-suite run)
 - **Root cause:** `agents/a2a_transport.py` imports `SendMessageSuccessResponse` from `a2a.types`, which the installed `a2a` package version no longer exports: `ImportError: cannot import name 'SendMessageSuccessResponse' from 'a2a.types'`. This makes `test_cs011_agent_contracts`, `test_cs011_015_live`, `test_cs015_schedule_workflow`, and the four `test_cs041_observability.BoundaryTests` **error at import** (collection failure), rather than skip. These passed during the CS-093 full-suite run (2026-11-23), so the package drifted since. Unrelated to CS-071 (that code is untouched by it).
 - **Impact:** A clean full-suite run reports import errors that are environmental, muddying real-regression signal; and the A2A transport may be broken against the pinned package.
 - **Acceptance criteria:**
   - Pin the `a2a` package to a version compatible with `agents/a2a_transport.py` (or adapt the import to the current API), declared in the subsystem requirements.
   - The named tests either pass against the pinned version or skip cleanly behind a documented capability gate when the optional dependency is absent — never error at import.
+- **Outcome:** `requirements.txt` already pins `a2a-sdk[http-server]==0.3.26`, which satisfies the `google-adk[a2a]` 2.15.1 requirement of `a2a-sdk>=0.3.4,<2`. The environment had drifted to 1.3.1. Restored 0.3.26 and added `test/test_bug079_a2a_pin.py` to catch future drift.
