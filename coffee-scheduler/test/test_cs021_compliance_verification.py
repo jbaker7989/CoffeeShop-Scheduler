@@ -35,7 +35,9 @@ from compliance.engine import (  # noqa: E402
     Employee,
     Proposal,
     Rule,
+    ShiftSpan,
     Snapshot,
+    Waiver,
     evaluate,
 )
 
@@ -44,10 +46,10 @@ TENANT = "00000000-0000-0000-0000-000000000001"
 WORKBOOK = ROOT / "data" / "coffee_shop_labor_rules.xlsx"
 
 # The CS-021 promotion decision after the Codex audit, encoded once.
-PROMOTED = frozenset({"NY-MEAL-EVENING"})
+PROMOTED = frozenset({"NY-MEAL-EVENING", "NYC-ESSTA-NO-REPLACE"})
 STAY_VERIFY = frozenset({
     "NY-SPREAD-10H", "NY-MEAL-EARLY-LATE-START", "NY-CALLIN-HOSP", "FED-MINOR-1415-OCCUPATION",
-    "NYC-FWW-CHANGE-PREMIUM", "NYC-FWW-CLOPEN", "NYC-ESSTA-NO-REPLACE", "NYC-FPC-COVERAGE",
+    "NYC-FWW-CHANGE-PREMIUM", "NYC-FWW-CLOPEN", "NYC-FPC-COVERAGE",
 })
 STAY_ASSUMPTION = frozenset({"NY-TIPCREDIT-EXCLUDED"})
 
@@ -270,6 +272,84 @@ class DstMealPaths(unittest.TestCase):
         self.assertEqual(got.results[0].result, "PASS")
 
 
+class EsstaProtectedLeave(unittest.TestCase):
+    """spec: F19.ac7 — NYC ESSTA no-replacement applies to any protected safe/sick/prenatal leave."""
+
+    def _rule(self):
+        return _rule(
+            rule_id="NYC-ESSTA-NO-REPLACE", jurisdiction="NYC", enforcement="PROCESS",
+            metric="process", operator=None, value_num=None,
+            value_text="Cannot require employee to find replacement", unit="PROCESS",
+            consequence="Agent owns coverage search", priority=80,
+        )
+
+    def _eval(self, **kw):
+        return evaluate(_proposal(**kw), snapshot=_snapshot([self._rule()]))
+
+    # spec: F19.ac7 — sick leave + required cover fails and binds under the stable rule ID.
+    def test_sick_leave_required_cover_fails_and_binds(self):
+        got = self._eval(call_out_reason="sick", requires_employee_to_find_cover=True)
+        self.assertEqual(got.results[0].result, "FAIL")
+        self.assertEqual(got.binding[0].rule_id, "NYC-ESSTA-NO-REPLACE")
+
+    # spec: F19.ac7 — SAFE leave (not sick) with required cover also fails (the round-3 fix).
+    def test_safe_leave_required_cover_fails(self):
+        got = self._eval(protected_leave=True, requires_employee_to_find_cover=True)
+        self.assertEqual(got.results[0].result, "FAIL")
+
+    # spec: F19.ac7 — protected leave with a voluntary (not required) swap does not violate.
+    def test_protected_leave_without_required_cover_passes(self):
+        got = self._eval(protected_leave=True, requires_employee_to_find_cover=False)
+        self.assertEqual(got.results[0].result, "PASS")
+
+    # spec: F19.ac7 — an ordinary non-protected swap that requires finding cover is not applicable.
+    def test_ordinary_swap_requiring_cover_is_not_a_violation(self):
+        got = self._eval(protected_leave=False, requires_employee_to_find_cover=True)
+        self.assertEqual(got.results, ())  # rule does not apply outside protected leave
+
+    # spec: F19.ac7 — an unmarked/unknown call-out does not trigger the rule.
+    def test_unknown_callout_does_not_trigger(self):
+        got = self._eval(requires_employee_to_find_cover=True)  # no reason, protected_leave None
+        self.assertEqual(got.results, ())
+
+    # spec: F19.ac7 — the result text carries no leave-cause detail (privacy).
+    def test_result_text_omits_cause(self):
+        got = self._eval(call_out_reason="domestic_violence_shelter_intake", protected_leave=True,
+                         requires_employee_to_find_cover=True)
+        self.assertNotIn("domestic", got.results[0].reason.lower())
+        self.assertNotIn("shelter", got.results[0].reason.lower())
+
+
+class ClopenConsentGuard(unittest.TestCase):
+    """spec: F19.ac8 — a generic consent waiver cannot suppress the clopening obligation."""
+
+    def _rule(self, *, waivable):
+        return _rule(
+            rule_id="NYC-FWW-CLOPEN", jurisdiction="NYC", enforcement="SOFT_COST",
+            metric="rest_hours_between_shifts", operator=">=", value_num=Decimal("11"), unit="HOURS",
+            value_text="Close-then-open needs consent + premium", waivable_by_consent=waivable,
+            consequence="Premium per clopening if consented", priority=72, verification_status="VERIFY",
+        )
+
+    def _clopen_proposal(self):
+        prior_end = datetime(2026, 11, 18, 1, 0, tzinfo=NY)  # 8h rest before the 09:00 start
+        start = datetime(2026, 11, 18, 9, 0, tzinfo=NY)
+        return _proposal(start_at=start, end_at=start + timedelta(hours=4),
+                         week_shifts=[ShiftSpan(prior_end - timedelta(hours=6), prior_end)])
+
+    # spec: F19.ac8 — with the rule NON-waivable, a consent waiver does not convert FAIL to PASS.
+    def test_consent_waiver_does_not_suppress_when_not_waivable(self):
+        waiver = Waiver("WV-CLOPEN", 1003, "NYC-FWW-CLOPEN", date(2026, 1, 1), None, "signed consent")
+        got = evaluate(self._clopen_proposal(),
+                       snapshot=_snapshot([self._rule(waivable=False)], waivers=(waiver,)))
+        self.assertEqual(got.results[0].result, "FAIL")
+
+    # spec: F19.ac8 — the canonical workbook row is not waivable, so consent cannot remove pay.
+    def test_canonical_clopen_row_is_not_waivable(self):
+        rows = {r["rule_id"]: r for r in _labor_rows()}
+        self.assertIn(bool(rows["NYC-FWW-CLOPEN"]["waivable_by_consent"]), (False,))
+
+
 class NoInventedPremium(unittest.TestCase):
     """spec: F19.ac3 — a prose tiered premium_amount must raise, never invent a dollar figure."""
 
@@ -343,14 +423,14 @@ class PromotionDiscipline(unittest.TestCase):
             self.assertEqual(self.rows[rid]["verification_status"], "ASSUMPTION", rid)
             self.assertIn(self.rows[rid].get("verified_on"), (None, ""), rid)
 
-    # spec: F19.ac4 — 3 promotions prior to the audit; after it, 22 VERIFIED / 8 VERIFY / 1 ASSUMPTION.
+    # spec: F19.ac4 — round 3 promotes NYC-ESSTA-NO-REPLACE: 23 VERIFIED / 7 VERIFY / 1 ASSUMPTION.
     def test_overall_status_counts(self):
         counts = {}
         for row in self.rows.values():
             counts[row["verification_status"]] = counts.get(row["verification_status"], 0) + 1
         self.assertEqual(len(self.rows), 31)
-        self.assertEqual(counts.get("VERIFIED"), 22)
-        self.assertEqual(counts.get("VERIFY"), 8)
+        self.assertEqual(counts.get("VERIFIED"), 23)
+        self.assertEqual(counts.get("VERIFY"), 7)
         self.assertEqual(counts.get("ASSUMPTION"), 1)
 
     # spec: F19.ac5 — every VERIFIED row has verified_on and a host-bearing https source_url.
