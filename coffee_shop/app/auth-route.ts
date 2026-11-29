@@ -10,3 +10,19 @@ export function loginRedirectForPath(pathname: string, hasAccessCookie: boolean)
   }
   return `${tenantPrefix}/login`;
 }
+
+type RoleIdentity = { role: string; employee_id?: number | null };
+export type ProtectedArea = "employee" | "manager";
+
+const areaPath = { employee: "/me/schedule", manager: "/dashboard" } as const;
+
+export function landingPathForRole(identity: RoleIdentity): string {
+  if (identity.role === "staff" && Number.isInteger(identity.employee_id)) return areaPath.employee;
+  if (identity.role === "manager" || identity.role === "owner") return areaPath.manager;
+  return "/login";
+}
+
+export function redirectForArea(identity: RoleIdentity, area: ProtectedArea): string | null {
+  const target = landingPathForRole(identity);
+  return target === areaPath[area] ? null : target;
+}

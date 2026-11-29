@@ -23,7 +23,7 @@ import logging
 from collections.abc import Callable
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, date, datetime
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
@@ -49,7 +49,9 @@ from auth.service import (
 from otel.boundary import boundary_span, incoming_context, mark_error
 
 from .auth_gateway import ACCESS_COOKIE_NAME, build_auth_service_from_env, extract_access_credential
+from .availability import AvailabilityQuery, AvailabilityReplacement, EmployeeAvailability
 from .config import gateway_cors_origins_from_env
+from .employee_schedule import EmployeeSchedule, ScheduleWeekQuery
 from .onboarding import (
     EmailNotVerifiedError,
     InvalidSignupError,
@@ -59,6 +61,9 @@ from .onboarding import (
     VerificationError,
 )
 from .routing import TenantResolver, TenantRoutingConfig, TenantRoutingMiddleware
+
+if TYPE_CHECKING:
+    from .db import GatewayDatabase
 
 BROWSER_REFRESH_COOKIE = "refresh_token"
 BROWSER_REFRESH_PATH = "/auth/browser"
@@ -109,26 +114,62 @@ class _GatewayRequestSpan:
             await self.app(scope, receive, observe_response)
 
 
+def current_principal(request: Request) -> Principal:
+    """Resolve the authenticated identity and bind it to the tenant route."""
+    token = extract_access_credential(request)
+    if token is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
+    try:
+        principal = request.app.state.auth_service.authorize_access_request(token)
+    except TenantSuspendedError:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden") from None
+    except AuthenticationError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized") from None
+    route = request.scope.get("tenant_route")
+    if route is not None and principal.tenant_id != route.tenant_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+    return principal
+
+
+def require_employee():
+    """Require a staff principal bound to a roster employee."""
+    def dependency(principal: Principal = Depends(current_principal)) -> Principal:
+        if principal.role != "staff" or principal.employee_id is None:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+        return principal
+
+    return dependency
+
+
 def create_app(
     auth_service: TenantAuthService,
     *,
     fetch_stores: Callable[[str], list[dict]] | None = None,
+    fetch_employee_profile: Callable[[str, int], dict | None] | None = None,
+    fetch_employee_schedule: Callable[[str, int, date], dict | None] | None = None,
+    availability_database: GatewayDatabase | None = None,
     routing_config: TenantRoutingConfig | None = None,
     tenant_lookup: Callable[[str], str | None] | None = None,
     onboarding_service: OnboardingService | None = None,
 ) -> FastAPI:
     """Build the gateway with app-owned database accessors or caller-supplied functions."""
-    # BUG-031: api.db is imported only when the app must own the pool, so callers that inject
-    # fetch_stores/tenant_lookup can build the gateway without a database module present.
+    # BUG-031: instantiate a pool owner only when an accessor needs the gateway DB.
     database = None
-    if fetch_stores is None or (routing_config is not None and tenant_lookup is None):
+    if (availability_database is None or fetch_stores is None or fetch_employee_profile is None
+            or fetch_employee_schedule is None
+            or (routing_config is not None and tenant_lookup is None)):
         from .db import GatewayDatabase
 
         database = GatewayDatabase()
         if fetch_stores is None:
             fetch_stores = database.fetch_stores
+        if fetch_employee_profile is None:
+            fetch_employee_profile = database.fetch_employee_profile
+        if fetch_employee_schedule is None:
+            fetch_employee_schedule = database.fetch_employee_schedule
         if tenant_lookup is None:
             tenant_lookup = database.resolve_active_slug
+    availability_database = availability_database or database
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -139,6 +180,7 @@ def create_app(
                 database.close()
 
     app = FastAPI(lifespan=lifespan)
+    app.state.auth_service = auth_service
     if routing_config is not None:
         app.add_middleware(
             TenantRoutingMiddleware,
@@ -148,7 +190,7 @@ def create_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origins=gateway_cors_origins_from_env(),
-        allow_methods=["DELETE", "GET", "POST"],
+        allow_methods=["DELETE", "GET", "POST", "PUT"],
         allow_headers=["Authorization"],
     )
     onboarding = onboarding_service or OnboardingService(auth_service)
@@ -177,23 +219,6 @@ def create_app(
         return response
 
     app.add_middleware(_GatewayRequestSpan)
-
-    def current_principal(request: Request) -> Principal:
-        # Tenant/user/role are established only from the reconciled access-token claims.
-        token = extract_access_credential(request)
-        if token is None:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
-        try:
-            principal = auth_service.authorize_access_request(token)
-        except TenantSuspendedError:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden") from None
-        except AuthenticationError:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized") from None
-        route = request.scope.get("tenant_route")
-        if route is not None and principal.tenant_id != route.tenant_id:
-            # Match the signed principal to the route before any endpoint opens its RLS session.
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
-        return principal
 
     def require_role(*roles: str):
         def dependency(principal: Principal = Depends(current_principal)) -> Principal:
@@ -373,40 +398,102 @@ def create_app(
             "expires_in": tokens.expires_in,
         }
 
+    employee_principal = require_employee()
+
     @app.get("/me")
     def me(principal: Principal = Depends(current_principal)) -> dict[str, Any]:
-        # Identity reflects the reconciled claims (CS-061a has no tenant-slug claim; CS-030's
-        # slug-shaped /me is superseded by the signed tenant/user/role identity).
-        return {
+        identity: dict[str, Any] = {
             "tenant_id": principal.tenant_id,
             "user_id": principal.user_id,
             "role": principal.role,
         }
+        if principal.role == "staff":
+            employee_id = employee_principal(principal).employee_id
+            assert employee_id is not None
+            profile = fetch_employee_profile(principal.tenant_id, employee_id)
+            if profile is None:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+            identity.update(
+                employee_id=employee_id,
+                first_name=profile["first_name"],
+                last_name=profile["last_name"],
+                home_location_id=profile["home_location_id"],
+            )
+            if "timezone" in profile:
+                identity["timezone"] = profile["timezone"]
+        return identity
+
+    @app.get("/me/schedule", response_model=EmployeeSchedule)
+    def my_schedule(
+        week: Annotated[ScheduleWeekQuery, Query()],
+        response: Response,
+        principal: Principal = Depends(employee_principal),
+    ) -> dict[str, Any]:
+        assert principal.employee_id is not None
+        schedule = fetch_employee_schedule(principal.tenant_id, principal.employee_id, week.week_start)
+        if schedule is None:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            **schedule,
+            "tenant_id": principal.tenant_id,
+            "employee_id": principal.employee_id,
+            "week_start": week.week_start,
+        }
+
+    @app.get("/me/availability", response_model=EmployeeAvailability)
+    def get_availability(
+        span: Annotated[AvailabilityQuery, Query()],
+        principal: Principal = Depends(employee_principal),
+    ) -> dict[str, Any]:
+        assert principal.employee_id is not None
+        return {"windows": availability_database.fetch_employee_availability(
+            principal.tenant_id, principal.employee_id, span,
+        )}
+
+    @app.put("/me/availability", response_model=EmployeeAvailability)
+    def put_availability(
+        replacement: AvailabilityReplacement,
+        principal: Principal = Depends(employee_principal),
+    ) -> dict[str, Any]:
+        from .db import AvailabilityConflict
+
+        assert principal.employee_id is not None
+        try:
+            windows = availability_database.replace_employee_availability(
+                principal.tenant_id, principal.employee_id, replacement,
+            )
+        except AvailabilityConflict:
+            raise HTTPException(status_code=409, detail="Availability windows overlap") from None
+        return {"windows": windows}
 
     @app.get("/stores")
-    def stores(principal: Principal = Depends(current_principal)) -> dict[str, list[dict]]:
+    def stores(principal: Principal = Depends(require_role("owner", "manager", "read_only"))) -> dict[str, list[dict]]:
         # tenant_id is the reconciled claim, never request input; fetch_stores opens app_rw RLS.
         return {"stores": fetch_stores(principal.tenant_id)}
 
-    @app.get("/schedule", dependencies=[Depends(require_email_verified)])
+    @app.get("/schedule")
     def schedule(
         location_id: Annotated[int, Query(ge=-(2**31), le=2**31 - 1)],
         week_start: date | None = None,
         principal: Principal = Depends(require_role("owner", "manager")),
+        _verified: Principal = Depends(require_email_verified),
     ) -> dict[str, Any]:
         return database.fetch_schedule(principal.tenant_id, location_id=location_id, week_start=week_start)
 
-    @app.get("/schedule/shift/{shift_id}/rules", dependencies=[Depends(require_email_verified)])
+    @app.get("/schedule/shift/{shift_id}/rules")
     def shift_rules(
         shift_id: UUID,
         principal: Principal = Depends(require_role("owner", "manager")),
+        _verified: Principal = Depends(require_email_verified),
     ) -> dict[str, list[dict]]:
         return {"rules": database.fetch_shift_rule_evals(principal.tenant_id, shift_id)}
 
-    @app.get("/schedule/shift/{shift_id}/explain", dependencies=[Depends(require_email_verified)])
+    @app.get("/schedule/shift/{shift_id}/explain")
     def shift_explanation(
         shift_id: UUID,
         principal: Principal = Depends(require_role("owner", "manager")),
+        _verified: Principal = Depends(require_email_verified),
     ) -> Explanation:
         try:
             with database._pool_for_request().connection() as conn:

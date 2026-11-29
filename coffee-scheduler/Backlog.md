@@ -990,7 +990,7 @@ prerequisites for others (F73 actuals feed F78 payroll and F80 MLOps; F72 availa
 
 ### CS-071 — Employee app shell + `employee` role & self-scoped RLS
 - **Feature:** [F71](./FEATURES.md) · **Priority:** P1 · **Size:** M
-- **Status:** Not started · **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Status:** ✅ Done (2026-11-29) — Migration `0027` links `tenant_users.employee_id` to the roster and adds the `app_employee` role, `app.employee_id` GUC, fail-closed `app_current_employee()`, `employee_self_scope` RLS, and `employee_published_schedule()` as a `SECURITY DEFINER` function. The gateway adds `Principal.employee_id` and `require_employee()`, and the `(employee)` UI group adds the staff shell. Verified with real Postgres at `0027` and offline gateway checks (employee RLS 6/6, gateway 14/14, migration round-trip 7/7, seeded CS-068 isolation 14/14, CS-068b HTTP isolation 11/11, BUG-031 3/3).
 - **Description:** Stand up the employee-facing surface and its authorization boundary.
 - **Detailed specifications:**
   - Add an `employee` RBAC role (F61) distinct from `manager`; the app authenticates and resolves the signed-in `employee_id`.
@@ -1000,7 +1000,7 @@ prerequisites for others (F73 actuals feed F78 payroll and F80 MLOps; F72 availa
 
 ### CS-072 — My-schedule view (published-only, offline-cached)
 - **Feature:** [F71](./FEATURES.md) · **Priority:** P1 · **Size:** S
-- **Status:** Not started · **Developer:** Unassigned · **Started:** — · **Duration:** ~2d (est.)
+- **Status:** ✅ Done (2026-11-29) — `GET /me/schedule` returns only the signed-in employee’s published shifts through the locked `employee_published_schedule()` definer, and the `(employee)/me/schedule` weekly grid uses a thin `localStorage` offline cache. Verified on PostgreSQL at `0029` with the my-schedule suite (including BUG-078), gateway 11/11, migration round-trip, CS-071 RLS, CS-073 availability, and CS-068 isolation 14/14. BUG-031 passed 3/3 with `api.db` unloaded on `api.app` import, and the BUG-019 guard passed.
 - **Description:** The employee sees their published schedule.
 - **Detailed specifications:**
   - Render only **published** schedule versions (F74); drafts are never visible to staff.
@@ -1009,7 +1009,7 @@ prerequisites for others (F73 actuals feed F78 payroll and F80 MLOps; F72 availa
 
 ### CS-073 — Availability model & intake
 - **Feature:** [F72](./FEATURES.md) · **Priority:** P1 · **Size:** M
-- **Status:** Not started · **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Status:** ✅ Done (2026-11-29) — Migration `0028` adds effective-dated `employee_availability` with GiST overlap exclusion and `app_employee` self-scoped RLS. The solver adds the `availability` assumption group and keeps the persona fallback, preserving the objective of 38300. Employees manage their weekly windows through `GET /me/availability`, `PUT /me/availability`, and the `(employee)/availability` UI. Verified against real PostgreSQL at `0028` (availability 5/5, solver 10/10, gateway 19/19, migration round-trip 7/7, CS-016b DB 12/12, CS-016c DB 9/9, CS-068 isolation 14/14, CS-068b HTTP isolation 11/11, and CS-071 suites passing).
 - **Description:** Replace the static `availability_persona` with real, effective-dated availability.
 - **Detailed specifications:**
   - New `employee_availability` table: recurring weekly pattern + dated exceptions as time windows, `DATERANGE` effective-dating, RLS by employee; GiST exclusion rejects overlapping/contradictory rows at write.
@@ -2482,9 +2482,9 @@ closing regression evidence.
 | CS-069 | F69 | P2 | M | Blocked |
 | CS-070 | F70 | P0 | S | Ready for independent review |
 | CS-087 | F69 | P1 | M | ✅ Done — restrictive soft-delete lifecycle, helper, guard, and schema contract |
-| CS-071 | F71 | P1 | M | Not started — employee app shell + `employee` role & self-scoped RLS |
+| CS-071 | F71 | P1 | M | ✅ Done (2026-11-29) — employee shell and self-scoped authorization |
 | CS-072 | F71 | P1 | S | Not started — my-schedule view (published-only, offline-cached) |
-| CS-073 | F72 | P1 | M | Not started — availability model & intake (effective-dated, solver constraint) |
+| CS-073 | F72 | P1 | M | ✅ Done (2026-11-29) — effective-dated availability, solver enforcement, and employee intake |
 | CS-074 | F72 | P1 | M | Not started — time-off / PTO request & approval workflow |
 | CS-075 | F73 | P1 | M | Not started — time & attendance capture (punches, actual-vs-scheduled) |
 | CS-076 | F73 | P1 | S | Not started — no-show detection → F14 cover trigger (idempotent) |
@@ -2970,3 +2970,23 @@ closing regression evidence.
 - **Finding:** Both CI scripts receive `coffee-scheduler/test/...` from Git. Traceability expects `test/...` and the review checklist prepends a second `coffee-scheduler/`, silently skipping files.
 - **Acceptance:** From a nested checkout, both gates reject a deliberately untagged test with an unlinked task comment. After correction both pass. Sibling paths are excluded. Both local changes and PR comparison ranges are covered.
 - **Implementation:** Share one project-relative, NUL-delimited diff reader. Inspect Python task markers in comment tokens so the checker can scan its own source.
+
+## QA follow-ups — raised by the CS-071 code review (2026-11-29)
+
+### BUG-078 — `employee_published_schedule()` leaks soft-deleted shifts to the employee
+- **Feature:** [F71](./FEATURES.md) (CS-071/CS-072) · **Priority:** P1 · **Size:** XS · **Status:** ✅ Fixed (2026-11-29, migration 0029) · **Type:** Soft-delete leak through a SECURITY DEFINER function · **Found:** 2026-11-29 (Claude QA of CS-071)
+- **Root cause:** `db/migrations/versions/0027_cs071_employee_identity.py` defines `employee_published_schedule(p_employee_id)` as `SECURITY DEFINER`, so it runs as the function owner and **bypasses row-level security** — including the CS-087 soft-delete RLS (migration `0013`). `schedules`, `shifts`, and `shift_assignments` all carry `deleted_at`, but the function's `WHERE` clause filters only `tenant_id`, `employee_id`, and `status = 'published'` — it never checks `deleted_at IS NULL`. A soft-deleted shift or assignment that still sits under a published schedule is therefore returned to the employee.
+- **Impact:** CS-072's `GET /me/schedule` (which reads through this function) can show an employee a shift that was soft-deleted (e.g. a cancelled/removed assignment), contradicting the soft-delete contract. The manager side (direct RLS reads) is unaffected; only the definer path leaks.
+- **Story:** As an employee, I only see shifts that are actually live in my published schedule, never soft-deleted ones.
+- **Acceptance criteria:**
+  - `employee_published_schedule()` adds `a.deleted_at IS NULL AND sh.deleted_at IS NULL AND s.deleted_at IS NULL` (match the soft-delete predicate the RLS policy would apply) so a soft-deleted assignment/shift/schedule is excluded.
+  - A DB-gated regression soft-deletes an assignment under a published schedule and proves the employee no longer sees it, while a live assignment still appears; migration reversibility preserved.
+- **Note:** `employee_published_schedule()` now requires `deleted_at IS NULL` on assignments, shifts, and schedules. A PostgreSQL regression confirms that the `SECURITY DEFINER` excludes soft-deleted rows and returns live assignments.
+
+### BUG-079 — `a2a` package drift breaks the agent-contract and A2A-observability tests at import
+- **Feature:** [F37](./FEATURES.md) / CI · **Priority:** P2 · **Size:** S · **Status:** 🐞 Open · **Type:** Dependency version drift (tests error, not skip) · **Found:** 2026-11-29 (surfaced during CS-071 full-suite run)
+- **Root cause:** `agents/a2a_transport.py` imports `SendMessageSuccessResponse` from `a2a.types`, which the installed `a2a` package version no longer exports: `ImportError: cannot import name 'SendMessageSuccessResponse' from 'a2a.types'`. This makes `test_cs011_agent_contracts`, `test_cs011_015_live`, `test_cs015_schedule_workflow`, and the four `test_cs041_observability.BoundaryTests` **error at import** (collection failure), rather than skip. These passed during the CS-093 full-suite run (2026-11-23), so the package drifted since. Unrelated to CS-071 (that code is untouched by it).
+- **Impact:** A clean full-suite run reports import errors that are environmental, muddying real-regression signal; and the A2A transport may be broken against the pinned package.
+- **Acceptance criteria:**
+  - Pin the `a2a` package to a version compatible with `agents/a2a_transport.py` (or adapt the import to the current API), declared in the subsystem requirements.
+  - The named tests either pass against the pinned version or skip cleanly behind a documented capability gate when the optional dependency is absent — never error at import.

@@ -8,13 +8,16 @@ sys.path.insert(0, str(SCHEDULER_ROOT))
 from auth.repository import InMemoryAuthRepository
 from auth.service import AuthenticationError, Principal, TenantAuthService, get_audit_failure_count
 
+# spec: F61.ac5 — invitation lifecycle events reach the audit port.
 class AuditContractTests(unittest.TestCase):
     def test_login_and_invitation_lifecycle_emit_audit(self):
         service = TenantAuthService.for_contract_fixture(); repo = service._repo
-        with self.assertRaises(AuthenticationError): service.login_json(tenant_slug="maven-demo",email="owner@maven.example",password="wrong")
-        service.login_json(tenant_slug="maven-demo",email="owner@maven.example",password="correct horse battery staple")
+        login = {"tenant_slug": "maven-demo", "email": "owner@maven.example"}
+        with self.assertRaises(AuthenticationError):
+            service.login_json(**login, password="wrong")
+        service.login_json(**login, password="correct horse battery staple")
         owner=Principal(InMemoryAuthRepository._FIXTURE_TENANT_ID, InMemoryAuthRepository._FIXTURE_USER_ID,"owner")
-        invite=service.create_invitation(owner,"audit@maven.example","staff")
+        invite=service.create_invitation(owner,"audit@maven.example","read_only")
         service.accept_invitation(invite.token,"password")
         actions=[x.action for x in repo.audit_entries]
         self.assertIn("auth.login.failed",actions); self.assertIn("auth.login.succeeded",actions)
@@ -27,7 +30,8 @@ class AuditContractTests(unittest.TestCase):
 
     def login(self, password="correct horse battery staple"):
         return self.service.login_json(
-            tenant_slug="maven-demo", email="owner@maven.example", password=password
+            tenant_slug="maven-demo", email="owner@maven.example",
+            password=password,
         )
 
     def test_audit_failure_is_surfaced(self):

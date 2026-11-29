@@ -1,5 +1,5 @@
-import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { fetchGateway, requireArea } from "../../auth-session";
 
 type Store = {
   location_id: string;
@@ -12,20 +12,12 @@ type StoresResponse = {
   stores: Store[];
 };
 
-const apiBaseUrl = process.env.API_BASE_URL ?? "http://localhost:8000";
-
 // Auth-gated, per-request, tenant-scoped data — block (render on request), never prerender/cache.
 export const instant = false;
 
 export default async function DashboardPage() {
-  const cookieStore = await cookies();
-  const accessToken = cookieStore.get("access_token")?.value;
-  // Tenant-scoped data: forward only the access-token cookie; the gateway opens the app_rw RLS
-  // read with the reconciled claim tenant_id, so a client cannot select another tenant's rows.
-  const response = await fetch(`${apiBaseUrl}/stores`, {
-    cache: "no-store",
-    headers: accessToken ? { Cookie: `access_token=${accessToken}` } : {},
-  });
+  await requireArea("manager");
+  const response = await fetchGateway("/stores");
 
   if (response.status === 401) {
     // Same-origin recovery handles one refresh + retry, then fails closed to /login (BUG-037).

@@ -37,7 +37,7 @@ export default function LoginPage() {
         return;
       }
 
-      router.push("/dashboard");
+      router.replace("/");
       router.refresh();
     } catch {
       setError("We could not sign you in. Please try again.");
@@ -52,7 +52,7 @@ export default function LoginPage() {
         <div className="mb-8">
           <p className="mb-3 text-xs font-bold uppercase tracking-[0.18em] text-[#687865]">Coffee Scheduler</p>
           <h1 className="text-3xl font-semibold tracking-tight text-[#1f271f]">Welcome back</h1>
-          <p className="mt-2 text-sm leading-6 text-[#657064]">Sign in to manage your team&apos;s schedule.</p>
+          <p className="mt-2 text-sm leading-6 text-[#657064]">Sign in to access your schedule.</p>
         </div>
 
         <form className="space-y-5" onSubmit={handleSubmit}>

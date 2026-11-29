@@ -17,7 +17,7 @@ from opentelemetry.trace import SpanKind
 
 from otel.boundary import boundary_span
 
-_ROLES = frozenset({"app_ro", "app_rw", "secrets_rw"})
+_ROLES = frozenset({"app_ro", "app_rw", "secrets_rw", "app_employee"})
 
 
 class SessionContextError(RuntimeError):
@@ -30,8 +30,8 @@ def execute_statement(conn, statement, *args, **kwargs):
         return conn.execute(statement, *args, **kwargs)
 
 
-def open_session_context(conn, *, role: str, tenant_id) -> None:
-    """Apply the transaction-local role + tenant scope on an open connection.
+def open_session_context(conn, *, role: str, tenant_id, employee_id: int | None = None) -> None:
+    """Apply the transaction-local role and identity scope on an open connection.
 
     MUST be called inside an explicit transaction (not autocommit); `SET LOCAL`
     silently evaporates otherwise (BUG-025). RLS then scopes every row.
@@ -42,6 +42,11 @@ def open_session_context(conn, *, role: str, tenant_id) -> None:
         )
     if role not in _ROLES:
         raise SessionContextError(f"unknown role {role!r}; expected one of {sorted(_ROLES)}")
+    if role == "app_employee":
+        if type(employee_id) is not int or not -(2**31) <= employee_id < 2**31:
+            raise SessionContextError("app_employee requires an integer employee_id in PostgreSQL integer range")
+    elif employee_id is not None:
+        raise SessionContextError("employee_id is only accepted with app_employee")
     if tenant_id is None:
         raise SessionContextError("tenant_id is required")
     try:
@@ -54,10 +59,14 @@ def open_session_context(conn, *, role: str, tenant_id) -> None:
     if who != role:
         raise SessionContextError(f"refusing to run as {who!r}; expected {role!r} (RLS would be bypassed)")
     execute_statement(conn, "SELECT set_config('app.tenant_id', %s, true)", (str(parsed_tenant_id),))
+    if role == "app_employee":
+        execute_statement(conn, "SELECT set_config('app.employee_id', %s, true)", (str(employee_id),))
 
 
 @contextlib.contextmanager
-def tenant_session(dsn: str | None = None, *, role: str, tenant_id, repeatable_read: bool = False):
+def tenant_session(
+    dsn: str | None = None, *, role: str, tenant_id, employee_id: int | None = None, repeatable_read: bool = False,
+):
     """Connect, open a transaction, apply the role + tenant context, yield the conn.
 
     Commits on clean exit, rolls back on error. The connection is non-autocommit so
@@ -68,5 +77,5 @@ def tenant_session(dsn: str | None = None, *, role: str, tenant_id, repeatable_r
     with psycopg.connect(url, prepare_threshold=None, connect_timeout=5) as conn, conn.transaction():
         if repeatable_read:
             execute_statement(conn, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        open_session_context(conn, role=role, tenant_id=tenant_id)
+        open_session_context(conn, role=role, tenant_id=tenant_id, employee_id=employee_id)
         yield conn

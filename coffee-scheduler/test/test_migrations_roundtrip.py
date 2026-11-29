@@ -10,7 +10,7 @@ EXPECTED_TABLES = {
     "school_calendars", "school_calendar_days", "holidays", "employer_config",
     "stations", "fixed_tasks", "coverage_rules", "shift_rules", "cost_targets",
     "throughput_standards", "demand_adjustments", "product_taxonomy",
-    "calibration_log", "employees", "employee_pii", "labor_rules",
+    "calibration_log", "employees", "employee_availability", "employee_pii", "labor_rules",
     "consent_waivers", "events", "schedules", "shifts", "shift_assignments",
     "forecasts", "rule_eval_log", "rule_eval_log_default", "transactions",
     "transactions_default", "weather_hourly", "weather_hourly_default", "weather_daily", "schedule_draft_runs",
@@ -60,6 +60,77 @@ class MigrationRoundTripTests(unittest.TestCase):
         return self._query(
             "SELECT rolname FROM pg_roles WHERE rolname IN ('app_rw', 'app_ro', 'secrets_rw')"
         )
+
+    # spec: F71.ac7 — 0027 round-trips identity, RLS, grants, and auth lookup changes.
+    def test_employee_identity_round_trip(self) -> None:
+        import psycopg
+
+        def inspect(expected: bool) -> None:
+            with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+                self.assertEqual((expected,) * 9, conn.execute("""
+                    SELECT to_regrole('app_employee') IS NOT NULL,
+                           to_regprocedure('public.app_current_employee()') IS NOT NULL,
+                           to_regprocedure('public.employee_published_schedule(integer)') IS NOT NULL,
+                           to_regclass('public.tenant_users_employee_key') IS NOT NULL,
+                           EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
+                                   AND table_name = 'tenant_users' AND column_name = 'employee_id'),
+                           EXISTS (SELECT 1 FROM pg_policies WHERE 'app_employee' = ANY(roles)),
+                           EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'tenant_users_staff_employee_check'),
+                           EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'tenant_users_employee_fkey'),
+                           pg_get_function_result('public.auth_get_tenant_user_by_id(uuid,uuid)'::regprocedure)
+                               LIKE '%employee_id integer%'
+                """).fetchone())
+                self.assertEqual(
+                    (True, False),
+                    conn.execute("""
+                        SELECT has_function_privilege('auth_svc', p.oid, 'EXECUTE'),
+                               EXISTS (SELECT 1 FROM aclexplode(p.proacl) AS acl
+                                       WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE')
+                        FROM pg_proc p WHERE p.oid = 'public.auth_find_tenant_user(text,text)'::regprocedure
+                    """).fetchone(),
+                )
+
+        self.alembic("upgrade", "head")
+        try:
+            self.alembic("downgrade", "0027")
+            inspect(True)
+            self.alembic("downgrade", "0026")
+            inspect(False)
+            self.alembic("upgrade", "0027")
+            inspect(True)
+        finally:
+            self.alembic("upgrade", "head")
+
+    # spec: F71.ac8 — 0029 restores the 0027 schedule definition on downgrade.
+    def test_employee_schedule_round_trip(self) -> None:
+        import psycopg
+
+        def inspect():
+            with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+                return conn.execute("""
+                    SELECT pg_get_functiondef(p.oid), p.prosecdef, p.proconfig,
+                           has_function_privilege('app_employee', p.oid, 'EXECUTE'),
+                           EXISTS (SELECT 1 FROM aclexplode(p.proacl) AS acl
+                                   WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'),
+                           to_regprocedure('public.employee_schedule_timezone()') IS NOT NULL
+                    FROM pg_proc p WHERE p.oid = 'public.employee_published_schedule(integer)'::regprocedure
+                """).fetchone()
+
+        self.alembic("upgrade", "head")
+        try:
+            updated = inspect()
+            self.assertEqual((True, ["search_path=pg_catalog"], True, False, True), updated[1:])
+            self.alembic("downgrade", "0028")
+            previous = inspect()
+            self.assertEqual((True, ["search_path=pg_catalog"], True, False, False), previous[1:])
+            for alias in ("a", "sh", "s"):
+                predicate = f"{alias}.deleted_at IS NULL"
+                self.assertIn(predicate, updated[0])
+                self.assertNotIn(predicate, previous[0])
+            self.alembic("upgrade", "0029")
+            self.assertEqual(updated, inspect())
+        finally:
+            self.alembic("upgrade", "head")
 
     def coverage_rules_validity_type(self) -> str | None:
         import psycopg

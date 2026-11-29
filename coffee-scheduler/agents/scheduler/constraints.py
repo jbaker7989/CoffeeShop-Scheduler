@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from ortools.sat.python import cp_model
 
-from agents.scheduler.inputs import CoverageRuleInput, SolverInputs
+from agents.scheduler.inputs import AvailabilityWindow, CoverageRuleInput, SolverInputs
 from agents.scheduler.shifts import (
     RULE_MAX_CONSECUTIVE_DAYS,
     RULE_MIN_REST_HOURS,
@@ -108,6 +108,26 @@ def _covers(slot: ShiftSlot, hour: int) -> bool:
     return slot.start_hour <= hour and slot.end_hour >= hour + 1
 
 
+def _available_minutes(
+    windows: tuple[AvailabilityWindow, ...], day: date,
+) -> tuple[tuple[int, int], ...] | None:
+    active = [window for window in windows if window.effective_from <= day
+              and (window.effective_to is None or day < window.effective_to)]
+    if not active:
+        return None
+    eligible = sorted(
+        (window.start_minute, window.end_minute) for window in active
+        if window.is_available and window.day_of_week == day.weekday()
+    )
+    merged: list[tuple[int, int]] = []
+    for start, end in eligible:
+        if merged and start == merged[-1][1]:
+            merged[-1] = merged[-1][0], end
+        else:
+            merged.append((start, end))
+    return tuple(merged)
+
+
 def _peak_hours(inputs: SolverInputs, location_id: int, day) -> set[int]:
     values: dict[int, Decimal] = {}
     for record in inputs.demand.records:
@@ -144,10 +164,17 @@ def build_model(
                       for store in inputs.stores for weekday, hour in store.partial_close_hours.items()}
     index = build_slot_index(slots, calendar_days=calendar_days, rest=rest, partial_closes=partial_closes)
     model = cp_model.CpModel()
-    assumptions = {name: model.NewBoolVar(f"assume_{name}") for name in GROUPS}
-    for name in GROUPS:
-        model.AddAssumption(assumptions[name])
     employees = tuple(sorted(inputs.employees, key=lambda item: item.employee_id))
+    availability_by_day = {
+        (employee.employee_id, day): _available_minutes(employee.availability, day)
+        for employee in employees if employee.availability
+        for day in calendar_days
+    }
+    # Keep the legacy model and variable order when no explicit dates apply.
+    groups = (*GROUPS, "availability") if any(ranges is not None for ranges in availability_by_day.values()) else GROUPS
+    assumptions = {name: model.NewBoolVar(f"assume_{name}") for name in groups}
+    for name in groups:
+        model.AddAssumption(assumptions[name])
     assign = {
         (employee.employee_id, slot_index): model.NewBoolVar(f"assign_e{employee.employee_id}_s{slot_index}")
         for employee in employees
@@ -350,6 +377,11 @@ def build_model(
                 model.Add(var == 0).OnlyEnforceIf(assumptions["shift_rules"])
             if slot.location_id != employee.home_location_id and not employee.cross_location_eligible:
                 model.Add(var == 0).OnlyEnforceIf(assumptions["home_location"])
+            ranges = availability_by_day.get((employee.employee_id, slot.day))
+            if ranges is not None:
+                start, end = int(slot.start_hour * 60), int(slot.end_hour * 60)
+                if not any(lower <= start and end <= upper for lower, upper in ranges):
+                    model.Add(var == 0).OnlyEnforceIf(assumptions["availability"])
     return SchedulingModel(model, assign, assumptions, excluded, slots, index, premiums, full_weeks, tuple(skipped_minimums))
 
 

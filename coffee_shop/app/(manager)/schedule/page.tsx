@@ -1,5 +1,5 @@
-import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { fetchGateway, requireArea } from "../../auth-session";
 import {
   applyFilters, buildWeekGrid, dayparts, stationCoverage, weekDays, weekNav, type Shift, type Station,
 } from "../../schedule/grid";
@@ -15,7 +15,6 @@ type Roster = {
 type Rule = { rule_id: string; result: string; reason: string | null };
 type SearchParams = Record<string, string | string[] | undefined>;
 
-const apiBaseUrl = process.env.API_BASE_URL ?? "http://localhost:8000";
 const panel = "rounded-2xl border border-[#dbe0d6] bg-white p-5 shadow-sm";
 const control = "rounded-md border border-[#cbd4c7] bg-white px-3 py-2 text-sm";
 const heading = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
@@ -24,15 +23,11 @@ const heading = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "sh
 export const instant = false;
 
 export default async function SchedulePage({ searchParams }: { searchParams: Promise<SearchParams> }) {
+  await requireArea("manager");
   const query = await searchParams;
-  const cookieStore = await cookies();
-  const accessToken = cookieStore.get("access_token")?.value;
 
   async function read<T>(path: string): Promise<T> {
-    const response = await fetch(`${apiBaseUrl}${path}`, {
-      cache: "no-store",
-      headers: accessToken ? { Cookie: `access_token=${accessToken}` } : {},
-    });
+    const response = await fetchGateway(path);
     if (response.status === 401) redirect("/session-refresh");
     if (!response.ok) throw new Error("Unable to load the schedule.");
     return response.json() as Promise<T>;

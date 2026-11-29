@@ -18,10 +18,12 @@ export type Station = {
 
 export const dayparts = ["Overnight", "Morning", "Afternoon", "Evening"] as const;
 type Daypart = (typeof dayparts)[number];
-type GridShift = Shift & { startTime: string; endTime: string; endDay: string };
-type DayGrid = Partial<Record<Daypart, GridShift[]>>;
+type GridShift<T> = T & { startTime: string; endTime: string; endDay: string };
+type DayGrid<T> = Partial<Record<Daypart, GridShift<T>[]>>;
 
-export function buildWeekGrid(shifts: Shift[], timezone: string): Record<string, DayGrid> {
+export function buildWeekGrid<T extends Pick<Shift, "start_at" | "end_at">>(
+  shifts: T[], timezone: string,
+): Record<string, DayGrid<T>> {
   const formatter = new Intl.DateTimeFormat("en-CA", {
     timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit",
     hour: "2-digit", minute: "2-digit", hourCycle: "h23",
@@ -37,7 +39,7 @@ export function buildWeekGrid(shifts: Shift[], timezone: string): Record<string,
     };
   }
 
-  const grid: Record<string, DayGrid> = {};
+  const grid: Record<string, DayGrid<T>> = {};
   const sorted = [...shifts].sort((a, b) => Date.parse(a.start_at) - Date.parse(b.start_at));
   for (const shift of sorted) {
     const start = localTime(shift.start_at);
