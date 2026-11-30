@@ -3007,3 +3007,23 @@ closing regression evidence.
   - `decided_at`/`decided_by`/`decision_note` cannot be set by the employee role.
   - A DB-gated regression proves an `app_employee` session that attempts `SET status='approved'` on its own request is rejected, while cancel still works and the manager (`app_rw`) path is unchanged.
 - **Outcome:** Migration 0033 revoked the `app_employee` UPDATE grant on `time_off_requests`, added the cancel-only `employee_cancel_time_off()` definer, and added a `RESTRICTIVE FOR INSERT` policy that blocks employees from creating approved requests.
+
+### CS-108 — Minor work-permit credential source & enforcement activation
+- **Feature:** [F77](./FEATURES.md) · **Priority:** P2 · **Size:** S
+- **Status:** 🔲 Open · **Developer:** Unassigned · **Started:** — · **Duration:** —
+- **Origin:** QA follow-up from CS-082. The fail-closed solver already enforces `minor_work_permit` validity via `has_valid_credential`, but no `minor_work_permit` rows are seeded or captured anywhere — the Maven roster has no permit source — so enforcement is latent (a minor with no permit credential is simply excluded by the existing minor-eligibility path, not by permit expiry).
+- **Description:** Make minor work-permit expiry actually drive scheduling by giving permits a real data source.
+- **Detailed specifications:**
+  - Add a minor work-permit source to the demo ETL (or a manager capture path) so minors carry an open-ended or dated `minor_work_permit` credential, mirroring the CS-082 `food_protection` backfill.
+  - A DB-gated test: a minor with an **expired** `minor_work_permit` on the shift date is excluded from the assignments requiring it; a minor with a **valid** permit is eligible; a minor with **no** permit row is handled per the agreed policy (currently excluded by minor-eligibility).
+  - Surface minor-permit expiry in the `/credentials/expiring` 30/7-day tiers alongside FPC.
+
+### CS-109 — Schedule no-show evaluation on a recurring cron
+- **Feature:** [F73](./FEATURES.md) · **Priority:** P3 · **Size:** XS
+- **Status:** 🔲 Open · **Developer:** Unassigned · **Started:** — · **Duration:** —
+- **Origin:** QA follow-up from CS-076. `evaluate(now, grace)` and `POST /attendance/evaluate-no-shows` exist and are tested, but nothing invokes them automatically — detection only runs when a manager triggers it, so a no-show is not flagged until someone asks.
+- **Description:** Wire the existing no-show evaluator to run automatically on a short interval.
+- **Detailed specifications:**
+  - Add an n8n (or equivalent) schedule that calls `POST /attendance/evaluate-no-shows` every few minutes per active tenant, within the manager auth boundary.
+  - Idempotency is already guaranteed by the `shift_cover_requests` partial-unique emit, so repeated runs are safe; no code change to the evaluator is expected.
+  - Document the cadence and the grace-window config, and add a smoke test that two back-to-back scheduled runs produce exactly one open request per no-show.
