@@ -1094,7 +1094,8 @@ prerequisites for others (F73 actuals feed F78 payroll and F80 MLOps; F72 availa
 
 ### CS-082 — Certification & work-permit expiry tracking (fail-closed)
 - **Feature:** [F77](./FEATURES.md) · **Priority:** P2 · **Size:** S
-- **Status:** Not started · **Developer:** Unassigned · **Started:** — · **Duration:** ~2d (est.)
+- **Status:** ✅ Done (2026-11-30) · **Developer:** Unassigned · **Started:** — · **Duration:** ~2d (est.)
+- **Outcome:** Migration `0036` adds `employee_credentials` with a GiST overlap exclusion and backfills open-ended `food_protection` credentials from the legacy flag. The solver uses `has_valid_credential` to enforce half-open, tenant-local validity for FPC coverage and minor permits, failing closed on missing or expired credentials while preserving the CS-092 objective of 38300. Managers can list and add credentials at `/employees/{id}/credentials` and view 30/7-day warnings at `/credentials/expiring`, and employees can read their own credentials at `/me/credentials`, with UI for both roles. Verified `minor_work_permit` data entry is deferred because the roster has no permit source. PostgreSQL at `0036` passed credential CRUD, RLS self-scope, overlap rejection, expiry tiers, backfill, and migration round-trip. Offline solver tests covered missing and expired FPC credentials, validity boundaries, expired minor permits, and the objective regression. The CS-068 isolation gate passed 14/14, and observability, traceability, BUG-031, BUG-019, and CS-075/CS-076/CS-074 regressions passed. [F77.ac4–ac8](./docs/sdd-cs082.md)
 - **Description:** Catch expiring FPC/minor permits before they become violations.
 - **Detailed specifications:**
   - New `employee_credentials` (type, `DATERANGE` validity, doc reference), RLS by tenant/employee.
@@ -2498,7 +2499,7 @@ closing regression evidence.
 | CS-079 | F75 | P2 | M | Not started — open-shift post + atomic claim with legality gate |
 | CS-080 | F75 | P2 | S | Not started — employee-initiated shift swap |
 | CS-081 | F76 | P2 | M | Not started — fairness objective terms + per-tenant weights |
-| CS-082 | F77 | P2 | S | Not started — certification & work-permit expiry (fail-closed) |
+| CS-082 | F77 | P2 | S | ✅ Done (2026-11-30) — fail-closed credential validity and expiry tracking |
 | CS-083 | F78 | P2 | M | Not started — payroll/HCM export contract + reconciliation |
 | CS-084 | F79 | P2 | M | Not started — employee PII encryption, read-audit & retention |
 | CS-085 | F80 | P2 | M | Not started — forecast accuracy & drift monitoring |
