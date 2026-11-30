@@ -1028,7 +1028,8 @@ prerequisites for others (F73 actuals feed F78 payroll and F80 MLOps; F72 availa
 
 ### CS-075 — Time & attendance capture (punches, actual-vs-scheduled)
 - **Feature:** [F73](./FEATURES.md) · **Priority:** P1 · **Size:** M
-- **Status:** Not started · **Developer:** Unassigned · **Started:** — · **Duration:** ~4d (est.)
+- **Status:** ✅ Done (2026-11-30)
+- **Outcome:** Migration `0034` adds `time_entries` with idempotent raw punches and audited, immutable `corrected_from` corrections. A DST-correct, half-open calculator reports actual hours and scheduled variance. Employees use `POST /me/punch` and `GET /me/timesheet` through the clock and timesheet UI, and managers use `GET /attendance` and `POST /attendance/{shift}/correct` through the variance board. Verified [F73.ac5–ac9](./docs/sdd-cs075.md) with PostgreSQL at `0034`, offline midnight and DST tests, gateway 11/11, migration round-trip, and CS-068 isolation 14/14. Observability, traceability, BUG-031, BUG-019, and CS-092 also passed.
 - **Description:** Capture what actually happened — the missing actuals source of truth.
 - **Detailed specifications:**
   - New `time_entries` (clock in/out + break punches) tied to `shift_id`, RLS by tenant/employee; duplicate punches idempotent.
@@ -2489,7 +2490,7 @@ closing regression evidence.
 | CS-072 | F71 | P1 | S | Not started — my-schedule view (published-only, offline-cached) |
 | CS-073 | F72 | P1 | M | ✅ Done (2026-11-29) — effective-dated availability, solver enforcement, and employee intake |
 | CS-074 | F72 | P1 | M | Not started — time-off / PTO request & approval workflow |
-| CS-075 | F73 | P1 | M | Not started — time & attendance capture (punches, actual-vs-scheduled) |
+| CS-075 | F73 | P1 | M | ✅ Done (2026-11-30) — time and attendance capture, variance, and audited corrections |
 | CS-076 | F73 | P1 | S | Not started — no-show detection → F14 cover trigger (idempotent) |
 | CS-077 | F74 | P1 | M | Not started — schedule draft edit + live F10/F26 re-validation |
 | CS-078 | F74 | P1 | M | ✅ Done (2026-11-29) — schedule publish, immutable versions, and in-app notifications |
