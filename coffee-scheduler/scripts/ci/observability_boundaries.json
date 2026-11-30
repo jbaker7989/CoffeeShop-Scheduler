@@ -841,6 +841,20 @@
         "upgrade|DB|op.execute|e470dff6a21f34debe8f": 1
       }
     },
+    "db/migrations/versions/0033_bug080_time_off_cancel.py": {
+      "owner": "Data Platform",
+      "reason": "Alembic schema operations run in the migration job outside the application runtime.",
+      "sites": {
+        "downgrade|DB|op.execute|459ab1490c5986d25e8b": 1,
+        "downgrade|DB|op.execute|5053da837ade793677bf": 1,
+        "downgrade|DB|op.execute|8b267c94e5ce968ac9cc": 1,
+        "upgrade|DB|op.execute|87f2750166b8fab21644": 1,
+        "upgrade|DB|op.execute|9f4b6681503b9ef53f77": 1,
+        "upgrade|DB|op.execute|a3351eea3dd05909fb3b": 1,
+        "upgrade|DB|op.execute|ae1023a886ef981b1279": 1,
+        "upgrade|DB|op.execute|dc4dd84705aa7359a54e": 1
+      }
+    },
     "db/partition_migrations.py": {
       "owner": "Data Platform",
       "reason": "Existing database operations in deployment or offline maintenance tooling.",
