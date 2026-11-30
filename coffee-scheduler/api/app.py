@@ -62,6 +62,7 @@ from .onboarding import (
 )
 from .routing import TenantResolver, TenantRoutingConfig, TenantRoutingMiddleware
 from .schedule_edit_request import AssignmentAdd, AssignmentSpan, parse_assignment_id, parse_revision
+from .time_off_request import TimeOffCreate, TimeOffDecision
 
 if TYPE_CHECKING:
     from .db import GatewayDatabase
@@ -500,6 +501,49 @@ def create_app(
         except AvailabilityConflict:
             raise HTTPException(status_code=409, detail="Availability windows overlap") from None
         return {"windows": windows}
+
+    def _time_off_or_http(call):
+        from .time_off import TimeOffError
+        try:
+            return call()
+        except TimeOffError as exc:
+            raise HTTPException(status_code=exc.status, detail={"code": exc.code, "message": exc.message,
+                                                               "conflicts": exc.conflicts}) from None
+
+    @app.post("/me/time-off")
+    def create_time_off(body: TimeOffCreate, principal: Principal = Depends(employee_principal)) -> dict:
+        assert principal.employee_id is not None
+        return _time_off_or_http(
+            lambda: availability_database.create_time_off(principal.tenant_id, principal.employee_id, body))
+
+    @app.get("/me/time-off")
+    def list_my_time_off(principal: Principal = Depends(employee_principal)) -> dict[str, list[dict]]:
+        assert principal.employee_id is not None
+        return {"requests": availability_database.list_own_time_off(principal.tenant_id, principal.employee_id)}
+
+    @app.post("/me/time-off/{request_id}/cancel")
+    def cancel_my_time_off(request_id: UUID, principal: Principal = Depends(employee_principal)) -> dict:
+        assert principal.employee_id is not None
+        return _time_off_or_http(
+            lambda: availability_database.cancel_time_off(principal.tenant_id, principal.employee_id, request_id))
+
+    @app.get("/time-off")
+    def list_time_off(status_filter: str | None = None,
+                      principal: Principal = Depends(require_role("owner", "manager"))) -> dict[str, list[dict]]:
+        return _time_off_or_http(
+            lambda: {"requests": availability_database.list_time_off(principal.tenant_id, status_filter)})
+
+    @app.post("/time-off/{request_id}/approve")
+    def approve_time_off(request_id: UUID, body: TimeOffDecision,
+                         principal: Principal = Depends(require_role("owner", "manager"))) -> dict:
+        return _time_off_or_http(lambda: availability_database.decide_time_off(
+            principal.tenant_id, principal.user_id, request_id, approve=True, note=body.note))
+
+    @app.post("/time-off/{request_id}/deny")
+    def deny_time_off(request_id: UUID, body: TimeOffDecision,
+                      principal: Principal = Depends(require_role("owner", "manager"))) -> dict:
+        return _time_off_or_http(lambda: availability_database.decide_time_off(
+            principal.tenant_id, principal.user_id, request_id, approve=False, note=body.note))
 
     @app.get("/stores")
     def stores(principal: Principal = Depends(require_role("owner", "manager", "read_only"))) -> dict[str, list[dict]]:

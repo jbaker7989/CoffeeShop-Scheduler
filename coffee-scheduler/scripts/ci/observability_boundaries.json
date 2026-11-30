@@ -254,6 +254,9 @@
         "GatewayDatabase._pool_for_request|DB|ConnectionPool|d847a2b61b2358b29ebd": 1,
         "GatewayDatabase._pool_for_request|DB|ConnectionPool|fe1ce4f75a099db21dd7": 1,
         "GatewayDatabase._publication_session|DB|.connection|de59c24dba16a12af910": 1,
+        "GatewayDatabase.cancel_time_off|DB|.connection|de59c24dba16a12af910": 1,
+        "GatewayDatabase.create_time_off|DB|.connection|de59c24dba16a12af910": 1,
+        "GatewayDatabase.decide_time_off|DB|.connection|de59c24dba16a12af910": 1,
         "GatewayDatabase.fetch_employee_availability|DB|.connection|de59c24dba16a12af910": 1,
         "GatewayDatabase.fetch_employee_profile|DB|.connection|de59c24dba16a12af910": 1,
         "GatewayDatabase.fetch_employee_schedule|DB|.connection|de59c24dba16a12af910": 1,
@@ -262,6 +265,8 @@
         "GatewayDatabase.fetch_shift_rule_evals|DB|.connection|de59c24dba16a12af910": 1,
         "GatewayDatabase.fetch_stores|DB|.connection|de59c24dba16a12af910": 1,
         "GatewayDatabase.fetch_stores|DB|conn.execute|dc7849309d99bd87c284": 1,
+        "GatewayDatabase.list_own_time_off|DB|.connection|de59c24dba16a12af910": 1,
+        "GatewayDatabase.list_time_off|DB|.connection|de59c24dba16a12af910": 1,
         "GatewayDatabase.replace_employee_availability|DB|.connection|de59c24dba16a12af910": 1,
         "GatewayDatabase.replace_employee_availability|DB|cursor.executemany|97bc07a5420a3392754c": 1,
         "GatewayDatabase.resolve_active_slug|DB|.connection|de59c24dba16a12af910": 1,
@@ -815,6 +820,25 @@
         "upgrade|DB|op.execute|68071e378344a194ba7c": 1,
         "upgrade|DB|op.execute|7166e8bc3635c39b7c42": 1,
         "upgrade|DB|op.execute|9a5ff9450eb98cc37561": 1
+      }
+    },
+    "db/migrations/versions/0032_cs074_time_off.py": {
+      "owner": "Data Platform",
+      "reason": "Alembic schema operations run in the migration job outside the application runtime.",
+      "sites": {
+        "downgrade|DB|op.execute|5663a6ae6665aa67fbd7": 1,
+        "downgrade|DB|op.execute|608bdfc4af6977cda148": 1,
+        "upgrade|DB|op.execute|006c81af6c00a16c7109": 1,
+        "upgrade|DB|op.execute|01d9b7404df6582a6a04": 1,
+        "upgrade|DB|op.execute|2b14dba7c36529404f69": 1,
+        "upgrade|DB|op.execute|2fd83e3d39181fe1fef2": 1,
+        "upgrade|DB|op.execute|3338be695e7531bd3307": 1,
+        "upgrade|DB|op.execute|48ba531221f32d78b8f8": 1,
+        "upgrade|DB|op.execute|63c9287fb58e4f275aa5": 1,
+        "upgrade|DB|op.execute|94b8fcc4960e1cea45b6": 1,
+        "upgrade|DB|op.execute|cccea59f7167b900248b": 1,
+        "upgrade|DB|op.execute|e18882e280a779aa2925": 1,
+        "upgrade|DB|op.execute|e470dff6a21f34debe8f": 1
       }
     },
     "db/partition_migrations.py": {

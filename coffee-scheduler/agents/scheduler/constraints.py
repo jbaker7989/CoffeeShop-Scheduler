@@ -129,8 +129,18 @@ def build_model(
         for employee in employees if employee.availability
         for day in calendar_days
     }
+    # Approved time-off removes the employee from every slot on a covered day (a hard exclusion).
+    time_off_days = {
+        (employee.employee_id, day)
+        for employee in employees
+        for period in employee.time_off
+        for day in calendar_days
+        if period.covers(day)
+    }
     # Keep the legacy model and variable order when no explicit dates apply.
     groups = (*GROUPS, "availability") if any(ranges is not None for ranges in availability_by_day.values()) else GROUPS
+    if time_off_days:
+        groups = (*groups, "time_off")
     assumptions = {name: model.NewBoolVar(f"assume_{name}") for name in groups}
     for name in groups:
         model.AddAssumption(assumptions[name])
@@ -330,6 +340,8 @@ def build_model(
                 start, end = int(slot.start_hour * 60), int(slot.end_hour * 60)
                 if not any(lower <= start and end <= upper for lower, upper in ranges):
                     model.Add(var == 0).OnlyEnforceIf(assumptions["availability"])
+            if (employee.employee_id, slot.day) in time_off_days:
+                model.Add(var == 0).OnlyEnforceIf(assumptions["time_off"])
     return SchedulingModel(model, assign, assumptions, excluded, slots, index, premiums, full_weeks, tuple(skipped_minimums))
 
 

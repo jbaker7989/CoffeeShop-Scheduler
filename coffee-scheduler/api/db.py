@@ -211,6 +211,36 @@ class GatewayDatabase:
             raise AvailabilityConflict from exc
         return rows
 
+    def create_time_off(self, tenant_id, employee_id, create):
+        from . import time_off
+        with self._pool_for_request().connection() as conn, conn.transaction():
+            open_session_context(conn, role="app_employee", tenant_id=tenant_id, employee_id=employee_id)
+            return time_off.create_request(conn, employee_id, create.start_date, create.end_date, create.reason)
+
+    def list_own_time_off(self, tenant_id, employee_id):
+        from . import time_off
+        with self._pool_for_request().connection() as conn, conn.transaction():
+            open_session_context(conn, role="app_employee", tenant_id=tenant_id, employee_id=employee_id)
+            return time_off.list_own(conn, employee_id)
+
+    def cancel_time_off(self, tenant_id, employee_id, request_id):
+        from . import time_off
+        with self._pool_for_request().connection() as conn, conn.transaction():
+            open_session_context(conn, role="app_employee", tenant_id=tenant_id, employee_id=employee_id)
+            return time_off.cancel_own(conn, employee_id, request_id)
+
+    def list_time_off(self, tenant_id, status=None):
+        from . import time_off
+        with self._pool_for_request().connection() as conn, conn.transaction():
+            open_session_context(conn, role="app_ro", tenant_id=tenant_id)
+            return time_off.list_for_manager(conn, status)
+
+    def decide_time_off(self, tenant_id, actor, request_id, *, approve, note):
+        from . import time_off
+        with self._pool_for_request().connection() as conn, conn.transaction():
+            open_session_context(conn, role="app_rw", tenant_id=tenant_id)
+            return time_off.decide(conn, request_id, actor, approve=approve, note=note)
+
     def fetch_stores(self, tenant_id: str) -> list[dict]:
         """Return stores visible to the signed-in tenant under RLS."""
         with self._pool_for_request().connection() as conn, conn.transaction():
