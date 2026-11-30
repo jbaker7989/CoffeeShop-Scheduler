@@ -23,17 +23,19 @@ from agents.scheduler.constraints import (  # noqa: E402
     assert_feasible,
     build_model,
     diagnose_infeasibility,
+    has_valid_credential,
     legality_from_compliance,
 )
 from agents.scheduler.inputs import (  # noqa: E402
     CoverageRuleInput,
+    CredentialPeriod,
     EmployeeInput,
     ShiftRuleInput,
     SolverInputs,
     StoreInput,
 )
 from agents.scheduler.shifts import ShiftSlot, build_slot_grid  # noqa: E402
-from compliance.engine import ComplianceUnavailable  # noqa: E402
+from compliance.engine import ComplianceUnavailable, age_on  # noqa: E402
 from contracts.forecast import ForecastRecord, ForecastSet, StoreOpenWindow  # noqa: E402
 
 
@@ -50,7 +52,8 @@ def _inputs(*, crew: int = 1, break_relief: int = 1, station_count: int = 2, emp
         (ForecastRecord(3, "Coffee", datetime(2026, 11, 23, 8, tzinfo=ZoneInfo("America/New_York")), Decimal("1"), Decimal("1"), Decimal("1"), "test", "TAX-2023H1-v1"),),
     )
     people = employees or tuple(
-        EmployeeInput(index, "Barista", 3, 3, False, True, True, True, Decimal("16"), "open", 0, 20, date(1990, 1, 1), False, None, "", False)
+        EmployeeInput(index, "Barista", 3, 3, False, True, True, True, Decimal("16"), "open", 0, 20, date(1990, 1, 1), False, None, "", False,
+                      credentials=(CredentialPeriod("food_protection", date.min, None),))
         for index in (1, 2)
     )
     return SolverInputs(
@@ -100,7 +103,7 @@ class ConstraintTests(unittest.TestCase):
             ({"crew": 3}, "coverage_min_crew"),
             ({"break_relief": 3}, "coverage_break_relief"),
             ({"employees": tuple(replace(employee, is_key_holder=False) for employee in base.employees)}, "coverage_key_holder"),
-            ({"employees": tuple(replace(employee, food_protection_cert=False) for employee in base.employees)}, "coverage_fpc"),
+            ({"employees": tuple(replace(employee, credentials=()) for employee in base.employees)}, "coverage_fpc"),
             ({"employees": tuple(replace(employee, skill_level=2) for employee in base.employees)}, "coverage_peak_skill"),
         )
         for changed, group in cases:
@@ -231,7 +234,13 @@ class DatabaseConstraintTests(unittest.TestCase):
                 # The real-data model builds and carries real decision variables.
                 model = build_model(inputs, legality=_allow_all)
                 self.assertGreater(len(model.assign), 0)
-                self.assertEqual(model.excluded, {})
+                self.assertEqual(set(model.excluded), {
+                    (employee.employee_id, slot_index)
+                    for employee in inputs.employees
+                    for slot_index, slot in enumerate(model.slots)
+                    if age_on(employee.dob, slot.day) < 18
+                    and not has_valid_credential(employee, "minor_work_permit", slot.day)
+                })
 
                 # The live compliance adapter FAILS CLOSED on this window, and that is correct:
                 # every enrolled employee's school_calendar_id is NYC-DOE-2026-27 (2026-09-10..
@@ -302,8 +311,9 @@ class LegalityPartitionDatabaseTests(unittest.TestCase):
                 # And the model must retain genuinely legal candidates to choose from.
                 self.assertGreater(len(model.assign) - len(model.excluded), 0)
                 # What does bind is real per-assignment minor law.
-                self.assertTrue(bound, "expected minor-law exclusions on a school week")
-                self.assertTrue(all(rule_id.startswith(("NY-MINOR", "FED-MINOR")) for rule_id in bound), bound)
+                minor_rules = bound - {"minor_work_permit"}
+                self.assertTrue(minor_rules, "expected minor-law exclusions on a school week")
+                self.assertTrue(all(rule_id.startswith(("NY-MINOR", "FED-MINOR")) for rule_id in minor_rules), bound)
                 raise _Rollback()
         except _Rollback:
             pass

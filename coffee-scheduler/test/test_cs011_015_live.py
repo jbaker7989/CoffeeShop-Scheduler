@@ -90,6 +90,7 @@ class DurableWorkflowTests(unittest.TestCase):
 
     def _remove_tenant(self):
         with psycopg.connect(DSN) as conn:
+            conn.execute("DELETE FROM employee_credentials WHERE tenant_id = %s", (self.tenant,))
             conn.execute("DELETE FROM tenants WHERE id = %s", (self.tenant,))
 
     # spec: F12.ac7 — A fresh repository validates ownership and fences a stale attempt.
@@ -318,6 +319,11 @@ class DurableWorkflowTests(unittest.TestCase):
                     SELECT %s,%s * 10 + n,'1990-01-01','Barista',3,%s,false,true,true,true,20,'open',0,40,false,false
                     FROM generate_series(1,4) n
                     """, (tenant, location, location))
+                conn.execute("""
+                    INSERT INTO employee_credentials (tenant_id, employee_id, credential_type, valid_from)
+                    SELECT tenant_id, employee_id, 'food_protection', DATE '0001-01-01'
+                    FROM employees WHERE tenant_id = %s AND home_location_id = %s
+                    """, (tenant, location))
                 conn.execute("""
                     INSERT INTO forecast_features (tenant_id,feature_version,location_id,product_category,obs_date,
                         obs_hour,items,revenue,day_of_week,is_weekend,is_holiday,school_in_session,low_history)

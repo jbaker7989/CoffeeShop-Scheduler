@@ -903,6 +903,23 @@
         "upgrade|DB|op.execute|f560e89c66573fca4ea0": 1
       }
     },
+    "db/migrations/versions/0036_cs082_credentials.py": {
+      "owner": "Data Platform",
+      "reason": "Deployment-time credential schema, row-level security, and legacy backfill.",
+      "sites": {
+        "downgrade|DB|op.execute|1aeb90a4b4ccf3119b35": 1,
+        "upgrade|DB|op.execute|0cc761591b1a55734429": 1,
+        "upgrade|DB|op.execute|22495cf88eecf067e57f": 1,
+        "upgrade|DB|op.execute|2e2b1b918bf5badfb853": 1,
+        "upgrade|DB|op.execute|59e1b4d9105f5f1c65bc": 1,
+        "upgrade|DB|op.execute|8cb83b3195efabfd31f1": 1,
+        "upgrade|DB|op.execute|9803a5a4e6d83658480c": 1,
+        "upgrade|DB|op.execute|c4de27499c658f2eb869": 1,
+        "upgrade|DB|op.execute|dd6c8b0b96d4bd63b6f4": 1,
+        "upgrade|DB|op.execute|f914b1feef9e45ce09e5": 1,
+        "upgrade|DB|op.execute|fc32876ddfb210678f4e": 1
+      }
+    },
     "db/partition_migrations.py": {
       "owner": "Data Platform",
       "reason": "Existing database operations in deployment or offline maintenance tooling.",

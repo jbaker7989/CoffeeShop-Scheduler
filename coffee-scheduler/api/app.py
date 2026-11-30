@@ -46,12 +46,14 @@ from auth.service import (
     TenantAuthService,
     TenantSuspendedError,
 )
+from compliance.expiry import UPCOMING_EXPIRY_DAYS
 from otel.boundary import boundary_span, incoming_context, mark_error
 
 from .attendance_request import CorrectionRequest, PunchRequest
 from .auth_gateway import ACCESS_COOKIE_NAME, build_auth_service_from_env, extract_access_credential
 from .availability import AvailabilityQuery, AvailabilityReplacement, EmployeeAvailability
 from .config import gateway_cors_origins_from_env
+from .credentials_request import CredentialCreate
 from .employee_schedule import EmployeeSchedule, ScheduleWeekQuery
 from .onboarding import (
     EmailNotVerifiedError,
@@ -545,6 +547,44 @@ def create_app(
                       principal: Principal = Depends(require_role("owner", "manager"))) -> dict:
         return _time_off_or_http(lambda: availability_database.decide_time_off(
             principal.tenant_id, principal.user_id, request_id, approve=False, note=body.note))
+
+    def credential_call(call: Callable, *args, **kwargs):
+        from .credentials import CredentialError
+
+        try:
+            return call(*args, **kwargs)
+        except CredentialError as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.detail) from None
+
+    @app.get("/me/credentials")
+    def my_credentials(principal: Principal = Depends(employee_principal)) -> dict[str, list[dict]]:
+        return {"credentials": credential_call(
+            availability_database.fetch_credentials, principal.tenant_id, principal.employee_id, own=True,
+        )}
+
+    @app.get("/employees/{employee_id}/credentials")
+    def employee_credentials(
+        employee_id: Annotated[int, Path(ge=-(2**31), lt=2**31)],
+        principal: Principal = Depends(schedule_manager),
+    ) -> dict[str, list[dict]]:
+        return {"credentials": credential_call(
+            availability_database.fetch_credentials, principal.tenant_id, employee_id,
+        )}
+
+    @app.post("/employees/{employee_id}/credentials", status_code=status.HTTP_201_CREATED)
+    def create_credential(
+        employee_id: Annotated[int, Path(ge=-(2**31), lt=2**31)],
+        body: CredentialCreate,
+        principal: Principal = Depends(schedule_manager),
+    ) -> dict:
+        return credential_call(availability_database.add_credential, principal.tenant_id, employee_id, body)
+
+    @app.get("/credentials/expiring")
+    def expiring_credentials(
+        principal: Principal = Depends(schedule_manager),
+        within: Annotated[int, Query(ge=1, le=365)] = UPCOMING_EXPIRY_DAYS,
+    ) -> dict:
+        return credential_call(availability_database.fetch_expiring_credentials, principal.tenant_id, within)
 
     def attendance_call(call: Callable, *args, **kwargs):
         from .attendance import AttendanceError

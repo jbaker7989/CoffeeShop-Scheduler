@@ -241,6 +241,25 @@ class GatewayDatabase:
             open_session_context(conn, role="app_rw", tenant_id=tenant_id)
             return time_off.decide(conn, request_id, actor, approve=approve, note=note)
 
+    def fetch_credentials(self, tenant_id, employee_id, *, own=False):
+        from .credentials import list_credentials
+
+        role = "app_employee" if own else "app_ro"
+        with self._publication_session(role, tenant_id, employee_id=employee_id if own else None) as conn:
+            return list_credentials(conn, employee_id, own=own)
+
+    def add_credential(self, tenant_id, employee_id, body):
+        from .credentials import add_credential
+
+        with self._publication_session("app_rw", tenant_id) as conn:
+            return add_credential(conn, employee_id, body)
+
+    def fetch_expiring_credentials(self, tenant_id, within):
+        from .credentials import expiring
+
+        with self._publication_session("app_ro", tenant_id) as conn:
+            return expiring(conn, within)
+
     def record_punch(self, tenant_id, employee_id, body):
         from .attendance import punch
 

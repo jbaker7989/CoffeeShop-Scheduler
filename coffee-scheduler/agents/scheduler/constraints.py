@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from ortools.sat.python import cp_model
 
 from agents.scheduler.coverage_policy import applies_to_store, coverage_headcount, hard_coverage_rules, peak_hours
-from agents.scheduler.inputs import AvailabilityWindow, SolverInputs
+from agents.scheduler.inputs import AvailabilityWindow, EmployeeInput, SolverInputs
 from agents.scheduler.shifts import (
     RULE_MAX_CONSECUTIVE_DAYS,
     RULE_MIN_REST_HOURS,
@@ -28,7 +28,16 @@ from agents.scheduler.shifts import (
     workweek,
     workweek_days,
 )
-from compliance.engine import Evaluation, Proposal, ShiftSpan, Snapshot, judge, load_scoped_snapshot, load_snapshot
+from compliance.engine import (
+    Evaluation,
+    Proposal,
+    ShiftSpan,
+    Snapshot,
+    age_on,
+    judge,
+    load_scoped_snapshot,
+    load_snapshot,
+)
 from contracts.forecast import CANONICAL_TZ
 
 GROUPS = (
@@ -99,6 +108,15 @@ def _available_minutes(
     return tuple(merged)
 
 
+def has_valid_credential(employee: EmployeeInput, credential_type: str, day: date) -> bool:
+    """Check half-open validity on the slot's tenant-local calendar date."""
+    return any(
+        period.credential_type == credential_type and period.valid_from <= day
+        and (period.valid_to is None or day < period.valid_to)
+        for period in employee.credentials
+    )
+
+
 def build_model(
     inputs: SolverInputs,
     *,
@@ -137,6 +155,12 @@ def build_model(
         for day in calendar_days
         if period.covers(day)
     }
+    missing_permit = {
+        (employee.employee_id, day)
+        for employee in employees
+        for day in calendar_days
+        if age_on(employee.dob, day) < 18 and not has_valid_credential(employee, "minor_work_permit", day)
+    }
     # Keep the legacy model and variable order when no explicit dates apply.
     groups = (*GROUPS, "availability") if any(ranges is not None for ranges in availability_by_day.values()) else GROUPS
     if time_off_days:
@@ -155,13 +179,18 @@ def build_model(
     for employee in employees:
         for slot_index, slot in enumerate(slots):
             verdict = legality(employee, slot)
+            if not verdict.allowed and not verdict.binding:
+                raise SolverModelError(
+                    f"legality employee {employee.employee_id} store {slot.location_id}: exclusion lacks rule_id and reason"
+                )
+            if (employee.employee_id, slot.day) in missing_permit:
+                permit_binding = (
+                    "minor_work_permit", "Employee is under 18 and has no work permit valid on the shift date.",
+                )
+                verdict = LegalityVerdict(False, (*verdict.binding, permit_binding))
             if verdict.allowed and verdict.premiums:
                 premiums[(employee.employee_id, slot_index)] = sum((amount for _rule, amount in verdict.premiums), Decimal())
             if not verdict.allowed or verdict.binding:
-                if not verdict.binding:
-                    raise SolverModelError(
-                        f"legality employee {employee.employee_id} store {slot.location_id}: exclusion lacks rule_id and reason"
-                    )
                 excluded[(employee.employee_id, slot_index)] = verdict
                 model.Add(assign[(employee.employee_id, slot_index)] == 0).OnlyEnforceIf(assumptions["legality"])
 
@@ -188,6 +217,9 @@ def build_model(
                 hour: index.by_store_day_hour.get((store_id, day, hour), ())
                 for hour in range(window.open_hour, window.close_hour)
             }
+            fpc_holders = tuple(
+                employee for employee in employees if has_valid_credential(employee, "food_protection", day)
+            )
             for hour, covering in covering_by_hour.items():
                 if covering:
                     continue
@@ -249,7 +281,7 @@ def build_model(
                         continue
                     fpc_vars = [
                         assign[(employee.employee_id, slot_index)]
-                        for employee in employees if employee.food_protection_cert
+                        for employee in fpc_holders
                         for slot_index in slot_indices
                     ]
                     model.Add(sum(fpc_vars) >= coverage_headcount(rule)).OnlyEnforceIf(assumptions["coverage_fpc"])

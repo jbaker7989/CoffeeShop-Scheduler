@@ -32,6 +32,7 @@ from agents.scheduler.constraints import LegalityVerdict, build_model  # noqa: E
 from agents.scheduler.inputs import (  # noqa: E402
     CostTargetInput,
     CoverageRuleInput,
+    CredentialPeriod,
     EmployeeInput,
     ShiftRuleInput,
     SolverInputs,
@@ -74,7 +75,8 @@ def synthetic_inputs(*, stores: int = 3, employees: int = 40, days: int = 7) -> 
         # a skilled key-holder / FPC holder and cross-location eligible so the model is feasible.
         people.append(EmployeeInput(number, "Barista", 3, home, True, True, True, True,
                                     Decimal(15 + (number % 5)), "open", 0, 40, date(1990, 1, 1),
-                                    False, None, "", True))
+                                    False, None, "", True,
+                                    credentials=(CredentialPeriod("food_protection", date.min, None),)))
 
     records = tuple(
         ForecastRecord(loc, "Coffee", datetime(2026, 12, 7, hour, tzinfo=_TZ),

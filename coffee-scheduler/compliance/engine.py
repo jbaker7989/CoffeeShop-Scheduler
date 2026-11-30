@@ -292,7 +292,7 @@ def judge(snapshot: Snapshot, proposal: Proposal) -> Evaluation:
         raise ComplianceUnavailable(
             f"enrolled employee {proposal.employee_id} has no school_calendar_days row for {shift_day}"
         )
-    age = _age(snapshot.employee.dob, shift_day)
+    age = age_on(snapshot.employee.dob, shift_day)
     applicable = []
     for rule in snapshot.rules:
         if not _in_force(rule, shift_day):
@@ -847,7 +847,7 @@ def _op(operator, observed, bound) -> bool:
     raise ComplianceConfigError(f"unknown operator {operator}")
 
 
-def _age(dob, day) -> int:
+def age_on(dob: date, day: date) -> int:
     return day.year - dob.year - ((day.month, day.day) < (dob.month, dob.day))
 
 
