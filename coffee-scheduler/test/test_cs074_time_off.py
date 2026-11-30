@@ -16,7 +16,6 @@ sys.path.insert(0, str(ROOT))
 
 try:
     import psycopg
-    from psycopg import errors
 except ImportError:
     psycopg = None
 
@@ -75,7 +74,7 @@ class TimeOffDatabaseTests(unittest.TestCase):
         )
         return shift
 
-    # spec: F72.ac7 — an employee files, lists and cancels only their own requests.
+    # spec: F72.ac9 — an employee files, lists and cancels only their own requests.
     def test_employee_self_scope_crud(self):
         self.as_employee(11)
         created = create_request(self.conn, 11, A, B, "vacation")
@@ -88,7 +87,7 @@ class TimeOffDatabaseTests(unittest.TestCase):
         cancelled = cancel_own(self.conn, 11, created["id"])
         self.assertEqual(cancelled["status"], "cancelled")
 
-    # spec: F72.ac8 — an overlapping live request is rejected, not double-counted.
+    # spec: F72.ac10 — an overlapping live request is rejected, not double-counted.
     def test_overlap_is_rejected(self):
         self.as_employee(11)
         create_request(self.conn, 11, A, B, None)
@@ -101,7 +100,7 @@ class TimeOffDatabaseTests(unittest.TestCase):
         cancel_own(self.conn, 11, own["id"])
         self.assertTrue(create_request(self.conn, 11, A, B, None))
 
-    # spec: F72.ac7 — a manager approves/denies; the decision and audit are recorded.
+    # spec: F72.ac9 — a manager approves/denies; the decision and audit are recorded.
     def test_manager_decides_and_audits(self):
         self.as_employee(11)
         req = create_request(self.conn, 11, A, B, None)
@@ -121,7 +120,7 @@ class TimeOffDatabaseTests(unittest.TestCase):
             decide(self.conn, req["id"], str(self.actor), approve=False, note=None)
         self.assertEqual(caught.exception.code, "not_pending")
 
-    # spec: F72.ac10 — approving over a published shift reports the conflict; the shift is not dropped.
+    # spec: F72.ac12 — approving over a published shift reports the conflict; the shift is not dropped.
     def test_published_shift_conflict_is_reported_not_dropped(self):
         shift = self.seed_published_shift(11, date(2027, 4, 7))
         self.as_employee(11)

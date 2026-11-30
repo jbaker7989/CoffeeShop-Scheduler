@@ -1,4 +1,4 @@
-"""Capped offline solver checks for approved time-off (CS-074, F72.ac9)."""
+"""Capped offline solver checks for approved time-off (CS-074, F72.ac11)."""
 
 import sys
 import unittest
@@ -34,7 +34,7 @@ def _capped(monkeypatch=None):
 
 
 class TimeOffSolverTests(unittest.TestCase):
-    # spec: F72.ac9 — an approved time-off day is a hard exclusion named by the solver.
+    # spec: F72.ac11 — an approved time-off day is a hard exclusion named by the solver.
     def test_approved_time_off_excludes_the_employee_and_names_the_group(self):
         inputs = _inputs(1, 2)
         off = (TimeOffPeriod(DAY, DAY),)
@@ -55,7 +55,7 @@ class TimeOffSolverTests(unittest.TestCase):
         finally:
             constraints._solver = original
 
-    # spec: F72.ac9 — a request only touching other days leaves the employee schedulable.
+    # spec: F72.ac11 — a request only touching other days leaves the employee schedulable.
     def test_time_off_outside_the_window_does_not_constrain(self):
         inputs = _inputs(1, 2)
         far = DAY + timedelta(days=30)
@@ -67,7 +67,7 @@ class TimeOffSolverTests(unittest.TestCase):
         model.model.Add(model.assign[(1, 0)] == 1)
         self.assertEqual(_solve(model, limit=2)[1], cp_model.OPTIMAL)
 
-    # spec: F72.ac9 — no time-off at all reproduces the known CS-092 objective (no regression).
+    # spec: F72.ac11 — no time-off at all reproduces the known CS-092 objective (no regression).
     def test_no_time_off_preserves_the_known_objective(self):
         inputs = _inputs(3, 4)
         model = build_model(inputs, legality=_allow)
