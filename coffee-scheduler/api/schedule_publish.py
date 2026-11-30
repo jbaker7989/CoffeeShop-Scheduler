@@ -19,7 +19,10 @@ class PublicationError(Exception):
         self.detail = {"message": message, "issues": issues or []}
 
 
-def check_assignments(conn, tenant_id, schedule_id, week, location, posted_on, rows, other_shifts=None):
+def check_assignments(
+    conn, tenant_id, schedule_id, week, location, posted_on, rows, other_shifts=None, *,
+    changed_assignment=None, only_changed=False,
+):
     """Use the solver adapter's canonical judge with the actual week and crew."""
     by_employee = defaultdict(list)
     snapshots = {}
@@ -39,6 +42,10 @@ def check_assignments(conn, tenant_id, schedule_id, week, location, posted_on, r
         latest_end = None
         for row in sorted(assignments, key=lambda item: item["start_at"]):
             start, end = row["start_at"], row["end_at"]
+            changed = (row["shift_id"], employee) == changed_assignment
+            if only_changed and not changed:
+                latest_end = end if latest_end is None else max(latest_end, end)
+                continue
             if (latest_end is not None and start < latest_end) or any(
                 span.start < end and start < span.end for span in outside
             ):
@@ -65,6 +72,7 @@ def check_assignments(conn, tenant_id, schedule_id, week, location, posted_on, r
                 crew=[engine.CrewMember(e, crew[e]) for e in sorted(crew)],
                 crew_complete=True,
                 posted_on=posted_on,
+                schedule_change=changed,
                 shift_id=str(row["shift_id"]),
                 schedule_id=str(schedule_id),
             )
@@ -77,7 +85,11 @@ def check_assignments(conn, tenant_id, schedule_id, week, location, posted_on, r
                     issues.append(_issue(row, "schedule_week", "Shift starts outside the schedule week."))
                     continue
                 result = engine.evaluate(proposal, snapshot=snapshot)
-                issues.extend(_issue(row, "legality", rule.reason, rule.rule_id) for rule in result.hard_failures)
+                failures = (
+                    [rule for rule in result.binding if rule.result == "FAIL"]
+                    if changed_assignment is not None else result.hard_failures
+                )
+                issues.extend(_issue(row, "legality", rule.reason, rule.rule_id) for rule in failures)
                 issues.extend(
                     _issue(row, "legality", rule.reason, rule.rule_id)
                     for rule in result.results
@@ -100,12 +112,13 @@ def _issue(row, group, reason, rule_id=None):
     }
 
 
-def _target(conn, schedule_id: UUID, *, lock: bool = False):
+def _target(conn, schedule_id: UUID, *, lock: bool = False, draft_revision: bool = False):
+    revision_column = ", row_version" if draft_revision else ""
     with conn.cursor(row_factory=dict_row) as cursor:
         row = execute_statement(
             cursor,
-            """
-            SELECT schedule_id, location_id, week_start, status, version, published_at, published_by
+            f"""
+            SELECT schedule_id, location_id, week_start, status, version, published_at, published_by{revision_column}
             FROM schedules WHERE tenant_id = app_current_tenant() AND schedule_id = %s AND deleted_at IS NULL
         """
             + (" FOR UPDATE" if lock else ""),
@@ -124,7 +137,7 @@ def _assignments(conn, schedule_id):
             cursor,
             """
             SELECT sh.shift_id, sh.location_id, sh.start_at, sh.end_at, sh.role, sh.station_id,
-                   a.employee_id, a.is_meal_break_covered, e.food_protection_cert
+                   a.employee_id, a.is_meal_break_covered, e.food_protection_cert, e.is_key_holder, e.skill_level
             FROM shifts sh
             JOIN shift_assignments a USING (tenant_id, shift_id)
             LEFT JOIN employees e ON (e.tenant_id, e.employee_id) = (a.tenant_id, a.employee_id)
@@ -148,7 +161,7 @@ def _live(conn, target):
     ).fetchone()
 
 
-def _check(conn, tenant_id, target, rows, now):
+def _check(conn, tenant_id, target, rows, now, **options):
     timezone = execute_statement(
         conn,
         "SELECT timezone FROM tenants WHERE id = app_current_tenant()",
@@ -170,9 +183,9 @@ def _check(conn, tenant_id, target, rows, now):
     """,
         (target["location_id"], target["week_start"], sorted({row["employee_id"] for row in rows})),
     ):
-        if start is None or end is None or end <= start:
+        if start is None or end is None or end.astimezone(UTC) <= start.astimezone(UTC):
             raise PublicationError(409, "An employee has an invalid shift in another published store schedule.")
-        other_shifts[employee].append(engine.ShiftSpan(start, end))
+        other_shifts[employee].append(engine.ShiftSpan(start.astimezone(UTC), end.astimezone(UTC)))
     return check_assignments(
         conn,
         tenant_id,
@@ -182,6 +195,7 @@ def _check(conn, tenant_id, target, rows, now):
         posted_on,
         rows,
         other_shifts,
+        **options,
     )
 
 
@@ -247,9 +261,7 @@ def _audit(conn, schedule_id, actor, changed):
     execute_statement(conn, "SELECT public.record_schedule_publish(%s, %s, %s)", (schedule_id, actor, changed))
 
 
-def publish(conn, tenant_id: str, actor: str, schedule_id: UUID) -> dict:
-    target = _target(conn, schedule_id)
-    seen_live = _live(conn, target)
+def lock_store_week(conn, tenant_id, target):
     # Employees can work in multiple stores. Serialize the tenant week so the second
     # publication validates against the first one's shifts before adding more hours.
     week_key = f"schedule-week:{tenant_id}:{target['week_start'].isoformat()}"
@@ -257,6 +269,12 @@ def publish(conn, tenant_id: str, actor: str, schedule_id: UUID) -> dict:
     # Same lock key as the solver persistence path, including the first publication.
     key = f"schedule:{tenant_id}:{target['location_id']}:{target['week_start'].isoformat()}"
     execute_statement(conn, "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (key,))
+
+
+def publish(conn, tenant_id: str, actor: str, schedule_id: UUID) -> dict:
+    target = _target(conn, schedule_id)
+    seen_live = _live(conn, target)
+    lock_store_week(conn, tenant_id, target)
     locked = _target(conn, schedule_id, lock=True)
     if (locked["location_id"], locked["week_start"]) != (target["location_id"], target["week_start"]):
         raise PublicationError(409, "The draft moved to a different store or week. Retry publication.")

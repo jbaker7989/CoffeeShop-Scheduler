@@ -805,6 +805,18 @@
         "upgrade|DB|op.execute|eae684bd0871c458b927": 1
       }
     },
+    "db/migrations/versions/0031_cs077_draft_edit.py": {
+      "owner": "Data Platform",
+      "reason": "Alembic schema operations run in the migration job outside the application runtime.",
+      "sites": {
+        "downgrade|DB|op.execute|4661c243f71cb30a74a0": 1,
+        "downgrade|DB|op.execute|a8e608392abc8f603777": 1,
+        "upgrade|DB|op.execute|303a773b60cd370ca528": 1,
+        "upgrade|DB|op.execute|68071e378344a194ba7c": 1,
+        "upgrade|DB|op.execute|7166e8bc3635c39b7c42": 1,
+        "upgrade|DB|op.execute|9a5ff9450eb98cc37561": 1
+      }
+    },
     "db/partition_migrations.py": {
       "owner": "Data Platform",
       "reason": "Existing database operations in deployment or offline maintenance tooling.",

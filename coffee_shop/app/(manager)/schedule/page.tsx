@@ -3,12 +3,15 @@ import { fetchGateway, requireArea } from "../../auth-session";
 import {
   applyFilters, buildWeekGrid, dayparts, stationCoverage, weekDays, weekNav, type Shift, type Station,
 } from "../../schedule/grid";
+import { DraftEditor, type DraftEmployee } from "./draft-edit";
 import { DraftPublication, VersionHistory, type PublishCheck, type ScheduleVersion } from "./publication";
 
 type Store = { location_id: number; store_location: string };
 type Roster = {
   schedule_id: string | null;
   status: string | null;
+  row_version: number | null;
+  employees?: DraftEmployee[];
   week_start: string;
   timezone: string;
   shifts: Shift[];
@@ -135,6 +138,13 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
         </p>
       ) : (
         <>
+          {roster.status === "draft" && roster.row_version !== null && (
+            <section className={panel}>
+              <DraftEditor key={roster.schedule_id} scheduleId={roster.schedule_id} revision={roster.row_version}
+                shifts={shifts} employees={roster.employees ?? []} stations={roster.stations}
+                week={roster.week_start} timezone={roster.timezone} />
+            </section>
+          )}
           {roster.status === "draft" && (
             <section className={panel}>
               <DraftPublication key={roster.schedule_id} scheduleId={roster.schedule_id} check={check} />

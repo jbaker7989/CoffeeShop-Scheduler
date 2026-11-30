@@ -26,7 +26,7 @@ from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Annotated, Any
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from opentelemetry.trace import SpanKind
 from pydantic import BaseModel, ConfigDict, Field
@@ -61,6 +61,7 @@ from .onboarding import (
     VerificationError,
 )
 from .routing import TenantResolver, TenantRoutingConfig, TenantRoutingMiddleware
+from .schedule_edit_request import AssignmentAdd, AssignmentSpan, parse_assignment_id, parse_revision
 
 if TYPE_CHECKING:
     from .db import GatewayDatabase
@@ -192,8 +193,9 @@ def create_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origins=gateway_cors_origins_from_env(),
-        allow_methods=["DELETE", "GET", "POST", "PUT"],
-        allow_headers=["Authorization"],
+        allow_methods=["DELETE", "GET", "PATCH", "POST", "PUT"],
+        allow_headers=["Authorization", "If-Match"],
+        expose_headers=["ETag"],
     )
     onboarding = onboarding_service or OnboardingService(auth_service)
 
@@ -408,11 +410,11 @@ def create_app(
             raise HTTPException(status_code=503, detail="Schedule storage is unavailable.")
         return schedule_database
 
-    def publication_call(operation: Callable, *args, **kwargs):
+    def publication_call(call: Callable, *args, **kwargs):
         from .schedule_publish import PublicationError
 
         try:
-            return operation(*args, **kwargs)
+            return call(*args, **kwargs)
         except PublicationError as exc:
             raise HTTPException(status_code=exc.status, detail=exc.detail) from None
 
@@ -514,6 +516,52 @@ def create_app(
     ) -> dict[str, Any]:
         return publication_database().fetch_schedule(
             principal.tenant_id, location_id=location_id, week_start=week_start, include_draft=include_draft,
+        )
+
+    def edit_draft(schedule_id, response, principal, if_match, **edit):
+        revision = parse_revision(if_match)
+        result = publication_call(
+            publication_database().edit_schedule_assignment,
+            principal.tenant_id, principal.user_id, schedule_id, revision, **edit,
+        )
+        response.headers["ETag"] = f'"{result["row_version"]}"'
+        return result
+
+    @app.post("/schedule/{schedule_id}/assignments")
+    def add_assignment(
+        schedule_id: UUID,
+        payload: AssignmentAdd,
+        response: Response,
+        principal: Principal = Depends(schedule_manager),
+        if_match: Annotated[str | None, Header()] = None,
+    ) -> dict:
+        return edit_draft(schedule_id, response, principal, if_match, operation="add", payload=payload)
+
+    @app.patch("/schedule/{schedule_id}/assignments/{assignment_id}")
+    def move_assignment(
+        schedule_id: UUID,
+        assignment_id: str,
+        payload: AssignmentSpan,
+        response: Response,
+        principal: Principal = Depends(schedule_manager),
+        if_match: Annotated[str | None, Header()] = None,
+    ) -> dict:
+        return edit_draft(
+            schedule_id, response, principal, if_match,
+            operation="move", assignment=parse_assignment_id(assignment_id), payload=payload,
+        )
+
+    @app.delete("/schedule/{schedule_id}/assignments/{assignment_id}")
+    def remove_assignment(
+        schedule_id: UUID,
+        assignment_id: str,
+        response: Response,
+        principal: Principal = Depends(schedule_manager),
+        if_match: Annotated[str | None, Header()] = None,
+    ) -> dict:
+        return edit_draft(
+            schedule_id, response, principal, if_match,
+            operation="remove", assignment=parse_assignment_id(assignment_id),
         )
 
     @app.get("/schedule/{schedule_id}/publish-check")

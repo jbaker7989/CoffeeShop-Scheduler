@@ -19,6 +19,7 @@ from data_access.session import execute_statement, open_session_context
 
 from .availability import AvailabilityQuery, AvailabilityReplacement
 from .config import GATEWAY_DATABASE_URL
+from .schedule_edit import edit_assignment
 from .schedule_publish import preflight, publish, versions
 
 _STORE_COLUMNS = (
@@ -144,6 +145,10 @@ class GatewayDatabase:
         with self._publication_session("app_rw", tenant_id) as conn:
             return publish(conn, tenant_id, actor, schedule_id)
 
+    def edit_schedule_assignment(self, tenant_id: str, actor: str, schedule_id: UUID, revision: int, **edit) -> dict:
+        with self._publication_session("app_rw", tenant_id) as conn:
+            return edit_assignment(conn, tenant_id, actor, schedule_id, revision, **edit)
+
     def fetch_schedule_versions(self, tenant_id: str, schedule_id: UUID, *, version: int | None = None) -> list[dict]:
         with self._publication_session("app_ro", tenant_id) as conn:
             return versions(conn, schedule_id, version=version)
@@ -231,7 +236,7 @@ class GatewayDatabase:
                                    date_trunc('week', now() AT TIME ZONE timezone)::date) AS week_start
                         FROM tenants
                     )
-                    SELECT week.timezone, week.week_start, schedule.schedule_id, schedule.status,
+                    SELECT week.timezone, week.week_start, schedule.schedule_id, schedule.status, schedule.row_version,
                            shift.shift_id, shift.start_at, shift.end_at, shift.role, shift.station_id,
                            assignment.employee_id, assignment.is_meal_break_covered,
                            NULLIF(concat_ws(' ', employee.first_name, employee.last_name), '') AS employee_name
@@ -239,7 +244,7 @@ class GatewayDatabase:
                     LEFT JOIN stores AS store
                       ON store.tenant_id = week.tenant_id AND store.location_id = %s
                     LEFT JOIN LATERAL (
-                        SELECT schedule_id, status
+                        SELECT schedule_id, status, row_version
                         FROM schedules
                         WHERE tenant_id = store.tenant_id AND location_id = store.location_id
                           AND week_start = week.week_start AND deleted_at IS NULL
@@ -266,14 +271,24 @@ class GatewayDatabase:
                     (location_id,),
                 ).fetchall()
 
-        metadata = ("timezone", "week_start", "schedule_id", "status")
+                employees = []
+                if rows and rows[0]["status"] == "draft":
+                    employees = execute_statement(cursor, """
+                        SELECT employee_id, NULLIF(concat_ws(' ', first_name, last_name), '') AS employee_name, role
+                        FROM employees WHERE tenant_id = app_current_tenant() AND deleted_at IS NULL
+                        ORDER BY last_name NULLS LAST, first_name NULLS LAST, employee_id
+                    """).fetchall()
+
+        metadata = ("timezone", "week_start", "schedule_id", "status", "row_version")
         roster = {key: rows[0][key] if rows else None for key in metadata}
         roster["shifts"] = [
-            {key: value for key, value in row.items() if key not in ("timezone", "week_start", "schedule_id")}
+            {key: value for key, value in row.items() if key not in ("timezone", "week_start", "schedule_id", "row_version")}
             for row in rows
             if row["employee_id"] is not None and row["start_at"] is not None and row["end_at"] is not None
         ]
         roster["stations"] = stations
+        if roster["status"] == "draft":
+            roster["employees"] = employees
         return roster
 
     def fetch_shift_rule_evals(self, tenant_id: str, shift_id: UUID, *, include_draft: bool = False) -> list[dict]:

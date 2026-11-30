@@ -2,16 +2,28 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
-from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from ortools.sat.python import cp_model
 
 from agents.scheduler.constraints import SchedulingModel
-from agents.scheduler.inputs import CostTargetInput, SolverInputs, ThroughputInput
+from agents.scheduler.coverage_policy import (
+    ObjectiveError as ObjectiveError,
+)
+from agents.scheduler.coverage_policy import (
+    objective_decimal as _decimal,
+)
+from agents.scheduler.coverage_policy import (
+    required_labour_hours as required_labour_hours,
+)
+from agents.scheduler.coverage_policy import (
+    utilisation_target,
+)
+from agents.scheduler.inputs import CostTargetInput, SolverInputs
 from contracts.forecast import CANONICAL_TZ
 
 _CENTS = Decimal("100")
@@ -24,10 +36,6 @@ FROM forecast_features
 WHERE feature_version = %s AND items > 0
 GROUP BY location_id, product_category
 """
-
-
-class ObjectiveError(Exception):
-    """An objective input cannot be represented safely in the integer model."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,16 +69,6 @@ class ObjectiveTerms:
     omitted: tuple[str, ...]
 
 
-def _decimal(value: object, *, description: str) -> Decimal:
-    try:
-        result = value if isinstance(value, Decimal) else Decimal(str(value))
-    except (InvalidOperation, ValueError):
-        raise ObjectiveError(f"{description}: unparseable value {value!r}") from None
-    if not result.is_finite():
-        raise ObjectiveError(f"{description}: invalid value {value!r}")
-    return result
-
-
 def _integer(value: object, *, description: str, minimum: int = 0) -> int:
     decimal = _decimal(value, description=description)
     if decimal != decimal.to_integral_value() or decimal < minimum:
@@ -85,37 +83,10 @@ def _cents(value: Decimal, *, description: str) -> int:
     return int((value * _CENTS).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
-def required_labour_hours(demand: Iterable[Any], throughput: Iterable[ThroughputInput], *, utilisation_target: Decimal) -> Decimal:
-    """Return p70 preparation hours at the supplied utilisation target, without model state."""
-    utilisation = _decimal(utilisation_target, description="coverage_rules rule 'COV-UTIL-TARGET'")
-    if not Decimal() < utilisation <= Decimal(1):
-        raise ObjectiveError(f"coverage_rules rule 'COV-UTIL-TARGET': invalid value {utilisation_target!r}")
-    standards = {row.product_category: row for row in throughput}
-    total_seconds = Decimal()
-    for record in demand:
-        category = str(record.product_category)
-        standard = standards.get(category)
-        if standard is None:
-            raise ObjectiveError(f"throughput_standards category {category!r}: missing")
-        units = _decimal(record.p70, description=f"demand category {category!r}")
-        seconds = _decimal(standard.seconds_per_unit, description=f"throughput_standards category {category!r}")
-        if units < 0 or seconds < 0:
-            raise ObjectiveError(f"throughput_standards category {category!r}: negative demand or seconds_per_unit")
-        total_seconds += units * seconds
-    return total_seconds / Decimal(3600) / utilisation
-
-
 def revenue_priors(conn, history_feature_version: str) -> dict[tuple[int, str], Decimal]:
     """Load observed training revenue-per-item priors; no rows means no usable prior."""
     rows = conn.execute(_REVENUE_PRIORS_SQL, (history_feature_version,)).fetchall()
     return {(int(row[0]), str(row[1])): _decimal(row[2], description="forecast_features revenue prior") for row in rows}
-
-
-def _utilisation_target(inputs: SolverInputs) -> Decimal:
-    rows = [row for row in inputs.coverage_rules if row.rule_id == "COV-UTIL-TARGET"]
-    if len(rows) != 1:
-        raise ObjectiveError("coverage_rules rule 'COV-UTIL-TARGET': missing or duplicated")
-    return _decimal(rows[0].value, description="coverage_rules rule 'COV-UTIL-TARGET'")
 
 
 def _cost_targets(inputs: SolverInputs) -> dict[int, CostTargetInput]:
@@ -162,7 +133,7 @@ def build_objective(
         if not isinstance(value, int) or value < 0:
             raise ObjectiveError(f"objective weight {name!r}: expected non-negative integer")
     targets = _cost_targets(inputs)
-    utilisation = _utilisation_target(inputs)
+    utilisation = utilisation_target(inputs.coverage_rules)
     employees = tuple(sorted(inputs.employees, key=lambda employee: employee.employee_id))
     slots = model.slots
     index = model.index
