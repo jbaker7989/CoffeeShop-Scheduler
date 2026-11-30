@@ -1038,7 +1038,8 @@ prerequisites for others (F73 actuals feed F78 payroll and F80 MLOps; F72 availa
 
 ### CS-076 — No-show detection → F14 cover trigger
 - **Feature:** [F73](./FEATURES.md) · **Priority:** P1 · **Size:** S
-- **Status:** Not started · **Developer:** Unassigned · **Started:** — · **Duration:** ~2d (est.)
+- **Status:** ✅ Done (2026-11-30)
+- **Outcome:** Migration `0035` adds `shift_cover_requests` with a partial unique index for idempotent emission per shift assignment. The `evaluate(now, grace)` detector flags no-shows and resolves open requests on late clock-in. Managers can run evaluation with `POST /attendance/evaluate-no-shows` and view requests through `GET /attendance/cover-requests` and the Attendance cover list. The spec documents the pending n8n cron wiring. PostgreSQL at `0035` passed detection, idempotency, grace and late resolution, audit, RLS, and migration round-trip [F73.ac10–ac13](./docs/sdd-cs076.md). The CS-068 isolation gate passed 14/14 and gateway tests passed 15/15, along with observability, traceability, BUG-031, BUG-019, and CS-075/CS-074 regressions.
 - **Description:** Turn a missing clock-in into an automatic cover search.
 - **Detailed specifications:**
   - A scheduled shift with no clock-in by a configurable grace window past start is flagged **no-show**.
@@ -2491,7 +2492,7 @@ closing regression evidence.
 | CS-073 | F72 | P1 | M | ✅ Done (2026-11-29) — effective-dated availability, solver enforcement, and employee intake |
 | CS-074 | F72 | P1 | M | Not started — time-off / PTO request & approval workflow |
 | CS-075 | F73 | P1 | M | ✅ Done (2026-11-30) — time and attendance capture, variance, and audited corrections |
-| CS-076 | F73 | P1 | S | Not started — no-show detection → F14 cover trigger (idempotent) |
+| CS-076 | F73 | P1 | S | ✅ Done (2026-11-30) — no-show detection → F14 cover trigger (idempotent) |
 | CS-077 | F74 | P1 | M | Not started — schedule draft edit + live F10/F26 re-validation |
 | CS-078 | F74 | P1 | M | ✅ Done (2026-11-29) — schedule publish, immutable versions, and in-app notifications |
 | CS-079 | F75 | P2 | M | Not started — open-shift post + atomic claim with legality gate |
