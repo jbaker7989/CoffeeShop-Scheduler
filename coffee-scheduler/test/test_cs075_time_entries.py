@@ -141,6 +141,7 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
 
     # spec: F73.ac6
     # spec: F73.ac7
+
     # spec: F73.ac8
     # spec: F73.ac9
     def test_correction_is_append_only_audited_and_reflected_on_overnight_board_and_timesheet(self):
