@@ -20,6 +20,7 @@ from agents.scheduler.constraints import LegalityVerdict, build_model, diagnose_
 from agents.scheduler.inputs import (  # noqa: E402
     CostTargetInput,
     CoverageRuleInput,
+    CredentialPeriod,
     EmployeeInput,
     ShiftRuleInput,
     SolverInputs,
@@ -46,7 +47,9 @@ def _inputs(days: int = 2, employees: int = 3, rest: str = "10") -> SolverInputs
     dates = tuple(DAY + timedelta(days=offset) for offset in range(days))
     windows = {weekday: StoreOpenWindow(8, 18, frozenset({weekday})) for weekday in range(5)}
     people = tuple(EmployeeInput(number, "Barista", 3, 3, False, True, True, True, Decimal(10 + number), "open", 0,
-                                 40, date(1990, 1, 1), False, None, "", False) for number in range(1, employees + 1))
+                                 40, date(1990, 1, 1), False, None, "", False,
+                                 credentials=(CredentialPeriod("food_protection", date.min, None),))
+                   for number in range(1, employees + 1))
     forecast = ForecastSet("v", "tax", "test", datetime(2026, 12, 1, tzinfo=ZoneInfo("America/New_York")),
                            (ForecastRecord(3, "Coffee", datetime(2026, 12, 7, 9, tzinfo=ZoneInfo("America/New_York")),
                                            Decimal(2), Decimal(2), Decimal(2), "test", "tax"),))
@@ -79,7 +82,9 @@ def _tiny_inputs() -> SolverInputs:
     what the encoding change touches.
     """
     people = tuple(EmployeeInput(number, "Barista", 3, 3, False, True, True, True, Decimal(10 + number), "open", 0,
-                                 40, date(1990, 1, 1), False, None, "", False) for number in (1, 2))
+                                 40, date(1990, 1, 1), False, None, "", False,
+                                 credentials=(CredentialPeriod("food_protection", date.min, None),))
+                   for number in (1, 2))
     forecast = ForecastSet("v", "tax", "test", datetime(2026, 12, 1, tzinfo=ZoneInfo("America/New_York")),
                            (ForecastRecord(3, "Coffee", datetime(2026, 12, 7, 9, tzinfo=ZoneInfo("America/New_York")),
                                            Decimal(1), Decimal(1), Decimal(1), "test", "tax"),))

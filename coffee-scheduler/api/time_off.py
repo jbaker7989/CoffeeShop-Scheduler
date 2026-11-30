@@ -80,12 +80,14 @@ def list_own(conn, employee_id: int) -> list[dict]:
 
 def cancel_own(conn, employee_id: int, request_id: UUID) -> dict:
     """An employee may withdraw only their own still-``requested`` leave."""
+    # Treat a caller/session identity mismatch as a miss before the function can update a row.
     cursor = execute_statement(
         conn,
         """
-        UPDATE time_off_requests SET status = 'cancelled'
-        WHERE employee_id = %s AND id = %s AND status = 'requested'
-        RETURNING id, start_date, end_date, status
+        SELECT id, start_date, end_date, status
+        FROM public.employee_cancel_time_off(
+            CASE WHEN public.app_current_employee() = %s THEN %s::uuid END
+        )
         """,
         (employee_id, request_id),
     )

@@ -133,6 +133,13 @@ class TimeOffPeriod:
 
 
 @dataclass(frozen=True, slots=True)
+class CredentialPeriod:
+    credential_type: str
+    valid_from: date
+    valid_to: date | None
+
+
+@dataclass(frozen=True, slots=True)
 class EmployeeInput:
     employee_id: int
     role: str
@@ -153,6 +160,7 @@ class EmployeeInput:
     has_other_employer: bool
     availability: tuple[AvailabilityWindow, ...] = ()
     time_off: tuple[TimeOffPeriod, ...] = ()
+    credentials: tuple[CredentialPeriod, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -337,7 +345,7 @@ def build_throughput(rows):
     return tuple(x for x in items if x.product_category != OVERHEAD_CATEGORY), overhead
 
 
-def build_employees(rows, availability_rows=(), time_off_rows=()):
+def build_employees(rows, availability_rows=(), time_off_rows=(), credential_rows=()):
     availability = defaultdict(list)
     for row in availability_rows:
         availability[row["employee_id"]].append(
@@ -349,6 +357,11 @@ def build_employees(rows, availability_rows=(), time_off_rows=()):
     time_off = defaultdict(list)
     for row in time_off_rows:
         time_off[row["employee_id"]].append(TimeOffPeriod(row["start_date"], row["end_date"]))
+    credentials = defaultdict(list)
+    for row in credential_rows:
+        credentials[row["employee_id"]].append(
+            CredentialPeriod(row["credential_type"], row["valid_from"], row["valid_to"])
+        )
     result = []
     for r in _unique("employees", rows, "employee_id"):
         key = int(r["employee_id"])
@@ -378,6 +391,7 @@ def build_employees(rows, availability_rows=(), time_off_rows=()):
                 bool(r["has_other_employer"]),
                 tuple(availability[key]),
                 tuple(time_off[key]),
+                tuple(credentials[key]),
             )
         )
     return tuple(result)
@@ -468,6 +482,16 @@ def load_employees(conn, *, target_window: tuple[date, date]):
             """,
             (target_window[1], target_window[0]),
         ).fetchall()
+        credentials = execute_statement(
+            cursor,
+            """
+            SELECT employee_id, credential_type, valid_from, valid_to
+            FROM employee_credentials
+            WHERE valid_from <= %s AND (valid_to IS NULL OR valid_to > %s)
+            ORDER BY employee_id, credential_type, valid_from
+            """,
+            (target_window[1], target_window[0]),
+        ).fetchall()
     return build_employees(
         _rows(
             conn,
@@ -476,6 +500,7 @@ def load_employees(conn, *, target_window: tuple[date, date]):
         ),
         availability,
         time_off,
+        credentials,
     )
 
 

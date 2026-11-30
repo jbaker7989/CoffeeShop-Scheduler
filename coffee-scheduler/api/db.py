@@ -7,7 +7,7 @@ switch to the appropriate app role inside a transaction through the shared RLS s
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import date
+from datetime import UTC, date, datetime
 from threading import Lock
 from uuid import UUID
 
@@ -240,6 +240,62 @@ class GatewayDatabase:
         with self._pool_for_request().connection() as conn, conn.transaction():
             open_session_context(conn, role="app_rw", tenant_id=tenant_id)
             return time_off.decide(conn, request_id, actor, approve=approve, note=note)
+
+    def fetch_credentials(self, tenant_id, employee_id, *, own=False):
+        from .credentials import list_credentials
+
+        role = "app_employee" if own else "app_ro"
+        with self._publication_session(role, tenant_id, employee_id=employee_id if own else None) as conn:
+            return list_credentials(conn, employee_id, own=own)
+
+    def add_credential(self, tenant_id, employee_id, body):
+        from .credentials import add_credential
+
+        with self._publication_session("app_rw", tenant_id) as conn:
+            return add_credential(conn, employee_id, body)
+
+    def fetch_expiring_credentials(self, tenant_id, within):
+        from .credentials import expiring
+
+        with self._publication_session("app_ro", tenant_id) as conn:
+            return expiring(conn, within)
+
+    def record_punch(self, tenant_id, employee_id, body):
+        from .attendance import punch
+
+        with self._publication_session("app_employee", tenant_id, employee_id=employee_id) as conn:
+            return punch(conn, employee_id, body)
+
+    def fetch_timesheet(self, tenant_id, employee_id, week, *, clock=False):
+        from .attendance import timesheet
+
+        with self._publication_session("app_employee", tenant_id, employee_id=employee_id) as conn:
+            return timesheet(conn, employee_id, week, clock=clock)
+
+    def fetch_attendance(self, tenant_id, store, day):
+        from .attendance import board
+
+        with self._publication_session("app_ro", tenant_id) as conn:
+            return board(conn, store, day)
+
+    def correct_punch(self, tenant_id, actor, shift_id, body):
+        from .attendance import correct
+
+        with self._publication_session("app_rw", tenant_id) as conn:
+            return correct(conn, shift_id, actor, body)
+
+    def evaluate_no_shows(self, tenant_id):
+        from .no_show import configured_grace_minutes, evaluate
+
+        grace = configured_grace_minutes()
+        with self._publication_session("app_rw", tenant_id) as conn:
+            return evaluate(conn, datetime.now(UTC), grace)
+
+    def fetch_cover_requests(self, tenant_id):
+        from .no_show import list_cover_requests
+
+        with self._publication_session("app_ro", tenant_id) as conn:
+            return list_cover_requests(conn)
 
     def fetch_stores(self, tenant_id: str) -> list[dict]:
         """Return stores visible to the signed-in tenant under RLS."""

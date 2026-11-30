@@ -20,6 +20,7 @@ from agents.scheduler.constraints import LegalityVerdict  # noqa: E402
 from agents.scheduler.inputs import (  # noqa: E402
     CostTargetInput,
     CoverageRuleInput,
+    CredentialPeriod,
     EmployeeInput,
     ShiftRuleInput,
     SolverInputs,
@@ -43,7 +44,8 @@ def real_shape_inputs(days: int = 3, employees: int = 4) -> SolverInputs:
     windows = {weekday: StoreOpenWindow(8, 18, frozenset({weekday})) for weekday in range(5)}
     people = tuple(
         EmployeeInput(number, "Barista", 3, 3, False, True, True, True, Decimal(10 + number), "open", 0,
-                      40, date(1990, 1, 1), False, None, "", False)
+                      40, date(1990, 1, 1), False, None, "", False,
+                      credentials=(CredentialPeriod("food_protection", date.min, None),))
         for number in range(1, employees + 1)
     )
     forecast = ForecastSet(

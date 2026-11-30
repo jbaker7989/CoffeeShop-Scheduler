@@ -1028,7 +1028,8 @@ prerequisites for others (F73 actuals feed F78 payroll and F80 MLOps; F72 availa
 
 ### CS-075 — Time & attendance capture (punches, actual-vs-scheduled)
 - **Feature:** [F73](./FEATURES.md) · **Priority:** P1 · **Size:** M
-- **Status:** Not started · **Developer:** Unassigned · **Started:** — · **Duration:** ~4d (est.)
+- **Status:** ✅ Done (2026-11-30)
+- **Outcome:** Migration `0034` adds `time_entries` with idempotent raw punches and audited, immutable `corrected_from` corrections. A DST-correct, half-open calculator reports actual hours and scheduled variance. Employees use `POST /me/punch` and `GET /me/timesheet` through the clock and timesheet UI, and managers use `GET /attendance` and `POST /attendance/{shift}/correct` through the variance board. Verified [F73.ac5–ac9](./docs/sdd-cs075.md) with PostgreSQL at `0034`, offline midnight and DST tests, gateway 11/11, migration round-trip, and CS-068 isolation 14/14. Observability, traceability, BUG-031, BUG-019, and CS-092 also passed.
 - **Description:** Capture what actually happened — the missing actuals source of truth.
 - **Detailed specifications:**
   - New `time_entries` (clock in/out + break punches) tied to `shift_id`, RLS by tenant/employee; duplicate punches idempotent.
@@ -1037,7 +1038,8 @@ prerequisites for others (F73 actuals feed F78 payroll and F80 MLOps; F72 availa
 
 ### CS-076 — No-show detection → F14 cover trigger
 - **Feature:** [F73](./FEATURES.md) · **Priority:** P1 · **Size:** S
-- **Status:** Not started · **Developer:** Unassigned · **Started:** — · **Duration:** ~2d (est.)
+- **Status:** ✅ Done (2026-11-30)
+- **Outcome:** Migration `0035` adds `shift_cover_requests` with a partial unique index for idempotent emission per shift assignment. The `evaluate(now, grace)` detector flags no-shows and resolves open requests on late clock-in. Managers can run evaluation with `POST /attendance/evaluate-no-shows` and view requests through `GET /attendance/cover-requests` and the Attendance cover list. The spec documents the pending n8n cron wiring. PostgreSQL at `0035` passed detection, idempotency, grace and late resolution, audit, RLS, and migration round-trip [F73.ac10–ac13](./docs/sdd-cs076.md). The CS-068 isolation gate passed 14/14 and gateway tests passed 15/15, along with observability, traceability, BUG-031, BUG-019, and CS-075/CS-074 regressions.
 - **Description:** Turn a missing clock-in into an automatic cover search.
 - **Detailed specifications:**
   - A scheduled shift with no clock-in by a configurable grace window past start is flagged **no-show**.
@@ -1092,7 +1094,8 @@ prerequisites for others (F73 actuals feed F78 payroll and F80 MLOps; F72 availa
 
 ### CS-082 — Certification & work-permit expiry tracking (fail-closed)
 - **Feature:** [F77](./FEATURES.md) · **Priority:** P2 · **Size:** S
-- **Status:** Not started · **Developer:** Unassigned · **Started:** — · **Duration:** ~2d (est.)
+- **Status:** ✅ Done (2026-11-30) · **Developer:** Unassigned · **Started:** — · **Duration:** ~2d (est.)
+- **Outcome:** Migration `0036` adds `employee_credentials` with a GiST overlap exclusion and backfills open-ended `food_protection` credentials from the legacy flag. The solver uses `has_valid_credential` to enforce half-open, tenant-local validity for FPC coverage and minor permits, failing closed on missing or expired credentials while preserving the CS-092 objective of 38300. Managers can list and add credentials at `/employees/{id}/credentials` and view 30/7-day warnings at `/credentials/expiring`, and employees can read their own credentials at `/me/credentials`, with UI for both roles. Verified `minor_work_permit` data entry is deferred because the roster has no permit source. PostgreSQL at `0036` passed credential CRUD, RLS self-scope, overlap rejection, expiry tiers, backfill, and migration round-trip. Offline solver tests covered missing and expired FPC credentials, validity boundaries, expired minor permits, and the objective regression. The CS-068 isolation gate passed 14/14, and observability, traceability, BUG-031, BUG-019, and CS-075/CS-076/CS-074 regressions passed. [F77.ac4–ac8](./docs/sdd-cs082.md)
 - **Description:** Catch expiring FPC/minor permits before they become violations.
 - **Detailed specifications:**
   - New `employee_credentials` (type, `DATERANGE` validity, doc reference), RLS by tenant/employee.
@@ -2489,14 +2492,14 @@ closing regression evidence.
 | CS-072 | F71 | P1 | S | Not started — my-schedule view (published-only, offline-cached) |
 | CS-073 | F72 | P1 | M | ✅ Done (2026-11-29) — effective-dated availability, solver enforcement, and employee intake |
 | CS-074 | F72 | P1 | M | Not started — time-off / PTO request & approval workflow |
-| CS-075 | F73 | P1 | M | Not started — time & attendance capture (punches, actual-vs-scheduled) |
-| CS-076 | F73 | P1 | S | Not started — no-show detection → F14 cover trigger (idempotent) |
+| CS-075 | F73 | P1 | M | ✅ Done (2026-11-30) — time and attendance capture, variance, and audited corrections |
+| CS-076 | F73 | P1 | S | ✅ Done (2026-11-30) — no-show detection → F14 cover trigger (idempotent) |
 | CS-077 | F74 | P1 | M | Not started — schedule draft edit + live F10/F26 re-validation |
 | CS-078 | F74 | P1 | M | ✅ Done (2026-11-29) — schedule publish, immutable versions, and in-app notifications |
 | CS-079 | F75 | P2 | M | Not started — open-shift post + atomic claim with legality gate |
 | CS-080 | F75 | P2 | S | Not started — employee-initiated shift swap |
 | CS-081 | F76 | P2 | M | Not started — fairness objective terms + per-tenant weights |
-| CS-082 | F77 | P2 | S | Not started — certification & work-permit expiry (fail-closed) |
+| CS-082 | F77 | P2 | S | ✅ Done (2026-11-30) — fail-closed credential validity and expiry tracking |
 | CS-083 | F78 | P2 | M | Not started — payroll/HCM export contract + reconciliation |
 | CS-084 | F79 | P2 | M | Not started — employee PII encryption, read-audit & retention |
 | CS-085 | F80 | P2 | M | Not started — forecast accuracy & drift monitoring |
@@ -2995,7 +2998,7 @@ closing regression evidence.
   - The named tests either pass against the pinned version or skip cleanly behind a documented capability gate when the optional dependency is absent — never error at import.
 
 ### BUG-080 — CS-074: `app_employee` can self-approve its own time-off at the database level
-- **Feature:** [F72](./FEATURES.md) (CS-074) · **Priority:** P2 · **Size:** S · **Status:** 🐞 Open · **Type:** Defense-in-depth / privilege scope · **Found:** 2026-11-29 (Claude QA of CS-074)
+- **Feature:** [F72](./FEATURES.md) (CS-074) · **Priority:** P2 · **Size:** S · **Status:** ✅ Fixed (2026-11-30, migration 0033) · **Type:** Defense-in-depth / privilege scope · **Found:** 2026-11-29 (Claude QA of CS-074)
 - **Root cause:** Migration `0032` grants `app_employee` `SELECT, INSERT, UPDATE` on `time_off_requests` with a self-scope RLS policy, so the employee role can `UPDATE` **any field of its own row** — including `SET status = 'approved'` — not only the intended `requested → cancelled` cancel. The gateway only ever exposes the cancel transition to employees (approval/denial runs under `app_rw` via the manager endpoints), so this is not reachable through the API, but the raw grant is broader than the intended transition.
 - **Impact:** An employee with a direct `app_employee` database session could approve (or otherwise mutate) their own leave, which the solver then honours as a hard day off — bypassing manager approval. Defense-in-depth gap, not an API-reachable exploit.
 - **Story:** As an operator, I want the employee role to be able to *cancel* but never *decide* its own time-off, enforced at the database, so a compromised or misused employee session cannot self-approve leave.
@@ -3003,4 +3006,24 @@ closing regression evidence.
   - The employee role cannot transition a request to `approved`/`denied`; only `requested → cancelled` is permitted for `app_employee` (enforce with a `BEFORE UPDATE` trigger that rejects a non-cancel transition for the employee role, or replace the raw `UPDATE` grant with a `SECURITY DEFINER` cancel function like `employee_remove_availability`).
   - `decided_at`/`decided_by`/`decision_note` cannot be set by the employee role.
   - A DB-gated regression proves an `app_employee` session that attempts `SET status='approved'` on its own request is rejected, while cancel still works and the manager (`app_rw`) path is unchanged.
-- **Outcome:** `requirements.txt` already pins `a2a-sdk[http-server]==0.3.26`, which satisfies the `google-adk[a2a]` 2.15.1 requirement of `a2a-sdk>=0.3.4,<2`. The environment had drifted to 1.3.1. Restored 0.3.26 and added `test/test_bug079_a2a_pin.py` to catch future drift.
+- **Outcome:** Migration 0033 revoked the `app_employee` UPDATE grant on `time_off_requests`, added the cancel-only `employee_cancel_time_off()` definer, and added a `RESTRICTIVE FOR INSERT` policy that blocks employees from creating approved requests.
+
+### CS-108 — Minor work-permit credential source & enforcement activation
+- **Feature:** [F77](./FEATURES.md) · **Priority:** P2 · **Size:** S
+- **Status:** 🔲 Open · **Developer:** Unassigned · **Started:** — · **Duration:** —
+- **Origin:** QA follow-up from CS-082. The fail-closed solver already enforces `minor_work_permit` validity via `has_valid_credential`, but no `minor_work_permit` rows are seeded or captured anywhere — the Maven roster has no permit source — so enforcement is latent (a minor with no permit credential is simply excluded by the existing minor-eligibility path, not by permit expiry).
+- **Description:** Make minor work-permit expiry actually drive scheduling by giving permits a real data source.
+- **Detailed specifications:**
+  - Add a minor work-permit source to the demo ETL (or a manager capture path) so minors carry an open-ended or dated `minor_work_permit` credential, mirroring the CS-082 `food_protection` backfill.
+  - A DB-gated test: a minor with an **expired** `minor_work_permit` on the shift date is excluded from the assignments requiring it; a minor with a **valid** permit is eligible; a minor with **no** permit row is handled per the agreed policy (currently excluded by minor-eligibility).
+  - Surface minor-permit expiry in the `/credentials/expiring` 30/7-day tiers alongside FPC.
+
+### CS-109 — Schedule no-show evaluation on a recurring cron
+- **Feature:** [F73](./FEATURES.md) · **Priority:** P3 · **Size:** XS
+- **Status:** 🔲 Open · **Developer:** Unassigned · **Started:** — · **Duration:** —
+- **Origin:** QA follow-up from CS-076. `evaluate(now, grace)` and `POST /attendance/evaluate-no-shows` exist and are tested, but nothing invokes them automatically — detection only runs when a manager triggers it, so a no-show is not flagged until someone asks.
+- **Description:** Wire the existing no-show evaluator to run automatically on a short interval.
+- **Detailed specifications:**
+  - Add an n8n (or equivalent) schedule that calls `POST /attendance/evaluate-no-shows` every few minutes per active tenant, within the manager auth boundary.
+  - Idempotency is already guaranteed by the `shift_cover_requests` partial-unique emit, so repeated runs are safe; no code change to the evaluator is expected.
+  - Document the cadence and the grace-window config, and add a smoke test that two back-to-back scheduled runs produce exactly one open request per no-show.

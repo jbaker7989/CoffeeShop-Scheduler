@@ -9,26 +9,39 @@ from __future__ import annotations
 import hashlib
 import json
 import urllib.parse
-from dataclasses import replace
 from datetime import date, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from psycopg import sql
 from psycopg.rows import dict_row
 
-from .engine import BLOCKING_ENFORCEMENT, CoverageConflict, Rule, reconcile_coverage
 from . import engine
+from .engine import BLOCKING_ENFORCEMENT, CoverageConflict, Rule, reconcile_coverage
+from .expiry import upcoming_expiry_warning
 
 
 class RulesAdminError(Exception):
     """Base error suitable for an HTTP adapter to map."""
 
 
-class TenantContextMissing(RulesAdminError): pass
-class NotFound(RulesAdminError): pass
-class Forbidden(RulesAdminError): pass
-class Conflict(RulesAdminError): pass
-class ValidationError(RulesAdminError): pass
+class TenantContextMissing(RulesAdminError):
+    pass
+
+
+class NotFound(RulesAdminError):
+    pass
+
+
+class Forbidden(RulesAdminError):
+    pass
+
+
+class Conflict(RulesAdminError):
+    pass
+
+
+class ValidationError(RulesAdminError):
+    pass
 
 
 class ReconciliationError(ValidationError):
@@ -331,12 +344,8 @@ def list_waivers(conn, rule_id, *, tenant_id=None, today=None, tz=None):
         row["days_until_expiry"] = (end - today).days if end else None
         if row["expired"]:
             row["warning"] = f"Expired on {end}; rule re-evaluates without the waiver."
-        elif end and 0 < row["days_until_expiry"] <= 7:
-            row["warning"] = f"Action required: expires in {row['days_until_expiry']} day(s)"
-        elif end and 7 < row["days_until_expiry"] <= 30:
-            row["warning"] = "Expires within 30 days"
         else:
-            row["warning"] = None
+            row["warning"] = upcoming_expiry_warning(row["days_until_expiry"])
     return rows
 
 
@@ -359,6 +368,5 @@ def validate_source_url(value):
 def export_csv(conn, *, tenant_id=None):
     tenant = _tenant_from(tenant_id=tenant_id) if tenant_id else _tenant_from_session(conn)
     prepare_session(conn, tenant)
-    with conn.cursor() as cur:
-        with cur.copy("COPY (SELECT * FROM labor_rules) TO STDOUT WITH (FORMAT csv, HEADER true)") as copy:
-            return b"".join(copy).decode()
+    with conn.cursor() as cur, cur.copy("COPY (SELECT * FROM labor_rules) TO STDOUT WITH (FORMAT csv, HEADER true)") as copy:
+        return b"".join(copy).decode()
