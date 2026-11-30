@@ -1018,7 +1018,8 @@ prerequisites for others (F73 actuals feed F78 payroll and F80 MLOps; F72 availa
 
 ### CS-074 — Time-off / PTO request & approval workflow
 - **Feature:** [F72](./FEATURES.md) · **Priority:** P1 · **Size:** M
-- **Status:** Not started · **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Status:** ✅ Done (2026-11-29) · **Developer:** Claude (dev + verify + QA; Codex was rate-limited) · **Duration:** ~3d (est.)
+- **Outcome:** Migration `0032` adds `time_off_requests` with a requested→approved/denied/cancelled state machine, a GiST exclusion barring overlapping live (requested/approved) requests per employee, self-scoped `app_employee` RLS (file/list/cancel own) with the approve/deny transition reserved to `app_rw`, and a `record_time_off_decision()` definer for the audit trail. The solver loads approved leave (`TimeOffPeriod`) and makes a covered day a hard exclusion in a dedicated `time_off` assumption group (`diagnose_infeasibility` names it); an employee with no approved leave is unchanged (CS-092 objective 38300 preserved). Employee `POST/GET/cancel /me/time-off` and manager `GET /time-off` + approve/deny; approving over an already-published shift returns the conflicting shifts so the manager re-publishes — the shift is never dropped. Minimal employee request form + manager approval queue UI. Verified on a real `0032` Postgres: F72.ac7–ac11, CS-068 isolation gate 14/14, CS-016/CS-092/CS-094 solver regression, bug031 + BUG-019 + CS-041 boundary check green. Branch `jbaker7989/cs074-077-078-schedule-lifecycle` (`1bf453e`). Plan: [schedule-lifecycle plan](./docs/plans/CS-078-077-074-BUG079-schedule-lifecycle.md). QA follow-up: [[BUG-080]].
 - **Description:** Employees request leave; managers approve; the solver honors it.
 - **Detailed specifications:**
   - New `time_off_requests` with a requested → approved/denied state machine and an auditable approval trail (who/when).
@@ -2992,4 +2993,14 @@ closing regression evidence.
 - **Acceptance criteria:**
   - Pin the `a2a` package to a version compatible with `agents/a2a_transport.py` (or adapt the import to the current API), declared in the subsystem requirements.
   - The named tests either pass against the pinned version or skip cleanly behind a documented capability gate when the optional dependency is absent — never error at import.
+
+### BUG-080 — CS-074: `app_employee` can self-approve its own time-off at the database level
+- **Feature:** [F72](./FEATURES.md) (CS-074) · **Priority:** P2 · **Size:** S · **Status:** 🐞 Open · **Type:** Defense-in-depth / privilege scope · **Found:** 2026-11-29 (Claude QA of CS-074)
+- **Root cause:** Migration `0032` grants `app_employee` `SELECT, INSERT, UPDATE` on `time_off_requests` with a self-scope RLS policy, so the employee role can `UPDATE` **any field of its own row** — including `SET status = 'approved'` — not only the intended `requested → cancelled` cancel. The gateway only ever exposes the cancel transition to employees (approval/denial runs under `app_rw` via the manager endpoints), so this is not reachable through the API, but the raw grant is broader than the intended transition.
+- **Impact:** An employee with a direct `app_employee` database session could approve (or otherwise mutate) their own leave, which the solver then honours as a hard day off — bypassing manager approval. Defense-in-depth gap, not an API-reachable exploit.
+- **Story:** As an operator, I want the employee role to be able to *cancel* but never *decide* its own time-off, enforced at the database, so a compromised or misused employee session cannot self-approve leave.
+- **Acceptance criteria:**
+  - The employee role cannot transition a request to `approved`/`denied`; only `requested → cancelled` is permitted for `app_employee` (enforce with a `BEFORE UPDATE` trigger that rejects a non-cancel transition for the employee role, or replace the raw `UPDATE` grant with a `SECURITY DEFINER` cancel function like `employee_remove_availability`).
+  - `decided_at`/`decided_by`/`decision_note` cannot be set by the employee role.
+  - A DB-gated regression proves an `app_employee` session that attempts `SET status='approved'` on its own request is rejected, while cancel still works and the manager (`app_rw`) path is unchanged.
 - **Outcome:** `requirements.txt` already pins `a2a-sdk[http-server]==0.3.26`, which satisfies the `google-adk[a2a]` 2.15.1 requirement of `a2a-sdk>=0.3.4,<2`. The environment had drifted to 1.3.1. Restored 0.3.26 and added `test/test_bug079_a2a_pin.py` to catch future drift.
