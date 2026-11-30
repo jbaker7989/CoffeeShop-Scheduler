@@ -1,0 +1,69 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+
+const app = new URL("../app/", import.meta.url).href;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (context.parentURL?.startsWith(app) && specifier === "next/navigation") {
+      return nextResolve("next/navigation.js", context);
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url.startsWith(app) && url.endsWith(".tsx")) {
+      const { outputText } = ts.transpileModule(readFileSync(new URL(url), "utf8"), {
+        compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext },
+      });
+      return { format: "module", source: outputText, shortCircuit: true };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const { DraftEditFeedback, saveDraftEdit } = await import("../app/(manager)/schedule/draft-edit.tsx");
+
+// spec: F74.ac7
+test("a refused edit exposes the binding rule and reason inline", () => {
+  const markup = renderToStaticMarkup(createElement(DraftEditFeedback, { feedback: {
+    error: true, message: "Draft edit refused by schedule rules.",
+    issues: [{ group: "legality", rule_id: "minor-cap", reason: "Four hours maximum" }],
+  }}));
+  assert.match(markup, /role="alert"/);
+  assert.match(markup, /minor-cap.*Four hours maximum/);
+});
+
+// spec: F74.ac9
+test("a saved edit renders a soft utilisation warning", () => {
+  const markup = renderToStaticMarkup(createElement(DraftEditFeedback, { feedback: {
+    message: "Draft saved.",
+    issues: [{ group: "utilisation", rule_id: "COV-UTIL-TARGET", reason: "Two staff-hours needed." }],
+  }}));
+  assert.match(markup, /role="status"/);
+  assert.match(markup, /COV-UTIL-TARGET.*Two staff-hours needed/);
+});
+
+// spec: F74.ac10
+test("a stale edit sends If-Match, displays the conflict, and reloads the draft", async (context) => {
+  const events: string[] = [];
+  const path = "/api/schedule/draft/assignments/assignment";
+  const body = { start_at: "2027-01-04T14:00Z", end_at: "2027-01-04T18:00Z" };
+  context.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, path);
+    assert.equal(options.method, "PATCH");
+    assert.equal(options.headers["If-Match"], '"7"');
+    assert.equal(options.credentials, "same-origin");
+    assert.deepEqual(JSON.parse(options.body), body);
+    return Response.json({ detail: { code: "stale_version", message: "The draft changed." } }, { status: 409 });
+  });
+  await saveDraftEdit(path, 7, "PATCH", body, {
+    feedback: (value) => events.push(`${value.error}:${value.message}`),
+    refresh: () => events.push("reload"),
+    refreshSession: () => assert.fail("unexpected session refresh"),
+  });
+  assert.deepEqual(events, ["true:The draft changed.", "reload"]);
+});

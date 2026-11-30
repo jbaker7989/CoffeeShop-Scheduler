@@ -1018,7 +1018,8 @@ prerequisites for others (F73 actuals feed F78 payroll and F80 MLOps; F72 availa
 
 ### CS-074 — Time-off / PTO request & approval workflow
 - **Feature:** [F72](./FEATURES.md) · **Priority:** P1 · **Size:** M
-- **Status:** Not started · **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Status:** ✅ Done (2026-11-29) · **Developer:** Claude (dev + verify + QA; Codex was rate-limited) · **Duration:** ~3d (est.)
+- **Outcome:** Migration `0032` adds `time_off_requests` with a requested→approved/denied/cancelled state machine, a GiST exclusion barring overlapping live (requested/approved) requests per employee, self-scoped `app_employee` RLS (file/list/cancel own) with the approve/deny transition reserved to `app_rw`, and a `record_time_off_decision()` definer for the audit trail. The solver loads approved leave (`TimeOffPeriod`) and makes a covered day a hard exclusion in a dedicated `time_off` assumption group (`diagnose_infeasibility` names it); an employee with no approved leave is unchanged (CS-092 objective 38300 preserved). Employee `POST/GET/cancel /me/time-off` and manager `GET /time-off` + approve/deny; approving over an already-published shift returns the conflicting shifts so the manager re-publishes — the shift is never dropped. Minimal employee request form + manager approval queue UI. Verified on a real `0032` Postgres: F72.ac9–ac13 (specified in `docs/sdd-cs074.md`), CS-068 isolation gate 14/14, CS-016/CS-092/CS-094 solver regression, bug031 + BUG-019 + CS-041 boundary check green. Branch `jbaker7989/cs074-077-078-schedule-lifecycle` (`1bf453e`). Plan: [schedule-lifecycle plan](./docs/plans/CS-078-077-074-BUG079-schedule-lifecycle.md). QA follow-up: [[BUG-080]].
 - **Description:** Employees request leave; managers approve; the solver honors it.
 - **Detailed specifications:**
   - New `time_off_requests` with a requested → approved/denied state machine and an auditable approval trail (who/when).
@@ -1045,7 +1046,8 @@ prerequisites for others (F73 actuals feed F78 payroll and F80 MLOps; F72 availa
 
 ### CS-077 — Schedule draft edit + live F10/F26 re-validation
 - **Feature:** [F74](./FEATURES.md) · **Priority:** P1 · **Size:** M
-- **Status:** Not started · **Developer:** Unassigned · **Started:** — · **Duration:** ~4d (est.)
+- **Status:** ✅ Done (2026-11-29) · **Developer:** Codex (dev) / Claude (verify, QA) · **Duration:** ~4d (est.)
+- **Outcome:** Migration `0031` adds `schedules.row_version` (an optimistic-concurrency etag for draft edits). DRAFT-only `POST/DELETE/PATCH /schedule/{id}/assignments` each build a `compliance.Proposal` and run the real F10 `judge` (a hard FAIL refuses inline with the `rule_id`/reason, nothing written), re-check F26 coverage (hard crew minima refuse; forecast-utilisation shortfalls warn), bump `row_version` and audit in one transaction; a quoted If-Match `row_version` gives optimistic concurrency (stale → 409, nothing saved); editing a published/superseded schedule is refused; the LLM never edits. Shared coverage logic was extracted to `agents/scheduler/coverage_policy.py` (reused by the solver and the edit path) with no solver behaviour change. Verified on a real `0031` Postgres: draft-edit F74.ac7–ac11, compliance-reuse legality, full solver regression (`cs016b/c/d`, `cs092` @ 38300, `cs094`) green, CS-068 isolation gate 14/14, migration round-trip, and the CS-041 observability boundary check. Branch `jbaker7989/cs074-077-078-schedule-lifecycle` (`8a4ff6e`). Plan: [schedule-lifecycle plan](./docs/plans/CS-078-077-074-BUG079-schedule-lifecycle.md). (Status recorded by Claude: the Codex worker stalled on a rate-limit prompt after verification.)
 - **Description:** Let managers hand-edit the solver output without breaking legality.
 - **Detailed specifications:**
   - A manual assignment edit is re-validated live against F10 legality and F26 coverage (reuse the F34/F10 evaluation path); an invalid edit is refused with the specific rule/constraint cited inline and the schedule is not saved invalid.
@@ -1054,12 +1056,13 @@ prerequisites for others (F73 actuals feed F78 payroll and F80 MLOps; F72 availa
 
 ### CS-078 — Schedule publish, versioning & notify
 - **Feature:** [F74](./FEATURES.md) · **Priority:** P1 · **Size:** M
-- **Status:** Not started · **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Status:** ✅ Done (2026-11-29) · **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
 - **Description:** Ship the approved schedule to staff and lock it.
 - **Detailed specifications:**
   - Publish transitions `draft → published`, writes an immutable version, and notifies affected employees **once** (idempotent) via F15/F71.
   - Publishing a week with an unresolved **hard** violation is refused (not warned); post-publish edits create a new version with a diff.
   - Only the published version is visible to employees (CS-072); every publish/edit is audited.
+- **Outcome:** Migration `0030` adds `schedules.version`, `published_at`, and `published_by`, a partial unique index enforcing one live publication per tenant, store, and week, immutable `schedule_versions` snapshots with diffs, and idempotent `schedule_notifications`. `POST /schedule/{schedule_id}/publish` refuses drafts with a cited hard violation and sends affected employees an in-app notice on success. `GET /schedule/{schedule_id}/versions` and `GET /schedule/versions/{version}` expose history and diffs, and `GET /me/notifications` and `POST /me/notifications/{id}/read` support self-scoped notices. Verified on PostgreSQL at `0030` with F74.ac1–ac6, CS-072 published-only visibility, migration round-trip, gateway 11/11, CS-068 isolation 14/14, solver and compliance regressions (CS-016b/c/d, CS-092 objective 38300, BUG-072/073), and the BUG-031 and BUG-019 guards.
 
 ### CS-079 — Open-shift post + atomic claim with legality gate
 - **Feature:** [F75](./FEATURES.md) · **Priority:** P2 · **Size:** M
@@ -2489,7 +2492,7 @@ closing regression evidence.
 | CS-075 | F73 | P1 | M | Not started — time & attendance capture (punches, actual-vs-scheduled) |
 | CS-076 | F73 | P1 | S | Not started — no-show detection → F14 cover trigger (idempotent) |
 | CS-077 | F74 | P1 | M | Not started — schedule draft edit + live F10/F26 re-validation |
-| CS-078 | F74 | P1 | M | Not started — schedule publish, versioning & notify |
+| CS-078 | F74 | P1 | M | ✅ Done (2026-11-29) — schedule publish, immutable versions, and in-app notifications |
 | CS-079 | F75 | P2 | M | Not started — open-shift post + atomic claim with legality gate |
 | CS-080 | F75 | P2 | S | Not started — employee-initiated shift swap |
 | CS-081 | F76 | P2 | M | Not started — fairness objective terms + per-tenant weights |
@@ -2984,9 +2987,20 @@ closing regression evidence.
 - **Note:** `employee_published_schedule()` now requires `deleted_at IS NULL` on assignments, shifts, and schedules. A PostgreSQL regression confirms that the `SECURITY DEFINER` excludes soft-deleted rows and returns live assignments.
 
 ### BUG-079 — `a2a` package drift breaks the agent-contract and A2A-observability tests at import
-- **Feature:** [F37](./FEATURES.md) / CI · **Priority:** P2 · **Size:** S · **Status:** 🐞 Open · **Type:** Dependency version drift (tests error, not skip) · **Found:** 2026-11-29 (surfaced during CS-071 full-suite run)
+- **Feature:** [F37](./FEATURES.md) / CI · **Priority:** P2 · **Size:** S · **Status:** ✅ Fixed (2026-11-29) · **Type:** Dependency version drift (tests error, not skip) · **Found:** 2026-11-29 (surfaced during CS-071 full-suite run)
 - **Root cause:** `agents/a2a_transport.py` imports `SendMessageSuccessResponse` from `a2a.types`, which the installed `a2a` package version no longer exports: `ImportError: cannot import name 'SendMessageSuccessResponse' from 'a2a.types'`. This makes `test_cs011_agent_contracts`, `test_cs011_015_live`, `test_cs015_schedule_workflow`, and the four `test_cs041_observability.BoundaryTests` **error at import** (collection failure), rather than skip. These passed during the CS-093 full-suite run (2026-11-23), so the package drifted since. Unrelated to CS-071 (that code is untouched by it).
 - **Impact:** A clean full-suite run reports import errors that are environmental, muddying real-regression signal; and the A2A transport may be broken against the pinned package.
 - **Acceptance criteria:**
   - Pin the `a2a` package to a version compatible with `agents/a2a_transport.py` (or adapt the import to the current API), declared in the subsystem requirements.
   - The named tests either pass against the pinned version or skip cleanly behind a documented capability gate when the optional dependency is absent — never error at import.
+
+### BUG-080 — CS-074: `app_employee` can self-approve its own time-off at the database level
+- **Feature:** [F72](./FEATURES.md) (CS-074) · **Priority:** P2 · **Size:** S · **Status:** 🐞 Open · **Type:** Defense-in-depth / privilege scope · **Found:** 2026-11-29 (Claude QA of CS-074)
+- **Root cause:** Migration `0032` grants `app_employee` `SELECT, INSERT, UPDATE` on `time_off_requests` with a self-scope RLS policy, so the employee role can `UPDATE` **any field of its own row** — including `SET status = 'approved'` — not only the intended `requested → cancelled` cancel. The gateway only ever exposes the cancel transition to employees (approval/denial runs under `app_rw` via the manager endpoints), so this is not reachable through the API, but the raw grant is broader than the intended transition.
+- **Impact:** An employee with a direct `app_employee` database session could approve (or otherwise mutate) their own leave, which the solver then honours as a hard day off — bypassing manager approval. Defense-in-depth gap, not an API-reachable exploit.
+- **Story:** As an operator, I want the employee role to be able to *cancel* but never *decide* its own time-off, enforced at the database, so a compromised or misused employee session cannot self-approve leave.
+- **Acceptance criteria:**
+  - The employee role cannot transition a request to `approved`/`denied`; only `requested → cancelled` is permitted for `app_employee` (enforce with a `BEFORE UPDATE` trigger that rejects a non-cancel transition for the employee role, or replace the raw `UPDATE` grant with a `SECURITY DEFINER` cancel function like `employee_remove_availability`).
+  - `decided_at`/`decided_by`/`decision_note` cannot be set by the employee role.
+  - A DB-gated regression proves an `app_employee` session that attempts `SET status='approved'` on its own request is rejected, while cancel still works and the manager (`app_rw`) path is unchanged.
+- **Outcome:** `requirements.txt` already pins `a2a-sdk[http-server]==0.3.26`, which satisfies the `google-adk[a2a]` 2.15.1 requirement of `a2a-sdk>=0.3.4,<2`. The environment had drifted to 1.3.1. Restored 0.3.26 and added `test/test_bug079_a2a_pin.py` to catch future drift.

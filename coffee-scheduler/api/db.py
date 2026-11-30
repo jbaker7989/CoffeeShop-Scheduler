@@ -6,6 +6,7 @@ switch to the appropriate app role inside a transaction through the shared RLS s
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import date
 from threading import Lock
 from uuid import UUID
@@ -18,6 +19,8 @@ from data_access.session import execute_statement, open_session_context
 
 from .availability import AvailabilityQuery, AvailabilityReplacement
 from .config import GATEWAY_DATABASE_URL
+from .schedule_edit import edit_assignment
+from .schedule_publish import preflight, publish, versions
 
 _STORE_COLUMNS = (
     "location_id",
@@ -105,6 +108,51 @@ class GatewayDatabase:
                 ).fetchall()
         return {"timezone": timezone, "shifts": shifts}
 
+    @contextmanager
+    def _publication_session(self, role: str, tenant_id: str, *, employee_id: int | None = None):
+        with self._pool_for_request().connection() as conn, conn.transaction():
+            open_session_context(conn, role=role, tenant_id=tenant_id, employee_id=employee_id)
+            yield conn
+
+    def fetch_employee_notifications(self, tenant_id: str, employee_id: int) -> list[dict]:
+        with (
+            self._publication_session("app_employee", tenant_id, employee_id=employee_id) as conn,
+            conn.cursor(row_factory=dict_row) as cursor,
+        ):
+            return execute_statement(cursor, """
+                SELECT id, schedule_id, version, location_id, week_start, created_at, read_at
+                FROM schedule_notifications
+                WHERE tenant_id = %s AND employee_id = %s
+                ORDER BY created_at DESC, id
+            """, (tenant_id, employee_id)).fetchall()
+
+    def mark_employee_notification_read(self, tenant_id: str, employee_id: int, notice_id: UUID) -> dict | None:
+        with (
+            self._publication_session("app_employee", tenant_id, employee_id=employee_id) as conn,
+            conn.cursor(row_factory=dict_row) as cursor,
+        ):
+            return execute_statement(cursor, """
+                UPDATE schedule_notifications SET read_at = COALESCE(read_at, clock_timestamp())
+                WHERE tenant_id = %s AND employee_id = %s AND id = %s
+                RETURNING id, schedule_id, version, location_id, week_start, created_at, read_at
+            """, (tenant_id, employee_id, notice_id)).fetchone()
+
+    def check_schedule_publication(self, tenant_id: str, schedule_id: UUID) -> dict:
+        with self._publication_session("app_ro", tenant_id) as conn:
+            return preflight(conn, tenant_id, schedule_id)
+
+    def publish_schedule(self, tenant_id: str, actor: str, schedule_id: UUID) -> dict:
+        with self._publication_session("app_rw", tenant_id) as conn:
+            return publish(conn, tenant_id, actor, schedule_id)
+
+    def edit_schedule_assignment(self, tenant_id: str, actor: str, schedule_id: UUID, revision: int, **edit) -> dict:
+        with self._publication_session("app_rw", tenant_id) as conn:
+            return edit_assignment(conn, tenant_id, actor, schedule_id, revision, **edit)
+
+    def fetch_schedule_versions(self, tenant_id: str, schedule_id: UUID, *, version: int | None = None) -> list[dict]:
+        with self._publication_session("app_ro", tenant_id) as conn:
+            return versions(conn, schedule_id, version=version)
+
     def fetch_employee_availability(self, tenant_id: str, employee_id: int, span: AvailabilityQuery) -> list[dict]:
         with self._pool_for_request().connection() as conn, conn.transaction():
             open_session_context(conn, role="app_employee", tenant_id=tenant_id, employee_id=employee_id)
@@ -163,6 +211,36 @@ class GatewayDatabase:
             raise AvailabilityConflict from exc
         return rows
 
+    def create_time_off(self, tenant_id, employee_id, create):
+        from . import time_off
+        with self._pool_for_request().connection() as conn, conn.transaction():
+            open_session_context(conn, role="app_employee", tenant_id=tenant_id, employee_id=employee_id)
+            return time_off.create_request(conn, employee_id, create.start_date, create.end_date, create.reason)
+
+    def list_own_time_off(self, tenant_id, employee_id):
+        from . import time_off
+        with self._pool_for_request().connection() as conn, conn.transaction():
+            open_session_context(conn, role="app_employee", tenant_id=tenant_id, employee_id=employee_id)
+            return time_off.list_own(conn, employee_id)
+
+    def cancel_time_off(self, tenant_id, employee_id, request_id):
+        from . import time_off
+        with self._pool_for_request().connection() as conn, conn.transaction():
+            open_session_context(conn, role="app_employee", tenant_id=tenant_id, employee_id=employee_id)
+            return time_off.cancel_own(conn, employee_id, request_id)
+
+    def list_time_off(self, tenant_id, status=None):
+        from . import time_off
+        with self._pool_for_request().connection() as conn, conn.transaction():
+            open_session_context(conn, role="app_ro", tenant_id=tenant_id)
+            return time_off.list_for_manager(conn, status)
+
+    def decide_time_off(self, tenant_id, actor, request_id, *, approve, note):
+        from . import time_off
+        with self._pool_for_request().connection() as conn, conn.transaction():
+            open_session_context(conn, role="app_rw", tenant_id=tenant_id)
+            return time_off.decide(conn, request_id, actor, approve=approve, note=note)
+
     def fetch_stores(self, tenant_id: str) -> list[dict]:
         """Return stores visible to the signed-in tenant under RLS."""
         with self._pool_for_request().connection() as conn, conn.transaction():
@@ -172,12 +250,15 @@ class GatewayDatabase:
             ).fetchall()
         return [dict(zip(_STORE_COLUMNS, row, strict=True)) for row in rows]
 
-    def fetch_schedule(self, tenant_id: str, *, location_id: int, week_start: date | None) -> dict:
-        """Read the live published roster and station definitions for one location."""
+    def fetch_schedule(
+        self, tenant_id: str, *, location_id: int, week_start: date | None, include_draft: bool = False,
+    ) -> dict:
+        """Read a roster and its stations, optionally preferring the latest manager draft."""
         with self._pool_for_request().connection() as conn, conn.transaction():
             open_session_context(conn, role="app_ro", tenant_id=tenant_id)
             with conn.cursor(row_factory=dict_row) as cursor:
-                rows = cursor.execute(
+                rows = execute_statement(
+                    cursor,
                     """
                     WITH week AS (
                         SELECT id AS tenant_id, timezone,
@@ -185,7 +266,7 @@ class GatewayDatabase:
                                    date_trunc('week', now() AT TIME ZONE timezone)::date) AS week_start
                         FROM tenants
                     )
-                    SELECT week.timezone, week.week_start, schedule.schedule_id, schedule.status,
+                    SELECT week.timezone, week.week_start, schedule.schedule_id, schedule.status, schedule.row_version,
                            shift.shift_id, shift.start_at, shift.end_at, shift.role, shift.station_id,
                            assignment.employee_id, assignment.is_meal_break_covered,
                            NULLIF(concat_ws(' ', employee.first_name, employee.last_name), '') AS employee_name
@@ -193,11 +274,12 @@ class GatewayDatabase:
                     LEFT JOIN stores AS store
                       ON store.tenant_id = week.tenant_id AND store.location_id = %s
                     LEFT JOIN LATERAL (
-                        SELECT schedule_id, status
+                        SELECT schedule_id, status, row_version
                         FROM schedules
                         WHERE tenant_id = store.tenant_id AND location_id = store.location_id
-                          AND week_start = week.week_start AND status = 'published'
-                        ORDER BY created_at DESC, schedule_id DESC LIMIT 1
+                          AND week_start = week.week_start AND deleted_at IS NULL
+                          AND (status = 'published' OR (%s AND status = 'draft'))
+                        ORDER BY (status = 'draft') DESC, created_at DESC, schedule_id DESC LIMIT 1
                     ) AS schedule ON true
                     LEFT JOIN shifts AS shift
                       ON shift.tenant_id = store.tenant_id AND shift.schedule_id = schedule.schedule_id
@@ -208,7 +290,7 @@ class GatewayDatabase:
                       ON employee.tenant_id = assignment.tenant_id AND employee.employee_id = assignment.employee_id
                     ORDER BY shift.start_at, shift.shift_id, assignment.employee_id
                     """,
-                    (week_start, location_id),
+                    (week_start, location_id, include_draft),
                 ).fetchall()
                 stations = cursor.execute(
                     """
@@ -219,22 +301,33 @@ class GatewayDatabase:
                     (location_id,),
                 ).fetchall()
 
-        metadata = ("timezone", "week_start", "schedule_id", "status")
+                employees = []
+                if rows and rows[0]["status"] == "draft":
+                    employees = execute_statement(cursor, """
+                        SELECT employee_id, NULLIF(concat_ws(' ', first_name, last_name), '') AS employee_name, role
+                        FROM employees WHERE tenant_id = app_current_tenant() AND deleted_at IS NULL
+                        ORDER BY last_name NULLS LAST, first_name NULLS LAST, employee_id
+                    """).fetchall()
+
+        metadata = ("timezone", "week_start", "schedule_id", "status", "row_version")
         roster = {key: rows[0][key] if rows else None for key in metadata}
         roster["shifts"] = [
-            {key: value for key, value in row.items() if key not in ("timezone", "week_start", "schedule_id")}
+            {key: value for key, value in row.items() if key not in ("timezone", "week_start", "schedule_id", "row_version")}
             for row in rows
             if row["employee_id"] is not None and row["start_at"] is not None and row["end_at"] is not None
         ]
         roster["stations"] = stations
+        if roster["status"] == "draft":
+            roster["employees"] = employees
         return roster
 
-    def fetch_shift_rule_evals(self, tenant_id: str, shift_id: UUID) -> list[dict]:
-        """Read evidence for a shift in a visible published schedule."""
+    def fetch_shift_rule_evals(self, tenant_id: str, shift_id: UUID, *, include_draft: bool = False) -> list[dict]:
+        """Read evidence for a shift in a visible schedule."""
         with self._pool_for_request().connection() as conn, conn.transaction():
             open_session_context(conn, role="app_ro", tenant_id=tenant_id)
             with conn.cursor(row_factory=dict_row) as cursor:
-                return cursor.execute(
+                return execute_statement(
+                    cursor,
                     """
                     SELECT log.rule_id, log.result, log.premium_cost_usd, log.notes AS reason, log.agent
                     FROM rule_eval_log AS log
@@ -243,8 +336,8 @@ class GatewayDatabase:
                       ON schedule.tenant_id = shift.tenant_id AND schedule.schedule_id = shift.schedule_id
                     JOIN stores AS store
                       ON store.tenant_id = schedule.tenant_id AND store.location_id = schedule.location_id
-                    WHERE log.shift_id = %s AND schedule.status = 'published'
+                    WHERE log.shift_id = %s AND (schedule.status = 'published' OR (%s AND schedule.status = 'draft'))
                     ORDER BY log.rule_id, log.evaluated_at, log.eval_id
                     """,
-                    (shift_id,),
+                    (shift_id, include_draft),
                 ).fetchall()

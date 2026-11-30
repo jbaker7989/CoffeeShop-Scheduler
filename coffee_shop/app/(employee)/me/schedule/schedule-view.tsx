@@ -23,11 +23,18 @@ function LoadedWeek({ tenantId, employeeId, weekStart }: ScheduleIdentity & { we
     : <p role="status" className="text-sm">Loading schedule…</p>;
 }
 
-export function ScheduleView({ identity, initialWeek }: { identity: ScheduleIdentity; initialWeek: string }) {
+export function ScheduleView({ identity, initialWeek, updatedWeeks }: {
+  identity: ScheduleIdentity; initialWeek: string; updatedWeeks: string[];
+}) {
   const [week, setWeek] = useState(initialWeek);
   return (
     <section className="space-y-4">
       <h1 className="text-2xl font-semibold">My schedule</h1>
+      {updatedWeeks.includes(week) && (
+        <p role="status" className="rounded-lg bg-[#e4eee0] px-4 py-3 text-sm text-[#284b2e]">
+          Schedule updated. New version published.
+        </p>
+      )}
       <nav aria-label="Schedule weeks" className="flex flex-wrap items-center gap-3">
         <button type="button" className={button} onClick={() => setWeek((current) => weekNav(current, -1))}>
           Previous week

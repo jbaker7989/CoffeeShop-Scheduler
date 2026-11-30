@@ -123,8 +123,8 @@ class ScheduleApi(unittest.TestCase):
         foreign = uuid4()
         with self.require_store_database() as conn, conn.transaction():
             conn.execute("INSERT INTO tenants (id, slug, name, status) VALUES (%s,'f31-test','F31 fixture','active')", (foreign,))
-            for tenant, locations in ((FIXTURE_TENANT, (LOCATION,)), (foreign, (LOCATION, LOCATION + 1))):
-                for location in locations:
+            for tenant in (FIXTURE_TENANT, foreign):
+                for location in (LOCATION, LOCATION + 1):
                     conn.execute("INSERT INTO stores (tenant_id, location_id) VALUES (%s,%s)", (tenant, location))
                 conn.execute("""
                     INSERT INTO employees (tenant_id, employee_id, first_name, last_name)
@@ -139,7 +139,7 @@ class ScheduleApi(unittest.TestCase):
             live_id, live_shift = self.insert_schedule(conn, FIXTURE_TENANT, "published")
             _, draft_shift = self.insert_schedule(conn, FIXTURE_TENANT, "draft")
             _, superseded_shift = self.insert_schedule(conn, FIXTURE_TENANT, "superseded")
-            _, deleted_shift = self.insert_schedule(conn, FIXTURE_TENANT, "published", deleted=True)
+            _, deleted_shift = self.insert_schedule(conn, FIXTURE_TENANT, "published", location=LOCATION + 1, deleted=True)
             _, foreign_shift = self.insert_schedule(conn, foreign, "published")
             self.insert_schedule(conn, foreign, "published", location=LOCATION + 1)
 
@@ -238,6 +238,11 @@ class ScheduleApi(unittest.TestCase):
                 "F31-bar", False,
             ))
             self.assertGreater(row[4], 0)
+            # spec: F74.ac2 — persisting a new draft leaves the current publication live.
+            draft_id = persist_schedule(conn, output, status="draft", **args)
+            self.assertEqual({live_id: "published", draft_id: "draft"}, dict(conn.execute("""
+                SELECT schedule_id, status FROM schedules WHERE schedule_id IN (%s, %s)
+            """, (live_id, draft_id))))
             raise Rollback()
 
 

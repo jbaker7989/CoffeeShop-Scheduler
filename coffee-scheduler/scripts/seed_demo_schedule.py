@@ -1,6 +1,7 @@
-"""Write one representative published week for the Maven demo tenant."""
+"""Write one representative week for the Maven demo tenant."""
 from __future__ import annotations
 
+import argparse
 import sys
 from datetime import date, timedelta
 from decimal import Decimal
@@ -18,7 +19,7 @@ WEEK_START = date(2026, 11, 23)
 MODEL_VERSION = "maven-demo-v1"
 
 
-def seed() -> None:
+def seed(*, status: str = "published") -> None:
     with tenant_session(role="app_rw", tenant_id=TENANT_ID) as conn:
         if conn.execute("SELECT slug FROM tenants").fetchone() != ("maven-demo",):
             raise ValueError("expected the seeded Maven demo tenant")
@@ -59,10 +60,12 @@ def seed() -> None:
         )
         schedule_id = persist_schedule(
             conn, output, tenant_id=TENANT_ID, location_id=location_id, week_start=WEEK_START,
-            status="published", solver_version=MODEL_VERSION,
+            status=status, solver_version=MODEL_VERSION,
         )
-    print(f"Published maven-demo schedule {schedule_id} for store {location_id}, week of {WEEK_START}.")
+    print(f"Saved maven-demo schedule {schedule_id} as {status} for store {location_id}, week of {WEEK_START}.")
 
 
 if __name__ == "__main__":
-    seed()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--draft", action="store_true", help="Save a reviewable draft alongside the live schedule.")
+    seed(status="draft" if parser.parse_args().draft else "published")

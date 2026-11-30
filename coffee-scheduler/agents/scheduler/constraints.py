@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from functools import cache
 from typing import Any
 from uuid import UUID
@@ -13,7 +13,8 @@ from zoneinfo import ZoneInfo
 
 from ortools.sat.python import cp_model
 
-from agents.scheduler.inputs import AvailabilityWindow, CoverageRuleInput, SolverInputs
+from agents.scheduler.coverage_policy import applies_to_store, coverage_headcount, hard_coverage_rules, peak_hours
+from agents.scheduler.inputs import AvailabilityWindow, SolverInputs
 from agents.scheduler.shifts import (
     RULE_MAX_CONSECUTIVE_DAYS,
     RULE_MIN_REST_HOURS,
@@ -64,36 +65,6 @@ class SchedulingModel:
     skipped_minimums: tuple[tuple[int, tuple[int, int]], ...]
 
 
-def _coverage_value(row: CoverageRuleInput) -> int:
-    try:
-        value = Decimal(row.value)
-    except (InvalidOperation, ValueError):
-        raise SolverModelError(f"coverage_rules rule {row.rule_id!r}: unparseable value {row.value!r}") from None
-    if not value.is_finite() or value < 0 or value != value.to_integral_value():
-        raise SolverModelError(f"coverage_rules rule {row.rule_id!r}: invalid headcount {row.value!r}")
-    return int(value)
-
-
-def _coverage_rules(inputs: SolverInputs, *terms: str) -> tuple[CoverageRuleInput, ...]:
-    terms = tuple(term.lower() for term in terms)
-    rows = [
-        row for row in inputs.coverage_rules
-        if all(term in " ".join((row.rule_id, row.description, row.basis)).lower() for term in terms)
-    ]
-    if not rows:
-        raise SolverModelError(f"coverage_rules rule {'/'.join(terms)!r}: missing")
-    for row in rows:
-        # FLAG rules are enabled by their presence and intentionally have no numeric value.
-        # In particular, the seeded COV-BREAK-RELIEF row is NULL/FLAG.
-        if row.unit != "FLAG":
-            _coverage_value(row)
-    return tuple(rows)
-
-
-def _applicable(row: CoverageRuleInput, location_id: int) -> bool:
-    return row.location_id is None or row.location_id == location_id
-
-
 def _slot_start(slot: ShiftSlot) -> datetime:
     minutes = int(slot.start_hour * 60)
     return datetime.combine(slot.day, time(minutes // 60, minutes % 60), ZoneInfo(CANONICAL_TZ))
@@ -128,18 +99,6 @@ def _available_minutes(
     return tuple(merged)
 
 
-def _peak_hours(inputs: SolverInputs, location_id: int, day) -> set[int]:
-    values: dict[int, Decimal] = {}
-    for record in inputs.demand.records:
-        local = record.forecast_hour.astimezone(ZoneInfo(CANONICAL_TZ))
-        if record.location_id == location_id and local.date() == day:
-            values[local.hour] = values.get(local.hour, Decimal()) + record.p70
-    if not values:
-        return set()
-    high = max(values.values())
-    return {hour for hour, value in values.items() if value == high}
-
-
 def build_model(
     inputs: SolverInputs,
     *,
@@ -170,8 +129,18 @@ def build_model(
         for employee in employees if employee.availability
         for day in calendar_days
     }
+    # Approved time-off removes the employee from every slot on a covered day (a hard exclusion).
+    time_off_days = {
+        (employee.employee_id, day)
+        for employee in employees
+        for period in employee.time_off
+        for day in calendar_days
+        if period.covers(day)
+    }
     # Keep the legacy model and variable order when no explicit dates apply.
     groups = (*GROUPS, "availability") if any(ranges is not None for ranges in availability_by_day.values()) else GROUPS
+    if time_off_days:
+        groups = (*groups, "time_off")
     assumptions = {name: model.NewBoolVar(f"assume_{name}") for name in groups}
     for name in groups:
         model.AddAssumption(assumptions[name])
@@ -197,18 +166,7 @@ def build_model(
                 model.Add(assign[(employee.employee_id, slot_index)] == 0).OnlyEnforceIf(assumptions["legality"])
 
     stores = {store.location_id: store for store in inputs.stores}
-    min_crew = _coverage_rules(inputs, "min", "crew")
-    key_holder = {}
-    for edge in ("OPEN", "CLOSE"):
-        rule_id = f"COV-KEYHOLDER-{edge}"
-        rules = tuple(rule for rule in inputs.coverage_rules if rule.rule_id == rule_id)
-        if len(rules) != 1:
-            raise SolverModelError(f"coverage_rules rule {rule_id!r}: expected one rule")
-        key_holder[edge] = rules[0]
-        _coverage_value(rules[0])
-    fpc = _coverage_rules(inputs, "fpc")
-    peak_skill = _coverage_rules(inputs, "peak", "skill")
-    break_relief = _coverage_rules(inputs, "break", "relief")
+    min_crew, key_holder, fpc, peak_skill, break_relief = hard_coverage_rules(inputs.coverage_rules)
     for slot in slots:
         if slot.location_id not in stores:
             raise SolverModelError(f"store {slot.location_id}: slot refers to unknown store")
@@ -237,7 +195,7 @@ def build_model(
                     (
                         rule
                         for rule in min_crew
-                        if _applicable(rule, store_id) and _coverage_value(rule) > 0
+                        if applies_to_store(rule, store_id) and coverage_headcount(rule) > 0
                     ),
                     None,
                 )
@@ -246,26 +204,26 @@ def build_model(
                         (
                             rule
                             for rule in break_relief
-                            if rule.unit != "FLAG" and _applicable(rule, store_id) and _coverage_value(rule) > 0
+                            if rule.unit != "FLAG" and applies_to_store(rule, store_id) and coverage_headcount(rule) > 0
                         ),
                         None,
                     )
                 if required_rule is None:
                     required_rule = next(
-                        (rule for rule in fpc if _applicable(rule, store_id) and _coverage_value(rule) > 0),
+                        (rule for rule in fpc if applies_to_store(rule, store_id) and coverage_headcount(rule) > 0),
                         None,
                     )
                 if required_rule is None:
                     required_rule = next(
                         (key_holder[edge] for edge, edge_hour in
                          (("OPEN", window.open_hour), ("CLOSE", window.close_hour - 1))
-                         if hour == edge_hour and _applicable(key_holder[edge], store_id)
-                         and _coverage_value(key_holder[edge]) > 0),
+                         if hour == edge_hour and applies_to_store(key_holder[edge], store_id)
+                         and coverage_headcount(key_holder[edge]) > 0),
                         None,
                     )
-                if required_rule is None and hour in _peak_hours(inputs, store_id, day):
+                if required_rule is None and hour in peak_hours(inputs.demand.records, store_id, day, zone=ZoneInfo(CANONICAL_TZ)):
                     required_rule = next(
-                        (rule for rule in peak_skill if _applicable(rule, store_id) and _coverage_value(rule) > 0),
+                        (rule for rule in peak_skill if applies_to_store(rule, store_id) and coverage_headcount(rule) > 0),
                         None,
                     )
                 if required_rule is not None:
@@ -279,31 +237,31 @@ def build_model(
                 if not slot_indices:
                     continue
                 for rule in min_crew:
-                    if _applicable(rule, store_id):
-                        model.Add(sum(vars_here) >= _coverage_value(rule)).OnlyEnforceIf(assumptions["coverage_min_crew"])
+                    if applies_to_store(rule, store_id):
+                        model.Add(sum(vars_here) >= coverage_headcount(rule)).OnlyEnforceIf(assumptions["coverage_min_crew"])
                 for rule in break_relief:
-                    if rule.unit != "FLAG" and _applicable(rule, store_id):
-                        model.Add(sum(vars_here) >= _coverage_value(rule)).OnlyEnforceIf(assumptions["coverage_break_relief"])
+                    if rule.unit != "FLAG" and applies_to_store(rule, store_id):
+                        model.Add(sum(vars_here) >= coverage_headcount(rule)).OnlyEnforceIf(assumptions["coverage_break_relief"])
                 model.Add(sum(vars_here) <= store.stations).OnlyEnforceIf(assumptions["station_capacity"])
                 model.Add(sum(vars_here) <= store.max_staff_on_floor).OnlyEnforceIf(assumptions["station_capacity"])
                 for rule in fpc:
-                    if not _applicable(rule, store_id):
+                    if not applies_to_store(rule, store_id):
                         continue
                     fpc_vars = [
                         assign[(employee.employee_id, slot_index)]
                         for employee in employees if employee.food_protection_cert
                         for slot_index in slot_indices
                     ]
-                    model.Add(sum(fpc_vars) >= _coverage_value(rule)).OnlyEnforceIf(assumptions["coverage_fpc"])
+                    model.Add(sum(fpc_vars) >= coverage_headcount(rule)).OnlyEnforceIf(assumptions["coverage_fpc"])
                 for rule in peak_skill:
-                    if not _applicable(rule, store_id) or hour not in _peak_hours(inputs, store_id, day):
+                    if not applies_to_store(rule, store_id) or hour not in peak_hours(inputs.demand.records, store_id, day, zone=ZoneInfo(CANONICAL_TZ)):
                         continue
                     skilled = [
                         assign[(employee.employee_id, slot_index)]
                         for employee in employees if employee.skill_level == 3
                         for slot_index in slot_indices
                     ]
-                    model.Add(sum(skilled) >= _coverage_value(rule)).OnlyEnforceIf(assumptions["coverage_peak_skill"])
+                    model.Add(sum(skilled) >= coverage_headcount(rule)).OnlyEnforceIf(assumptions["coverage_peak_skill"])
             for edge, hour in (("OPEN", window.open_hour), ("CLOSE", window.close_hour - 1)):
                 slot_indices = covering_by_hour[hour]
                 if not slot_indices:
@@ -314,8 +272,8 @@ def build_model(
                     for slot_index in slot_indices
                 ]
                 rule = key_holder[edge]
-                if _applicable(rule, store_id):
-                    model.Add(sum(key_vars) >= _coverage_value(rule)).OnlyEnforceIf(assumptions["coverage_key_holder"])
+                if applies_to_store(rule, store_id):
+                    model.Add(sum(key_vars) >= coverage_headcount(rule)).OnlyEnforceIf(assumptions["coverage_key_holder"])
 
     min_shift, max_shift = _shift_lengths(inputs)
     # Honour whatever the tenant's shift_rules say; `parse_rule_value` already fails closed on a
@@ -382,6 +340,8 @@ def build_model(
                 start, end = int(slot.start_hour * 60), int(slot.end_hour * 60)
                 if not any(lower <= start and end <= upper for lower, upper in ranges):
                     model.Add(var == 0).OnlyEnforceIf(assumptions["availability"])
+            if (employee.employee_id, slot.day) in time_off_days:
+                model.Add(var == 0).OnlyEnforceIf(assumptions["time_off"])
     return SchedulingModel(model, assign, assumptions, excluded, slots, index, premiums, full_weeks, tuple(skipped_minimums))
 
 
@@ -487,7 +447,7 @@ def legality_from_compliance(
             week_start=date.fromisocalendar(*workweek(day), 1),
         )
         evaluation: Evaluation = judge(snapshot_for(proposal), proposal)
-        binding = tuple((row.rule_id, row.reason) for row in evaluation.binding if row.result == "FAIL")
+        binding = tuple((row.rule_id, row.reason) for row in evaluation.hard_failures)
         premiums = tuple(
             (row.rule_id, row.premium_cost_usd or Decimal()) for row in evaluation.results if row.result == "PREMIUM"
         )

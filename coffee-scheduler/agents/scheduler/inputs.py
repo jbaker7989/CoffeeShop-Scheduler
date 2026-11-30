@@ -122,6 +122,17 @@ class AvailabilityWindow:
 
 
 @dataclass(frozen=True, slots=True)
+class TimeOffPeriod:
+    """An approved leave span (inclusive dates) that removes the employee from those days."""
+
+    start_date: date
+    end_date: date
+
+    def covers(self, day: date) -> bool:
+        return self.start_date <= day <= self.end_date
+
+
+@dataclass(frozen=True, slots=True)
 class EmployeeInput:
     employee_id: int
     role: str
@@ -141,6 +152,7 @@ class EmployeeInput:
     grade_band: str
     has_other_employer: bool
     availability: tuple[AvailabilityWindow, ...] = ()
+    time_off: tuple[TimeOffPeriod, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,7 +337,7 @@ def build_throughput(rows):
     return tuple(x for x in items if x.product_category != OVERHEAD_CATEGORY), overhead
 
 
-def build_employees(rows, availability_rows=()):
+def build_employees(rows, availability_rows=(), time_off_rows=()):
     availability = defaultdict(list)
     for row in availability_rows:
         availability[row["employee_id"]].append(
@@ -334,6 +346,9 @@ def build_employees(rows, availability_rows=()):
                 row["effective_from"], row["effective_to"],
             )
         )
+    time_off = defaultdict(list)
+    for row in time_off_rows:
+        time_off[row["employee_id"]].append(TimeOffPeriod(row["start_date"], row["end_date"]))
     result = []
     for r in _unique("employees", rows, "employee_id"):
         key = int(r["employee_id"])
@@ -362,6 +377,7 @@ def build_employees(rows, availability_rows=()):
                 str(r["grade_band"]),
                 bool(r["has_other_employer"]),
                 tuple(availability[key]),
+                tuple(time_off[key]),
             )
         )
     return tuple(result)
@@ -442,6 +458,16 @@ def load_employees(conn, *, target_window: tuple[date, date]):
             """,
             (target_window[1], target_window[0]),
         ).fetchall()
+        time_off = execute_statement(
+            cursor,
+            """
+            SELECT employee_id, start_date, end_date
+            FROM time_off_requests
+            WHERE status = 'approved' AND start_date <= %s AND end_date >= %s
+            ORDER BY employee_id, start_date
+            """,
+            (target_window[1], target_window[0]),
+        ).fetchall()
     return build_employees(
         _rows(
             conn,
@@ -449,6 +475,7 @@ def load_employees(conn, *, target_window: tuple[date, date]):
             "employee_id, role, skill_level, home_location_id, cross_location_eligible, is_key_holder, cash_authorised, food_protection_cert, hourly_rate, availability_persona, min_hours_week, max_hours_week, dob, is_enrolled, school_calendar_id, grade_band, has_other_employer",
         ),
         availability,
+        time_off,
     )
 
 

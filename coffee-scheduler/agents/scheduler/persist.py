@@ -8,7 +8,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from compliance import engine
-from data_access.session import open_session_context
+from data_access.session import execute_statement, open_session_context
 from data_access.soft_delete import soft_delete
 
 from .runner import ScheduleOutput
@@ -27,13 +27,18 @@ def persist_schedule(
     conn, output: ScheduleOutput, *, tenant_id: str | UUID, location_id: int,
     week_start: date, status: str = "published", solver_version: str,
 ) -> UUID:
-    """Replace the live schedule for this store/week inside a scoped write transaction."""
+    """Persist a draft or replace a legacy demo publication in a scoped transaction."""
+    if status not in {"draft", "published"}:
+        raise ValueError("schedule persistence requires draft or published status")
     tenant_id = str(UUID(str(tenant_id)))
     with conn.transaction():
         prior_role, prior_tenant = conn.execute(
             "SELECT current_setting('role'), current_setting('app.tenant_id', true)"
         ).fetchone()
         open_session_context(conn, role="app_rw", tenant_id=tenant_id)
+        if status == "published":
+            week_key = f"schedule-week:{tenant_id}:{week_start.isoformat()}"
+            execute_statement(conn, "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (week_key,))
         # A stable lock also serializes the first insert when there is no prior row to lock.
         key = f"schedule:{tenant_id}:{location_id}:{week_start.isoformat()}"
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (key,))
@@ -58,9 +63,10 @@ def persist_schedule(
             shifts.append((shift, start, end))
 
         prior_ids = [
-            row[0] for row in conn.execute(
+            row[0] for row in execute_statement(
+                conn,
                 "UPDATE schedules SET status = 'superseded' WHERE location_id = %s AND week_start = %s "
-                "AND deleted_at IS NULL RETURNING schedule_id", (location_id, week_start),
+                "AND status = %s RETURNING schedule_id", (location_id, week_start, status),
             )
         ]
         if prior_ids:

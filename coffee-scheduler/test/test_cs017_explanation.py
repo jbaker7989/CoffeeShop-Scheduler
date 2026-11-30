@@ -167,18 +167,20 @@ class EvidenceDatabase(unittest.TestCase):
         except psycopg.OperationalError as exc:
             self.skipTest(f"local PostgreSQL unavailable ({type(exc).__name__})")
 
-    def insert_shift(self, conn, tenant, *, with_log):
+    def insert_shift(self, conn, tenant, *, with_log, week="2026-03-02", shift_day="2026-03-03"):
         location = 193017
         schedule_id = uuid4()
         shift_id = uuid4()
+        # One live published schedule per (location, week) (CS-078 schedules_one_publication),
+        # so distinct published schedules for the same location must use different weeks.
         conn.execute("""
             INSERT INTO schedules (tenant_id, schedule_id, location_id, week_start, status)
-            VALUES (%s,%s,%s,'2026-03-02','published')
-            """, (tenant, schedule_id, location))
+            VALUES (%s,%s,%s,%s,'published')
+            """, (tenant, schedule_id, location, week))
         conn.execute("""
             INSERT INTO shifts (tenant_id, shift_id, schedule_id, location_id, start_at, end_at, role)
-            VALUES (%s,%s,%s,%s,'2026-03-03T14:00Z','2026-03-03T18:00Z','Barista')
-            """, (tenant, shift_id, schedule_id, location))
+            VALUES (%s,%s,%s,%s,%s::date + time '14:00',%s::date + time '18:00','Barista')
+            """, (tenant, shift_id, schedule_id, location, shift_day, shift_day))
         conn.execute("""
             INSERT INTO shift_assignments (tenant_id, shift_id, employee_id)
             VALUES (%s,%s,%s)
@@ -212,7 +214,8 @@ class EvidenceDatabase(unittest.TestCase):
                         VALUES (%s,193017,'Barista','1990-01-01',25,false,true)
                         """, (tenant,))
                 logged = self.insert_shift(conn, FIXTURE_TENANT, with_log=True)
-                pending = self.insert_shift(conn, FIXTURE_TENANT, with_log=False)
+                pending = self.insert_shift(conn, FIXTURE_TENANT, with_log=False,
+                                            week="2026-03-09", shift_day="2026-03-10")
                 hidden = self.insert_shift(conn, foreign, with_log=True)
                 with conn.transaction(force_rollback=True):
                     open_session_context(conn, role="app_ro", tenant_id=FIXTURE_TENANT)
