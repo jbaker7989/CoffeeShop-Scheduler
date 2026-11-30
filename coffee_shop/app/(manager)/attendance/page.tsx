@@ -1,6 +1,7 @@
 import { fetchGateway } from "../../auth-session";
-import { attendancePath, type AttendanceBoard } from "../../attendance-api";
+import { attendancePath, type AttendanceBoard, type CoverRequestList } from "../../attendance-api";
 import { BoardDetails } from "./board-details";
+import { CoverRequests } from "./cover-requests";
 
 type Store = { location_id: number; store_location: string | null };
 
@@ -8,9 +9,12 @@ export default async function AttendancePage({ searchParams }: {
   searchParams: Promise<{ day?: string; store?: string }>;
 }) {
   const { day, store } = await searchParams;
-  const [attendance, locations] = await Promise.all([fetchGateway(attendancePath(day, store)), fetchGateway("/stores")]);
+  const [attendance, locations, cover] = await Promise.all([
+    fetchGateway(attendancePath(day, store)), fetchGateway("/stores"), fetchGateway("/attendance/cover-requests"),
+  ]);
   const board: AttendanceBoard | null = attendance.ok ? await attendance.json() : null;
   const stores: Store[] = locations.ok ? (await locations.json()).stores : [];
+  const coverRequests: CoverRequestList | null = cover.ok ? await cover.json() : null;
   return (
     <section className="space-y-5 rounded-2xl border border-[#dbe0d6] bg-white p-5 sm:p-7">
       <h1 className="text-2xl font-semibold">Attendance</h1>
@@ -34,6 +38,7 @@ export default async function AttendancePage({ searchParams }: {
       </form>
       {!locations.ok && <p role="alert">Unable to load the store list.</p>}
       {board ? <BoardDetails board={board} /> : <p role="alert">Unable to load attendance.</p>}
+      {coverRequests ? <CoverRequests data={coverRequests} /> : <p role="alert">Unable to load cover requests.</p>}
     </section>
   );
 }

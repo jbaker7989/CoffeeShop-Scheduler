@@ -885,6 +885,24 @@
         "upgrade|DB|op.execute|fdee7d349e2d03fdd611": 1
       }
     },
+    "db/migrations/versions/0035_cs076_no_show.py": {
+      "owner": "Data Platform",
+      "reason": "Deployment-time cover request schema, row-level security, and audit migration.",
+      "sites": {
+        "downgrade|DB|op.execute|20740348c8839b7dd900": 1,
+        "downgrade|DB|op.execute|ab4fec79efc63f4bcf1c": 1,
+        "upgrade|DB|op.execute|16e0ecbbb2d469b9d5b1": 1,
+        "upgrade|DB|op.execute|1810a7c37568ca676233": 1,
+        "upgrade|DB|op.execute|31b7f060f101647cd36a": 1,
+        "upgrade|DB|op.execute|34d08c0f6500c21867db": 1,
+        "upgrade|DB|op.execute|55b62515aaba07749f97": 1,
+        "upgrade|DB|op.execute|5c6f8ce5c21bdc6692a1": 1,
+        "upgrade|DB|op.execute|6eadce667dbd191e1c74": 1,
+        "upgrade|DB|op.execute|e0814e7cb1205678b272": 1,
+        "upgrade|DB|op.execute|f0cb753871e41f28f137": 1,
+        "upgrade|DB|op.execute|f560e89c66573fca4ea0": 1
+      }
+    },
     "db/partition_migrations.py": {
       "owner": "Data Platform",
       "reason": "Existing database operations in deployment or offline maintenance tooling.",

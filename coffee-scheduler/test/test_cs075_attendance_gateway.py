@@ -97,5 +97,28 @@ def test_correction_rejects_naive_timestamp():
     storage.correct_punch.assert_not_called()
 
 
+# spec: F73.ac10
+# spec: F73.ac13
+@pytest.mark.parametrize("role,status", [
+    ("owner", 200), ("manager", 200), ("staff", 403), ("read_only", 403),
+])
+def test_no_show_gateway_enforces_manager_role_and_uses_principal_tenant(role, status):
+    client, storage = make_client(role, 11 if role == "staff" else None)
+    storage.evaluate_no_shows.return_value = {"detected": 1, "resolved": 0}
+    storage.fetch_cover_requests.return_value = {
+        "requests": [{"id": str(REQUEST), "status": "open"}], "truncated": False, "timezone": "UTC",
+    }
+    evaluated = client.post("/attendance/evaluate-no-shows", json={"tenant_id": str(uuid4())})
+    listed = client.get("/attendance/cover-requests", params={"tenant_id": str(uuid4())})
+    assert evaluated.status_code == listed.status_code == status
+    if status == 200:
+        storage.evaluate_no_shows.assert_called_once_with(TENANT)
+        storage.fetch_cover_requests.assert_called_once_with(TENANT)
+        assert evaluated.json() == storage.evaluate_no_shows.return_value
+        assert listed.json() == storage.fetch_cover_requests.return_value
+    else:
+        assert storage.mock_calls == []
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))

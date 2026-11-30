@@ -263,15 +263,15 @@ def correct(conn, shift_id: UUID, actor: str, body: CorrectionRequest) -> dict:
     raise AttendanceError(404, "Punch was not found for this shift.")
 
 
-_MANAGER_SHIFTS = """
-    SELECT sh.shift_id, a.employee_id, sh.location_id, sh.start_at, sh.end_at
+PUBLISHED_ASSIGNMENTS = """
+    SELECT a.tenant_id, sh.shift_id, a.employee_id, sh.location_id, sh.start_at, sh.end_at
     FROM shift_assignments a
     JOIN shifts sh USING (tenant_id, shift_id)
     JOIN schedules s USING (tenant_id, schedule_id)
     WHERE a.tenant_id = public.app_current_tenant()
       AND s.status = 'published' AND s.deleted_at IS NULL
       AND a.deleted_at IS NULL AND sh.deleted_at IS NULL
-      AND sh.start_at >= %s AND sh.start_at < %s AND sh.end_at > sh.start_at
+      AND sh.end_at > sh.start_at
       AND NOT EXISTS (
           SELECT 1 FROM schedules newer
           WHERE newer.tenant_id = s.tenant_id
@@ -280,6 +280,12 @@ _MANAGER_SHIFTS = """
             AND newer.status = 'published' AND newer.deleted_at IS NULL
             AND (newer.created_at, newer.schedule_id) > (s.created_at, s.schedule_id)
       )
+"""
+
+_MANAGER_SHIFTS = f"""
+    SELECT shift_id, employee_id, location_id, start_at, end_at
+    FROM ({PUBLISHED_ASSIGNMENTS}) published
+    WHERE start_at >= %s AND start_at < %s
 """
 
 _EMPLOYEE_SHIFTS = """

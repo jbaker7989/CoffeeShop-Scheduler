@@ -7,7 +7,7 @@ switch to the appropriate app role inside a transaction through the shared RLS s
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import date
+from datetime import UTC, date, datetime
 from threading import Lock
 from uuid import UUID
 
@@ -264,6 +264,19 @@ class GatewayDatabase:
 
         with self._publication_session("app_rw", tenant_id) as conn:
             return correct(conn, shift_id, actor, body)
+
+    def evaluate_no_shows(self, tenant_id):
+        from .no_show import configured_grace_minutes, evaluate
+
+        grace = configured_grace_minutes()
+        with self._publication_session("app_rw", tenant_id) as conn:
+            return evaluate(conn, datetime.now(UTC), grace)
+
+    def fetch_cover_requests(self, tenant_id):
+        from .no_show import list_cover_requests
+
+        with self._publication_session("app_ro", tenant_id) as conn:
+            return list_cover_requests(conn)
 
     def fetch_stores(self, tenant_id: str) -> list[dict]:
         """Return stores visible to the signed-in tenant under RLS."""

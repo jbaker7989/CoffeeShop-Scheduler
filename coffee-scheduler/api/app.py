@@ -576,6 +576,14 @@ def create_app(
     ) -> dict:
         return attendance_call(availability_database.fetch_attendance, principal.tenant_id, store, day)
 
+    @app.post("/attendance/evaluate-no-shows")
+    def evaluate_no_shows(principal: Principal = Depends(schedule_manager)) -> dict:
+        return attendance_call(availability_database.evaluate_no_shows, principal.tenant_id)
+
+    @app.get("/attendance/cover-requests")
+    def cover_requests(principal: Principal = Depends(schedule_manager)) -> dict:
+        return attendance_call(availability_database.fetch_cover_requests, principal.tenant_id)
+
     @app.post("/attendance/{shift_id}/correct")
     def correct_punch(
         shift_id: UUID, body: CorrectionRequest, principal: Principal = Depends(schedule_manager),

@@ -115,3 +115,24 @@ test("punch and correction controls use same-origin scoped requests", async (t) 
     }],
   ]);
 });
+
+// spec: F73.ac10
+// spec: F73.ac12
+test("manager cover list shows who needs cover and why another request was resolved", async () => {
+  const { CoverRequests } = await import("../app/(manager)/attendance/cover-requests.tsx");
+  const request = {
+    id: "request-a", employee_id: 11, first_name: "Avery", last_name: "Test",
+    location_id: 3, start_at: "2027-04-06T02:00:00Z", status: "open" as const, resolution: null,
+  };
+  const markup = renderToStaticMarkup(createElement(CoverRequests, {
+    data: {
+      timezone, truncated: false, requests: [
+        request,
+        { ...request, id: "request-b", employee_id: 12, first_name: "Morgan",
+          status: "resolved", resolution: "late_clock_in" },
+      ],
+    },
+  }));
+  assert.match(markup, /Avery Test.*Store #3.*Apr 5.*10:00.*PM EDT.*Cover needed/);
+  assert.match(markup, /Morgan Test.*Resolved.*Late clock-in/);
+});

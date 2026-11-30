@@ -81,3 +81,16 @@ export function attendancePath(day?: string, store?: string) {
   if (store) params.set("store", store);
   return "/attendance" + (params.size ? `?${params}` : "");
 }
+
+export type CoverRequest = {
+  id: string;
+  employee_id: number;
+  first_name: string | null;
+  last_name: string | null;
+  location_id: number | null;
+  start_at: string;
+  status: "open" | "resolved" | "cancelled";
+  resolution: string | null;
+};
+
+export type CoverRequestList = { requests: CoverRequest[]; timezone: string; truncated: boolean };
