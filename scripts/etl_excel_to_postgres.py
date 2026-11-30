@@ -3,9 +3,7 @@
 Run: python3 scripts/etl_excel_to_postgres.py --database-url "$DATABASE_URL"
 """
 import argparse
-import datetime as dt
 import json
-import math
 import re
 import uuid
 from dataclasses import dataclass
@@ -14,7 +12,6 @@ from pathlib import Path
 import pandas as pd
 import psycopg
 from psycopg.types.range import Range
-
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATA = ROOT / "data"
@@ -180,7 +177,8 @@ def read_snapshot(data_dir=DEFAULT_DATA, include_pii=False):
     for sheet, table in (("Holiday_Calendar", "holidays"), ("Labor_Rules", "labor_rules"), ("Consent_Waivers", "consent_waivers")):
         source = rows(rules, sheet)
         for r in source:
-            if "employee_id" in r: r["employee_id"] = employee_id(r["employee_id"])
+            if "employee_id" in r:
+                r["employee_id"] = employee_id(r["employee_id"])
             if table == "labor_rules" and isinstance(r.get("value_time"), str) and not re.fullmatch(r"\d{1,2}:\d{2}(:\d{2})?", r["value_time"]):
                 r["value_text"] = r.get("value_text") or r["value_time"]
                 r["value_time"] = None
@@ -199,10 +197,12 @@ def read_snapshot(data_dir=DEFAULT_DATA, include_pii=False):
     t["weather_daily"] = with_tenant([{k: v for k, v in r.items() if k not in {"day_of_week", "store_location"}} for r in rows(weather, "Daily_Sales_Weather")])
     if include_pii:
         pii = data_dir / "private" / "coffee_shop_staff_pii.xlsx"
-        if not pii.exists(): raise ETLValidationError("--include-pii requested but private PII workbook is missing")
+        if not pii.exists():
+            raise ETLValidationError("--include-pii requested but private PII workbook is missing")
         t["employee_pii"] = with_tenant([rename(r, {"employee_id":"employee_id", "ssn":"ssn", "line1-address":"line1",
             "line2-address":"line2", "city-address":"city", "state-address":"state", "zipcode-address":"zipcode"}) for r in rows(pii, "Staff_PII")])
-        for r in t["employee_pii"]: r["employee_id"] = employee_id(r["employee_id"])
+        for r in t["employee_pii"]:
+            r["employee_id"] = employee_id(r["employee_id"])
     snapshot = Snapshot(t)
     validate_snapshot(snapshot)
     return snapshot
@@ -214,17 +214,22 @@ def validate_snapshot(snapshot):
         seen = set()
         for row in snapshot.tables[table]:
             key = tuple(row.get(k) for k in keys)
-            if any(v is None for v in key): raise ETLValidationError(f"{table} has missing key {keys}")
-            if key in seen: raise ETLValidationError(f"{table} has duplicate natural key {key}")
+            if any(v is None for v in key):
+                raise ETLValidationError(f"{table} has missing key {keys}")
+            if key in seen:
+                raise ETLValidationError(f"{table} has duplicate natural key {key}")
             seen.add(key)
     for rule in snapshot.tables["labor_rules"]:
-        if not rule.get("rule_id"): raise ETLValidationError("labor_rules has missing rule_id")
+        if not rule.get("rule_id"):
+            raise ETLValidationError("labor_rules has missing rule_id")
     stores = {r["location_id"] for r in snapshot.tables["stores"]}
     for tx in snapshot.tables["transactions"]:
-        if tx["store_id"] not in stores: raise ETLValidationError(f"transactions has invalid store_id {tx['store_id']}")
+        if tx["store_id"] not in stores:
+            raise ETLValidationError(f"transactions has invalid store_id {tx['store_id']}")
     categories = {r["product_category"] for r in snapshot.tables["product_taxonomy"]}
     throughput = {r["product_category"] for r in snapshot.tables["throughput_standards"] if not str(r["product_category"]).startswith("(per transaction")}
-    if categories != throughput: raise ETLValidationError(f"taxonomy/throughput category mismatch: {categories ^ throughput}")
+    if categories != throughput:
+        raise ETLValidationError(f"taxonomy/throughput category mismatch: {categories ^ throughput}")
 
 
 def columns(rows):
@@ -255,7 +260,8 @@ def copy_stage(cur, table, data):
     cur.execute(f"CREATE TEMP TABLE {ident(stage)} (LIKE {ident(table)} INCLUDING DEFAULTS) ON COMMIT DROP")
     if data:
         with cur.copy(f"COPY {ident(stage)} ({', '.join(ident(c) for c in cols)}) FROM STDIN") as copy:
-            for row in data: copy.write_row([row.get(c) for c in cols])
+            for row in data:
+                copy.write_row([row.get(c) for c in cols])
     return stage, cols
 
 
@@ -276,30 +282,49 @@ def target_count(cur, table, tenant_id):
 def load_snapshot(database_url, tenant_slug, data_dir=DEFAULT_DATA, include_pii=False, dry_run=False):
     snapshot = read_snapshot(data_dir, include_pii)
     source_counts = {table: len(rows) for table, rows in snapshot.tables.items()}
-    with psycopg.connect(database_url) as conn:
-        with conn.cursor() as cur:
-            tenant = cur.execute("SELECT id FROM tenants WHERE slug=%s", (tenant_slug,)).fetchone()
-            if not tenant: raise ETLValidationError(f"unknown tenant slug {tenant_slug!r}")
-            tenant_id = tenant[0]
-            for table, data in snapshot.tables.items():
-                if table != "weather_codes":
-                    for row in data: row["tenant_id"] = tenant_id
-            stages = {}
-            load_order = [table for table in LOAD_ORDER if table in snapshot.tables]
-            for table in load_order:
-                data = snapshot.tables[table]
-                stages[table] = copy_stage(cur, table, data)
-                upsert(cur, table, *stages[table])
-            for table in reversed(tables_to_prune(load_order)):
-                stage, _ = stages[table]; keys = KEYS[table]
-                joins = " AND ".join(f"s.{ident(k)}=t.{ident(k)}" for k in keys)
-                scope = "TRUE" if table == "weather_codes" else "t.tenant_id=%s"
-                cur.execute(f"DELETE FROM {ident(table)} t WHERE {scope} AND NOT EXISTS (SELECT 1 FROM {ident(stage)} s WHERE {joins})", (() if table == "weather_codes" else (tenant_id,)))
-            counts = {table: target_count(cur, table, tenant_id) for table in snapshot.tables}
-            anomalies = [f"{t}: source={source_counts[t]} target={counts[t]}" for t in counts if source_counts[t] != counts[t]]
-            if anomalies: raise ETLValidationError("; ".join(anomalies))
-            if dry_run: conn.rollback()
-            return LoadReport(source_counts, counts, anomalies)
+    with psycopg.connect(database_url) as conn, conn.cursor() as cur:
+        tenant = cur.execute("SELECT id FROM tenants WHERE slug=%s", (tenant_slug,)).fetchone()
+        if not tenant:
+            raise ETLValidationError(f"unknown tenant slug {tenant_slug!r}")
+        tenant_id = tenant[0]
+        for table, data in snapshot.tables.items():
+            if table != "weather_codes":
+                for row in data:
+                    row["tenant_id"] = tenant_id
+        stages = {}
+        load_order = [table for table in LOAD_ORDER if table in snapshot.tables]
+        for table in load_order:
+            data = snapshot.tables[table]
+            stages[table] = copy_stage(cur, table, data)
+            upsert(cur, table, *stages[table])
+        for table in reversed(tables_to_prune(load_order)):
+            stage, _ = stages[table]
+            keys = KEYS[table]
+            joins = " AND ".join(f"s.{ident(k)}=t.{ident(k)}" for k in keys)
+            scope = "TRUE" if table == "weather_codes" else "t.tenant_id=%s"
+            cur.execute(f"DELETE FROM {ident(table)} t WHERE {scope} AND NOT EXISTS (SELECT 1 FROM {ident(stage)} s WHERE {joins})", (() if table == "weather_codes" else (tenant_id,)))
+
+        # Match migration 0036 for a fresh seed. A dated credential takes precedence over the legacy flag.
+        # This derived target has no source sheet and is kept outside snapshot pruning and count reconciliation.
+        cur.execute("""
+            INSERT INTO employee_credentials (tenant_id, employee_id, credential_type, valid_from, valid_to)
+            SELECT e.tenant_id, e.employee_id, 'food_protection', DATE '0001-01-01', NULL
+            FROM employees e
+            WHERE e.tenant_id = %s AND e.food_protection_cert IS TRUE
+              AND NOT EXISTS (
+                  SELECT 1 FROM employee_credentials c
+                  WHERE (c.tenant_id, c.employee_id) = (e.tenant_id, e.employee_id)
+                    AND c.credential_type = 'food_protection'
+              )
+            ON CONFLICT ON CONSTRAINT employee_credentials_no_overlap DO NOTHING
+        """, (tenant_id,))
+        counts = {table: target_count(cur, table, tenant_id) for table in snapshot.tables}
+        anomalies = [f"{t}: source={source_counts[t]} target={counts[t]}" for t in counts if source_counts[t] != counts[t]]
+        if anomalies:
+            raise ETLValidationError("; ".join(anomalies))
+        if dry_run:
+            conn.rollback()
+        return LoadReport(source_counts, counts, anomalies)
 
 
 def main():
@@ -314,7 +339,8 @@ def main():
     report = load_snapshot(args.database_url, args.tenant_slug, args.data_dir, args.include_pii, args.dry_run)
     output = {"source_counts": report.source_counts, "target_counts": report.target_counts, "anomalies": report.anomalies}
     print(json.dumps(output, default=str, sort_keys=True))
-    if args.report_json: args.report_json.write_text(json.dumps(output, default=str, indent=2, sort_keys=True) + "\n")
+    if args.report_json:
+        args.report_json.write_text(json.dumps(output, default=str, indent=2, sort_keys=True) + "\n")
 
 
 if __name__ == "__main__":

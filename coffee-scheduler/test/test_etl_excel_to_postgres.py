@@ -8,10 +8,11 @@ import importlib.util
 import os
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 
+import psycopg
 from openpyxl import Workbook
-
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "data"
@@ -75,12 +76,32 @@ class ExcelToPostgresSpecifications(unittest.TestCase):
             self.assertIsNone(validity.upper)
 
     # spec: F44.ac2
+    # spec: F77.ac6
     @unittest.skipUnless(os.environ.get("DATABASE_URL"), "DATABASE_URL required for PostgreSQL integration")
     def test_second_load_is_an_identical_snapshot(self):
         etl = load_etl()
-        first = etl.load_snapshot(os.environ["DATABASE_URL"], "maven-demo", DATA)
-        second = etl.load_snapshot(os.environ["DATABASE_URL"], "maven-demo", DATA)
+        dsn = os.environ["DATABASE_URL"]
+        first = etl.load_snapshot(dsn, "maven-demo", DATA)
+        with psycopg.connect(dsn) as conn:
+            certified = conn.execute("""
+                SELECT employee_id FROM employees
+                WHERE tenant_id = (SELECT id FROM tenants WHERE slug = %s) AND food_protection_cert IS TRUE
+                ORDER BY employee_id
+            """, ("maven-demo",)).fetchall()
+            statement = """
+                SELECT employee_id, valid_from, valid_to, id FROM employee_credentials
+                WHERE tenant_id = (SELECT id FROM tenants WHERE slug = %s) AND credential_type = 'food_protection'
+                ORDER BY employee_id, valid_from
+            """
+            credentials = conn.execute(statement, ("maven-demo",)).fetchall()
+            self.assertTrue(certified)
+            self.assertEqual([row[:3] for row in credentials], [
+                (employee_id, date.min, None) for (employee_id,) in certified
+            ])
+            second = etl.load_snapshot(dsn, "maven-demo", DATA)
+            self.assertEqual(conn.execute(statement, ("maven-demo",)).fetchall(), credentials)
         self.assertEqual(first.target_counts, second.target_counts)
+        self.assertNotIn("employee_credentials", second.source_counts)
         self.assertEqual(second.anomalies, [])
 
     # spec: F44.ac3
