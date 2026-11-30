@@ -25,6 +25,8 @@ export default async function EmployeeLayout({ children }: { children: ReactNode
               {unread}<span className="sr-only"> unread</span>
             </span>}
           </Link>
+          <Link className="underline" href="/clock">Time clock</Link>
+          <Link className="underline" href="/timesheet">Timesheet</Link>
           <Link className="underline" href="/availability">Availability</Link>
           <Link className="underline" href="/me">Profile</Link>
         </nav>

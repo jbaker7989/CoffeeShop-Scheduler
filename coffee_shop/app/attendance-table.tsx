@@ -1,0 +1,45 @@
+import type { ReactNode } from "react";
+import type { Variance } from "./attendance-api";
+
+const cell = "whitespace-nowrap px-3 py-2 text-left";
+const minutes = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+
+export function AttendanceTable({ rows, employee, details }: {
+  rows: Variance[];
+  employee?: (id: number) => string;
+  details: (row: Variance) => ReactNode;
+}) {
+  if (!rows.length) return <p>No attendance for this period.</p>;
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full divide-y divide-[#dbe0d6] text-sm">
+        <thead>
+          <tr>
+            {employee && <th className={cell} scope="col">Employee</th>}
+            {["Date", "Store", "Scheduled", "Actual", "Variance", "Late", "Early leave", "Overtime", "Punches"].map(
+              (label) => <th className={cell} key={label} scope="col">{label}</th>,
+            )}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-[#dbe0d6]">
+          {rows.map((row) => (
+            <tr key={`${row.employee_id}:${row.day}:${row.location_id}`} className="align-top">
+              {employee && <td className={cell}>{employee(row.employee_id)}</td>}
+              <th scope="row" className={cell}>{row.day}</th>
+              <td className={cell}>{row.location_id === null ? "Unassigned" : `Store #${row.location_id}`}</td>
+              {[row.scheduled_minutes, row.actual_minutes, row.variance_minutes, row.late_minutes,
+                row.early_leave_minutes, row.overtime_minutes].map((value, index) => (
+                <td className={cell} key={index}>{value === null ? "—" : `${minutes.format(value)} min`}</td>
+              ))}
+              <td className="px-3 py-2">
+                {row.unscheduled && <p className="text-amber-900">Unscheduled</p>}
+                {row.incomplete && <p className="text-amber-900">Incomplete punches</p>}
+                {details(row)}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}

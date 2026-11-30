@@ -855,6 +855,36 @@
         "upgrade|DB|op.execute|dc4dd84705aa7359a54e": 1
       }
     },
+    "db/migrations/versions/0034_cs075_time_entries.py": {
+      "owner": "Data Platform",
+      "reason": "Deployment-time attendance schema, row-level security, and audit migration.",
+      "sites": {
+        "downgrade|DB|op.execute|14f2d372e309d9896000": 1,
+        "downgrade|DB|op.execute|63499d4ce2552b1d18e7": 1,
+        "downgrade|DB|op.execute|aa7c5fa22bb5007df765": 1,
+        "downgrade|DB|op.execute|f285820ec7b9a0b1085f": 1,
+        "upgrade|DB|op.execute|1a0239779d5eb03f89f3": 1,
+        "upgrade|DB|op.execute|2823e8b28ad297f10cb2": 1,
+        "upgrade|DB|op.execute|32cdb8f14cfe789506f2": 1,
+        "upgrade|DB|op.execute|473226209eba83af057f": 1,
+        "upgrade|DB|op.execute|5dc64f0cce905d4654ce": 1,
+        "upgrade|DB|op.execute|627e523e907ebbe172b4": 1,
+        "upgrade|DB|op.execute|68071e378344a194ba7c": 1,
+        "upgrade|DB|op.execute|7166e8bc3635c39b7c42": 1,
+        "upgrade|DB|op.execute|71b54a71413636118d0f": 1,
+        "upgrade|DB|op.execute|7b14fa289f1fc06099d5": 1,
+        "upgrade|DB|op.execute|9b79d8f44e079a51e823": 1,
+        "upgrade|DB|op.execute|a190c6a2707bf86131de": 1,
+        "upgrade|DB|op.execute|c1deac53c740ec7b549f": 1,
+        "upgrade|DB|op.execute|da2bc6130cffb31e1dbc": 1,
+        "upgrade|DB|op.execute|de73ef5a36ea0e05e3f4": 1,
+        "upgrade|DB|op.execute|e15a4ce3d082713f7c16": 1,
+        "upgrade|DB|op.execute|f0de7efeb109329f4937": 1,
+        "upgrade|DB|op.execute|f66f3ed5cacd2068b627": 1,
+        "upgrade|DB|op.execute|f7d050d6d1da870d4f4b": 1,
+        "upgrade|DB|op.execute|fdee7d349e2d03fdd611": 1
+      }
+    },
     "db/partition_migrations.py": {
       "owner": "Data Platform",
       "reason": "Existing database operations in deployment or offline maintenance tooling.",

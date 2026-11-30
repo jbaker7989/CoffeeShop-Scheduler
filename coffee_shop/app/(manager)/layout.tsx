@@ -19,6 +19,9 @@ export default async function ManagerLayout({ children }: { children: ReactNode 
             <a className="rounded-md px-2.5 py-1.5 text-sm font-medium text-[#284b2e] hover:bg-[#eff4eb]" href="/schedule">
               Schedule
             </a>
+            <a className="rounded-md px-2.5 py-1.5 text-sm font-medium text-[#284b2e] hover:bg-[#eff4eb]" href="/attendance">
+              Attendance
+            </a>
             {["Rules", "Forecast"].map((label) => (
               <span className="rounded-md px-2.5 py-1.5 text-sm text-[#778176]" key={label}>{label}</span>
             ))}
