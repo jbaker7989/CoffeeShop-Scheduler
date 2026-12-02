@@ -58,7 +58,7 @@ TENANT_TABLES = [
     "cost_targets", "throughput_standards", "demand_adjustments", "product_taxonomy",
     "calibration_log", "employees", "employee_availability", "labor_rules", "consent_waivers", "events", "schedules",
     "schedule_versions", "schedule_notifications", "time_off_requests", "time_entries", "shift_cover_requests",
-    "employee_credentials",
+    "employee_credentials", "open_shift_postings",
     "shifts", "shift_assignments", "forecasts", "rule_eval_log", "transactions",
     "weather_hourly", "weather_daily", "employee_pii", "langgraph_checkpoints", "schedule_draft_runs",
     "tenant_users", "auth_refresh_tokens", "auth_revoked_tokens", "auth_password_reset_tokens",

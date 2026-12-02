@@ -412,7 +412,7 @@ class SpreadBehaviorUnverified(unittest.TestCase):
     """spec: F19.ac6 — the engine prices a spread premium, but NY-SPREAD-10H stays VERIFY.
 
     These document the current behavior; the row is NOT promoted because wage_floor is an unscoped
-    max across rules, _hours is rounded/DST-sensitive, and the per-workday premium identity is
+    max across rules and the per-workday premium identity is
     unresolved (see the evidence matrix). Promotion-discipline (ac4) asserts the VERIFY status.
     """
 
@@ -439,6 +439,22 @@ class SpreadBehaviorUnverified(unittest.TestCase):
             snapshot=_snapshot([self._rule()]),
         )
         self.assertEqual(got.results[0].result, "PASS")
+
+    # spec: F19.ac6 — the strict boundary uses elapsed seconds and survives DST changes.
+    def test_spread_uses_exact_elapsed_time(self):
+        cases = (
+            (_at(2026, 11, 18, 8, 0), _at(2026, 11, 18, 18, 0, 1), "PREMIUM"),
+            (_at(2026, 11, 18, 8, 0), _at(2026, 11, 18, 17, 59, 59), "PASS"),
+            (_at(2026, 11, 1, 0, 0), _at(2026, 11, 1, 9, 30), "PREMIUM"),
+            (_at(2026, 3, 8, 0, 0), _at(2026, 3, 8, 10, 30), "PASS"),
+        )
+        for start, end, expected in cases:
+            with self.subTest(start=start, end=end):
+                got = evaluate(
+                    _proposal(start_at=start, end_at=end, week_start=start.date()),
+                    snapshot=_snapshot([self._rule()]),
+                )
+                self.assertEqual(got.results[0].result, expected)
 
 
 class PromotionDiscipline(unittest.TestCase):
