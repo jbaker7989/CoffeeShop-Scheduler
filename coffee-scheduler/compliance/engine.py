@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
 
@@ -45,6 +45,12 @@ ROLES = frozenset({"Barista", "Register", "Shift lead"})
 WEEKLY_METRICS = frozenset({
     "hours_per_week", "hours_per_day", "days_per_week", "span_hours", "rest_hours_between_shifts",
 })
+# Specific statutory rules a generic consent waiver may NEVER suppress, so the protection is invariant
+# to a stale `waivable_by_consent=TRUE` field on an un-upgraded row. NYC Admin Code 20-1231 owes the
+# clopening pay regardless of written consent, so consent cannot flip its rest-rule FAIL to a "waived"
+# PASS. Scoped by rule_id, NOT by metric: a company rest-hours *policy* rule may still be consent-
+# waivable, so only the statutory clopening rule is listed here.
+NON_WAIVABLE_BY_CONSENT_RULES = frozenset({"NYC-FWW-CLOPEN"})
 LAW_ID = re.compile(r"\b[A-Z]{2,}(?:-[A-Z0-9]+)+\b")
 FLAG = re.compile(r"^([A-Za-z_]+)=(TRUE|FALSE)$", re.I)
 CLOCK = re.compile(r"(\d{1,2}:\d{2})")
@@ -112,6 +118,12 @@ class Proposal:
     shift_id: str | None = None
     schedule_id: str | None = None
     employer_id: str | None = None
+    # Typed protected-leave applicability from the owning call-out/leave workflow (NYC ESSTA covers
+    # safe AND sick AND prenatal leave). True = this absence is protected leave; False = ordinary
+    # (non-protected) change; None = unknown. Kept free of the sensitive cause on purpose — the engine
+    # never needs, stores, or emits why the leave is protected, only that it is. Appended LAST so legacy
+    # positional Proposal callers (e.g. labor_compliance/service.py) cannot shift into it.
+    protected_leave: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -316,7 +328,7 @@ def judge(snapshot: Snapshot, proposal: Proposal) -> Evaluation:
     results = []
     for rule in sorted(applicable, key=lambda item: (item.rule_id, item.effective_from)):
         waiver = _waiver(rule, snapshot.waivers, proposal.employee_id, shift_day)
-        if waiver and rule.waivable_by_consent:
+        if waiver and rule.waivable_by_consent and rule.rule_id not in NON_WAIVABLE_BY_CONSENT_RULES:
             results.append(_result(rule, "PASS", None, f"{rule.rule_id} waived by {waiver.waiver_id}", waiver.waiver_id))
             continue
         results.append(_judge_rule(rule, snapshot, proposal, zone, shift_day))
@@ -527,8 +539,25 @@ def _judge_rule(rule, snapshot, proposal, zone, shift_day) -> RuleResult:
         cost = _money(paid * snapshot.employee.hourly_rate)
         return _result(rule, "PREMIUM", cost, f"{rule.rule_id} call-in pay {paid}h x rate", None, rule.value_num)
     if key == ("process", "", "PROCESS"):
+        # Employer may not require the employee to find cover as a condition of protected leave.
+        # When cover IS required (the enforcement hazard), the applicability facts must be known and
+        # consistent or we fail closed — we never silently skip the protection. A voluntary swap
+        # (cover not required) is not a violation. The reason text is category-neutral: no cause.
+        ctx = _essta_context(proposal)
         if proposal.requires_employee_to_find_cover:
-            return _result(rule, "FAIL", None, f"{rule.rule_id} sick employee cannot be required to find cover", None)
+            if ctx == "contradictory":
+                raise ComplianceConfigError(
+                    f"{rule.rule_id} contradictory leave facts: protected_leave is False but the call-out "
+                    f"reason is a protected category; refusing to decide"
+                )
+            if ctx == "unknown":
+                raise ComplianceUnavailable(
+                    f"{rule.rule_id} cannot confirm protected-leave applicability while cover is required; "
+                    f"refusing to skip the protection"
+                )
+            if ctx == "protected":
+                return _result(rule, "FAIL", None, f"{rule.rule_id} employee on protected leave cannot be required to find cover", None)
+            return _result(rule, "PASS", None, f"{rule.rule_id} ordinary non-protected change; finding cover may be required", None)
         return _result(rule, "PASS", None, f"{rule.rule_id} cover search stays with the agent", None)
     if key == ("certified_staff_on_site", ">=", "HEADCOUNT"):
         holders = [member for member in proposal.crew or [] if member.food_protection_cert]
@@ -600,13 +629,16 @@ def _meal(rule, proposal, zone) -> RuleResult:
     end = proposal.end_at.astimezone(zone)
     text = _norm(rule.value_text)
     consequence = _norm(rule.consequence)
-    length = _hours(proposal.start_at, proposal.end_at)
+    # Exact elapsed hours for the ">6 hours" trigger: _hours rounds to 0.01h, which could let a
+    # shift one second past six hours round down to 6.00 and miss the meal requirement. The trigger
+    # must read "more than six hours" literally (CS-021 audit).
+    length = _elapsed_hours(proposal.start_at, proposal.end_at)
     if text.startswith("start "):
         window = _clock_span(text)
         triggered = (length > 6 if ">6" in consequence else True) and _in_wrap(start.time(), window)
         if not triggered:
             return _result(rule, "PASS", None, f"{rule.rule_id} meal condition not met", None, rule.value_num)
-        ok = _midway_break(proposal, zone, rule.value_num) if "midway" in consequence else _break_minutes(proposal) >= rule.value_num
+        ok = _midway_break(proposal, rule.value_num) if "midway" in consequence else _break_minutes(proposal) >= rule.value_num
         return _result(rule, "PASS" if ok else "FAIL", None, f"{rule.rule_id} break_minutes bound >= {rule.value_num}", None, rule.value_num)
     window = _clock_span(text)
     before = re.search(r"before (\d{1,2}:\d{2}) to after (\d{1,2}:\d{2})", consequence)
@@ -619,9 +651,9 @@ def _meal(rule, proposal, zone) -> RuleResult:
         triggered = _spans(start, end, window) and (length > 6 if ">6" in consequence else True)
     if not triggered:
         return _result(rule, "PASS", None, f"{rule.rule_id} meal condition not met", None, rule.value_num)
-    inside = _break_minutes_inside(proposal, zone, window)
+    inside = _longest_break_in_window(proposal, zone, window)
     ok = inside >= rule.value_num
-    return _result(rule, "PASS" if ok else "FAIL", None, f"{rule.rule_id} break inside window {inside} bound >= {rule.value_num}", None, rule.value_num)
+    return _result(rule, "PASS" if ok else "FAIL", None, f"{rule.rule_id} longest contiguous break inside window {inside} bound >= {rule.value_num}", None, rule.value_num)
 
 
 def _permitted_roles(rule) -> frozenset[str]:
@@ -735,10 +767,35 @@ def _trigger_ok(rule, proposal) -> bool:
     if key == ("hours_paid_min", ">=", "HOURS"):
         return proposal.sent_home
     if key == ("process", "", "PROCESS"):
-        return proposal.call_out_reason == "sick"
+        # Applicable when the employer requires finding cover (the hazard — then facts are checked and
+        # fail closed in the handler) OR the absence is clearly protected leave (then it PASSes). An
+        # ordinary schedule with no cover condition and no protected leave stays out of scope.
+        return bool(proposal.requires_employee_to_find_cover) or _essta_context(proposal) == "protected"
     if key == ("premium_amount", "", "USD"):
         return proposal.schedule_change
     return True
+
+
+def _essta_context(proposal) -> str:
+    """Classify NYC-ESSTA no-replacement applicability: protected / ordinary / unknown / contradictory.
+
+    `protected_leave` is the owning call-out/leave workflow's typed, cause-free signal (True protected,
+    False ordinary, None unknown). The legacy `call_out_reason == "sick"` path is preserved as a
+    protected signal. The sensitive cause is never inspected beyond the sick/safe category. Real
+    booleans are required: a non-bool `protected_leave` or `requires_employee_to_find_cover` is a
+    configuration error, not a truthy coercion.
+    """
+    if not isinstance(proposal.requires_employee_to_find_cover, bool):
+        raise ComplianceConfigError("requires_employee_to_find_cover must be a real bool")
+    pl = proposal.protected_leave
+    if pl is not None and not isinstance(pl, bool):
+        raise ComplianceConfigError("protected_leave must be a real bool or None")
+    legacy_protected = proposal.call_out_reason == "sick"  # legacy sick reason = protected leave
+    if pl is True:
+        return "protected"
+    if pl is False:
+        return "contradictory" if legacy_protected else "ordinary"
+    return "protected" if legacy_protected else "unknown"
 
 
 def _in_force(rule, day) -> bool:
@@ -855,6 +912,21 @@ def _hours(start, end) -> Decimal:
     return (Decimal((end - start).total_seconds()) / Decimal(3600)).quantize(Decimal("0.01"))
 
 
+def _elapsed_hours(start, end) -> Decimal:
+    """Exact elapsed hours (no rounding), for boundary triggers like s162's "more than six hours".
+
+    Computed from UTC instants: subtracting two aware datetimes that share one ZoneInfo uses WALL time
+    (Python ignores the common tzinfo), so a fall-back day's 00:00->06:00 would read 6h instead of the
+    true 7h. Converting to UTC first yields real elapsed time across any DST transition (CS-021 audit).
+    """
+    return Decimal((_utc(end) - _utc(start)).total_seconds()) / Decimal(3600)
+
+
+def _utc(dt) -> datetime:
+    """The real instant, as a UTC datetime — the basis for every elapsed-time / clip / midpoint math."""
+    return dt.astimezone(UTC)
+
+
 def _money(amount) -> Decimal:
     return Decimal(amount).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
@@ -945,27 +1017,53 @@ def _break_minutes(proposal) -> Decimal:
     return _break_hours(proposal) * 60
 
 
-def _midway_break(proposal, zone, required) -> bool:
-    start = proposal.start_at.astimezone(zone)
-    end = proposal.end_at.astimezone(zone)
-    mid = start + (end - start) / 2
-    return any(
-        item.start.astimezone(zone) <= mid <= item.end.astimezone(zone)
-        and _hours(item.start, item.end) * 60 >= required
-        for item in proposal.breaks
-    )
+def _midway_break(proposal, required) -> bool:
+    """A single break of at least `required` minutes that covers the shift's temporal midpoint.
 
-
-def _break_minutes_inside(proposal, zone, window) -> Decimal:
-    total = Decimal(0)
+    CS-021 hardening: duration is exact elapsed time (seconds included) clipped to the shift span,
+    so a break that runs past clock-out earns no credit for the overflow and a break entirely
+    outside the shift cannot pass; the midpoint test uses the same clipped interval. s162(4)'s
+    "at a time midway" is read strictly as covering the midpoint — this engine does not widen it
+    to "near" the midpoint, which is why NY-MEAL-EARLY-LATE-START stays VERIFY (that placement
+    latitude is an unsettled statutory edge, not ours to invent). All math is on UTC instants, so a
+    shift or break spanning a DST transition measures real elapsed time, not wall time (CS-021 audit).
+    """
+    shift_start = _utc(proposal.start_at)
+    shift_end = _utc(proposal.end_at)
+    mid = shift_start + (shift_end - shift_start) / 2
     for item in proposal.breaks:
-        start = item.start.astimezone(zone)
-        end = item.end.astimezone(zone)
-        begin = max(_minutes(start.time()), window[0])
-        finish = min(_minutes(end.time()) + (1440 if end.date() > start.date() else 0), window[1])
-        if finish > begin:
-            total += (Decimal(finish - begin) / Decimal(60))
-    return total
+        lo = max(_utc(item.start), shift_start)
+        hi = min(_utc(item.end), shift_end)
+        if lo <= mid <= hi and Decimal((hi - lo).total_seconds()) / Decimal(60) >= required:
+            return True
+    return False
+
+
+def _longest_break_in_window(proposal, zone, window) -> Decimal:
+    """Longest SINGLE contiguous break overlapping the clock `window`, in exact minutes.
+
+    s162(2)/(3) require one meal period of a minimum length, not a sum of scraps: two 10-minute
+    breaks are not a 20-minute meal, so this returns the maximum of the per-break clipped durations,
+    never their total. Each break is clipped to the intersection of (the window on the shift's local
+    start date) and (the proposal's own shift span), so overlapping or duplicated break rows cannot
+    inflate the result, a break on another local date (an overnight fold) contributes nothing, and a
+    break reaching outside the shift earns no credit for the overflow. The configured clock window is
+    materialized in LOCAL time (17:00-19:00 is a wall-clock window) and then every interval is reduced
+    to UTC instants, so clipping and duration are real elapsed time across a DST transition and a
+    19-minute-59-second break cannot round up to 20 minutes (CS-021 audit).
+    """
+    local_midnight = proposal.start_at.astimezone(zone).replace(hour=0, minute=0, second=0, microsecond=0)
+    win_start = _utc(local_midnight + timedelta(minutes=window[0]))
+    win_end = _utc(local_midnight + timedelta(minutes=window[1]))
+    shift_start = _utc(proposal.start_at)
+    shift_end = _utc(proposal.end_at)
+    best = Decimal(0)
+    for item in proposal.breaks:
+        lo = max(_utc(item.start), win_start, shift_start)
+        hi = min(_utc(item.end), win_end, shift_end)
+        if hi > lo:
+            best = max(best, Decimal((hi - lo).total_seconds()) / Decimal(60))
+    return best
 
 
 def _day_bounds(proposal, zone, day):
