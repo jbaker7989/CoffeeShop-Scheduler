@@ -378,12 +378,12 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 ### CS-021e — NY-SPREAD-10H workday grouping, scoped floor, premium identity
 - **Feature:** [F10](./FEATURES.md)/[F19](./FEATURES.md) · **Priority:** P1 · **Size:** M · **Status:** Open · **Owner area:** Labor Compliance (engine + snapshot loading)
 - **Dependency:** a defined applicable workday with authoritative spans grouped by employee and workday; basic-minimum-rate selection by jurisdiction/establishment/effective date instead of `max()` of every stored `rate>=` floor; a downstream one-premium-per-workday obligation identity.
-- **Reproduction:** `_read_snapshot` sets `wage_floor = max(...)` of every `rate>=` rule (no date/jurisdiction scope); `_hours` rounds on wall time; `_span_hours` does not group/dedup by workday, so split shifts and repeated proposals can mis-price or double-count the premium.
+- **Reproduction:** `_read_snapshot` sets `wage_floor = max(...)` of every `rate>=` rule (no date/jurisdiction scope), and spread is not grouped and deduplicated by workday. Tests now cover the exact elapsed-time threshold and DST in both directions.
 - **Acceptance tests:** exactly 10h vs one second over; split shifts incl. unpaid gaps; fall/spring DST; midnight/week boundary; stale/future/foreign rate rows ignored; ambiguous/missing floor fails closed; duplicate evaluation idempotent; employee serving two sites.
 
 ### CS-021f — NY-MEAL-EARLY-LATE-START confirm §162(4) midway latitude
 - **Feature:** [F19](./FEATURES.md) · **Priority:** P1 · **Size:** S · **Status:** Open · **Owner area:** Labor Compliance (evidence)
-- **Dependency:** authoritative NY DOL **LS443** guidance text on how much latitude "at a time midway between the beginning and end" allows (the retrieved excerpts did not quote the timing-flexibility wording). Engine handling is already DST-safe, exact-second, clipped to shift, and covers the midpoint strictly.
+- **Dependency:** a supported interpretation of midway placement and exception evidence. The [NY DOL LS443 guidance](https://forms.labor.ny.gov/WP/LS443.pdf) restates the placement requirement without a numeric tolerance and describes shorter-period and single-worker cases. Engine handling is already DST-safe, exact-second, clipped to shift, and covers the midpoint strictly.
 - **Reproduction:** the engine requires one break to cover the exact midpoint; without sourced latitude this is a **bounded, stricter-than-required interpretation**, so the row stays `VERIFY` (promotion would rest on an unsourced interpretation of an ambiguous edge).
 - **Acceptance tests:** exactly 6h and 1s over; 13:00/06:00 start boundaries; next-day and DST transitions; multiple fragments; adjacent noon/evening obligations; out-of-shift breaks; once LS443 latitude is sourced, a break within the sourced tolerance passes and outside it fails.
 
@@ -1119,7 +1119,8 @@ prerequisites for others (F73 actuals feed F78 payroll and F80 MLOps; F72 availa
 
 ### CS-079 — Open-shift post + atomic claim with legality gate
 - **Feature:** [F75](./FEATURES.md) · **Priority:** P2 · **Size:** M
-- **Status:** Not started · **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Status:** In progress · **Developer:** Codex · **Duration:** ~3d (initial estimate)
+- **Delivered in candidate:** Manager vacancy creation, posting, and tenant-scoped staff listing. Solver-originated vacancies, eligibility, claiming, approval and versioned publication remain open.
 - **Description:** Post unfilled shifts; eligible staff claim them, legally.
 - **Detailed specifications:**
   - Managers/solver post **open shifts**; a claim is allowed only if the employee passes F10 legality + coverage for that specific shift, else refused with the citing rule.

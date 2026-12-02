@@ -19,6 +19,7 @@ from data_access.session import execute_statement, open_session_context
 
 from .availability import AvailabilityQuery, AvailabilityReplacement
 from .config import GATEWAY_DATABASE_URL
+from .open_shifts import OpenShiftCreate, OpenShiftPost, create_open_shift, list_open_shifts, post_open_shift
 from .schedule_edit import edit_assignment
 from .schedule_publish import preflight, publish, versions
 
@@ -136,6 +137,18 @@ class GatewayDatabase:
                 WHERE tenant_id = %s AND employee_id = %s AND id = %s
                 RETURNING id, schedule_id, version, location_id, week_start, created_at, read_at
             """, (tenant_id, employee_id, notice_id)).fetchone()
+
+    def create_open_shift(self, tenant_id: str, actor: str, schedule_id: UUID, payload: OpenShiftCreate) -> dict:
+        with self._publication_session("app_rw", tenant_id) as conn:
+            return create_open_shift(conn, tenant_id, actor, schedule_id, payload)
+
+    def post_open_shift(self, tenant_id: str, actor: str, shift_id: UUID, payload: OpenShiftPost) -> dict:
+        with self._publication_session("app_rw", tenant_id) as conn:
+            return post_open_shift(conn, tenant_id, actor, shift_id, payload)
+
+    def fetch_open_shifts(self, tenant_id: str, employee_id: int) -> list[dict]:
+        with self._publication_session("app_employee", tenant_id, employee_id=employee_id) as conn:
+            return list_open_shifts(conn)
 
     def check_schedule_publication(self, tenant_id: str, schedule_id: UUID) -> dict:
         with self._publication_session("app_ro", tenant_id) as conn:

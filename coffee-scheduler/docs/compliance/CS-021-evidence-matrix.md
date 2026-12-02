@@ -29,7 +29,7 @@ enforces the counts and statuses.
 | Rule | Decision | Why |
 | --- | --- | --- |
 | `NY-MEAL-EVENING` | **VERIFIED** | Source (s162(3)) complete; engine fixed to require one contiguous, clipped, exact-second ≥20-min break. |
-| `NY-SPREAD-10H` | VERIFY (blocked) | Source confirmed; premium unsubstantiated (unscoped wage floor, rounded/DST hours, workday dedup). |
+| `NY-SPREAD-10H` | VERIFY (blocked) | Source confirmed; premium unsubstantiated (unscoped wage floor and workday dedup). |
 | `NY-MEAL-EARLY-LATE-START` | VERIFY (blocked) | Source confirmed; "at a time midway" placement latitude is an unsettled edge not to be invented. |
 | `NY-CALLIN-HOSP` | VERIFY (blocked) | Engine models only the single-shift 3h floor at the regular rate. |
 | `FED-MINOR-1415-OCCUPATION` | VERIFY (blocked) | Role→duty mapping is a contested, conservative assumption. |
@@ -78,8 +78,7 @@ enforces the counts and statuses.
   minimum wage**, applicable to **all** restaurant/all-year-hotel employees **regardless of pay rate**.
 - **Engine coverage gap (why it stays VERIFY):** the premium is **not substantiated**. (1) `_read_snapshot`
   derives `wage_floor` as the **unscoped max** of every `rate >=` rule — no effective-date or jurisdiction
-  filter, so a future-dated or foreign minimum could set the premium. (2) `_hours` rounds to 0.01h on wall
-  time (DST-sensitive). (3) The **one-premium-per-employee-per-workday** span identity (dedup across split
+  filter, so a future-dated or foreign minimum could set the premium. (2) The **one-premium-per-employee-per-workday** span identity (dedup across split
   shifts within a workday) is unresolved. Closing these needs a supported workday definition + a
   date/scope-correct basic-minimum floor + tests. **Blocker.** (Current behavior documented by `::SpreadBehaviorUnverified`, AC6.)
 

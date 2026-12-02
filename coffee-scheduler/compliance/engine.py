@@ -15,6 +15,8 @@ from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
 
+from .supervision import Supervision
+
 AGENT = "labor-compliance-agent"
 FEDERAL = "US-FED"
 RESULTS = frozenset({"PASS", "FAIL", "PREMIUM", "WARN"})
@@ -50,6 +52,10 @@ WEEKLY_METRICS = frozenset({
 # clopening pay regardless of written consent, so consent cannot flip its rest-rule FAIL to a "waived"
 # PASS. Scoped by rule_id, NOT by metric: a company rest-hours *policy* rule may still be consent-
 # waivable, so only the statutory clopening rule is listed here.
+# Future verified profiles must supply supervision evidence. The seeded workbook still uses the
+# legacy crew-headcount metric, whose supported vocabulary is pinned independently.
+SUPERVISION_VOCABULARY = ("supervising_certified_staff_on_site", ">=", "HEADCOUNT")
+EVALUABLE_VOCABULARY = SUPPORTED | {SUPERVISION_VOCABULARY}
 NON_WAIVABLE_BY_CONSENT_RULES = frozenset({"NYC-FWW-CLOPEN"})
 LAW_ID = re.compile(r"\b[A-Z]{2,}(?:-[A-Z0-9]+)+\b")
 FLAG = re.compile(r"^([A-Za-z_]+)=(TRUE|FALSE)$", re.I)
@@ -245,13 +251,13 @@ def vocab_key(metric, operator, unit) -> tuple[str, str, str]:
 
 def evaluate(proposal: Proposal, *, snapshot: Snapshot | None = None, persist: bool = False,
              clock: datetime | None = None, dsn: str | None = None, log: MemoryLog | None = None,
-             conn=None) -> Evaluation:
+             conn=None, supervision: Supervision | None = None) -> Evaluation:
     if proposal.breaks is None:
         raise ComplianceConfigError("breaks is required; pass [] when no break is scheduled")
     _validate_proposal_times(proposal)
     if snapshot is None:
         snapshot = load_snapshot(proposal, dsn=dsn) if conn is None else load_scoped_snapshot(conn, proposal)
-    evaluation = judge(snapshot, proposal)
+    evaluation = judge(snapshot, proposal, supervision=supervision)
     if persist:
         when = clock or datetime.now(ZoneInfo("UTC"))
         if conn is not None:
@@ -283,7 +289,9 @@ def reconcile_coverage(rules, coverage_rows) -> None:
                 )
 
 
-def judge(snapshot: Snapshot, proposal: Proposal) -> Evaluation:
+def judge(
+    snapshot: Snapshot, proposal: Proposal, *, supervision: Supervision | None = None,
+) -> Evaluation:
     if not snapshot.timezone or not snapshot.rules:
         raise ComplianceUnavailable("no timezone or no rules; refusing to treat the shift as legal")
     # Vocabulary must be understood before person-specific filters can hide a
@@ -293,7 +301,7 @@ def judge(snapshot: Snapshot, proposal: Proposal) -> Evaluation:
         rule.rule_id for rule in snapshot.rules
         if _in_force(rule, shift_day)
         and _jurisdiction_ok(rule, snapshot.jurisdictions)
-        and vocab_key(rule.metric, rule.operator, rule.unit) not in SUPPORTED
+        and vocab_key(rule.metric, rule.operator, rule.unit) not in EVALUABLE_VOCABULARY
     ]
     if unknown:
         raise ComplianceConfigError(f"unsupported rule vocabulary: {unknown}")
@@ -328,10 +336,14 @@ def judge(snapshot: Snapshot, proposal: Proposal) -> Evaluation:
     results = []
     for rule in sorted(applicable, key=lambda item: (item.rule_id, item.effective_from)):
         waiver = _waiver(rule, snapshot.waivers, proposal.employee_id, shift_day)
-        if waiver and rule.waivable_by_consent and rule.rule_id not in NON_WAIVABLE_BY_CONSENT_RULES:
+        if (
+            waiver and rule.waivable_by_consent
+            and rule.rule_id not in NON_WAIVABLE_BY_CONSENT_RULES
+            and rule.metric != SUPERVISION_VOCABULARY[0]
+        ):
             results.append(_result(rule, "PASS", None, f"{rule.rule_id} waived by {waiver.waiver_id}", waiver.waiver_id))
             continue
-        results.append(_judge_rule(rule, snapshot, proposal, zone, shift_day))
+        results.append(_judge_rule(rule, snapshot, proposal, zone, shift_day, supervision))
     return Evaluation(
         results=tuple(results),
         binding=tuple(_binding(results)),
@@ -527,7 +539,7 @@ def _validate_span_times(start, end, label) -> None:
         raise ComplianceConfigError(f"{label}.end must be after {label}.start")
 
 
-def _judge_rule(rule, snapshot, proposal, zone, shift_day) -> RuleResult:
+def _judge_rule(rule, snapshot, proposal, zone, shift_day, supervision: Supervision | None) -> RuleResult:
     key = vocab_key(rule.metric, rule.operator, rule.unit)
     if key == ("role_eligibility", "", "ROLE"):
         return _role_eligibility(rule, proposal)
@@ -559,6 +571,19 @@ def _judge_rule(rule, snapshot, proposal, zone, shift_day) -> RuleResult:
                 return _result(rule, "FAIL", None, f"{rule.rule_id} employee on protected leave cannot be required to find cover", None)
             return _result(rule, "PASS", None, f"{rule.rule_id} ordinary non-protected change; finding cover may be required", None)
         return _result(rule, "PASS", None, f"{rule.rule_id} cover search stays with the agent", None)
+    if key == SUPERVISION_VOCABULARY:
+        if supervision is None or not supervision.covers(
+            proposal.tenant_id, proposal.location_id, proposal.start_at, proposal.end_at,
+        ):
+            raise ComplianceUnavailable(f"{rule.rule_id} requires scoped supervisor and operating evidence")
+        minimum = rule.value_num
+        if minimum is None or not minimum.is_finite() or minimum <= 0 or minimum != minimum.to_integral_value():
+            raise ComplianceConfigError(f"{rule.rule_id} requires a positive integer supervisor count")
+        gap = supervision.first_gap(int(minimum))
+        if gap is not None:
+            reason = f"{rule.rule_id} supervisor coverage gap [{gap.start.isoformat()}, {gap.end.isoformat()})"
+            return _result(rule, "FAIL", None, reason, None, minimum)
+        return _result(rule, "PASS", None, f"{rule.rule_id} supervisor coverage is continuous", None, minimum)
     if key == ("certified_staff_on_site", ">=", "HEADCOUNT"):
         holders = [member for member in proposal.crew or [] if member.food_protection_cert]
         ok = len(holders) >= rule.value_num
@@ -989,12 +1014,12 @@ def _span_hours(proposal, zone, day) -> Decimal:
         start = span.start.astimezone(zone)
         end = span.end.astimezone(zone)
         if start.date() == day or end.date() == day or start.date() < day < end.date():
-            overlapping.append((start, end))
+            overlapping.append((_utc(start), _utc(end)))
     if not overlapping:
         return Decimal(0)
     earliest = min(item[0] for item in overlapping)
     latest = max(item[1] for item in overlapping)
-    return _hours(earliest, latest)
+    return _elapsed_hours(earliest, latest)
 
 
 def _rest_gap(proposal, zone) -> Decimal:

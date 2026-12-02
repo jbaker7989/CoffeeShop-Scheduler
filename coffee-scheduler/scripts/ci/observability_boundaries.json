@@ -920,6 +920,31 @@
         "upgrade|DB|op.execute|fc32876ddfb210678f4e": 1
       }
     },
+    "db/migrations/versions/0037_cs079_open_shift_postings.py": {
+      "owner": "Data Platform",
+      "reason": "Alembic schema operations run in the migration job outside the application runtime.",
+      "sites": {
+        "downgrade|DB|op.execute|2796b898666225f46efb": 1,
+        "downgrade|DB|op.execute|30197e42075a395a048c": 1,
+        "downgrade|DB|op.execute|39a0fbc71f42b332ffd3": 1,
+        "downgrade|DB|op.execute|e39036603b2625871e42": 1,
+        "upgrade|DB|op.execute|033f6b246f0dbbd85a41": 1,
+        "upgrade|DB|op.execute|3d8804adf3897099177d": 1,
+        "upgrade|DB|op.execute|452b4c7e7247b1ad0034": 1,
+        "upgrade|DB|op.execute|5bc1324864c64594e5d4": 1,
+        "upgrade|DB|op.execute|6ff592a3aba902119b95": 1,
+        "upgrade|DB|op.execute|7a65f5449fa8e70ad018": 1,
+        "upgrade|DB|op.execute|8f66d0d7ca4d938eef8e": 1,
+        "upgrade|DB|op.execute|97056f644f94f9bbfbb7": 1,
+        "upgrade|DB|op.execute|9c605666824f52348f77": 1,
+        "upgrade|DB|op.execute|a177d509de9562c3dcfe": 1,
+        "upgrade|DB|op.execute|ab0dae43ae549421300c": 1,
+        "upgrade|DB|op.execute|b1498fe5494864431fe0": 1,
+        "upgrade|DB|op.execute|c4d1be54970cce067902": 1,
+        "upgrade|DB|op.execute|d7e9e0c2fa2d07deab11": 1,
+        "upgrade|DB|op.execute|fca31c4ae34a67023da3": 1
+      }
+    },
     "db/partition_migrations.py": {
       "owner": "Data Platform",
       "reason": "Existing database operations in deployment or offline maintenance tooling.",

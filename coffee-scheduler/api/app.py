@@ -63,6 +63,7 @@ from .onboarding import (
     ProvisioningError,
     VerificationError,
 )
+from .open_shifts import OpenShiftCreate, OpenShiftPost
 from .routing import TenantResolver, TenantRoutingConfig, TenantRoutingMiddleware
 from .schedule_edit_request import AssignmentAdd, AssignmentSpan, parse_assignment_id, parse_revision
 from .time_off_request import TimeOffCreate, TimeOffDecision
@@ -694,6 +695,26 @@ def create_app(
             schedule_id, response, principal, if_match,
             operation="remove", assignment=parse_assignment_id(assignment_id),
         )
+
+    @app.post("/schedule/{schedule_id}/open-shifts")
+    def create_schedule_vacancy(
+        schedule_id: UUID, payload: OpenShiftCreate, principal: Principal = Depends(schedule_manager),
+    ) -> dict:
+        return publication_call(
+            publication_database().create_open_shift, principal.tenant_id, principal.user_id, schedule_id, payload,
+        )
+
+    @app.post("/schedule/shifts/{shift_id}/open-posting")
+    def create_open_shift(
+        shift_id: UUID, payload: OpenShiftPost, principal: Principal = Depends(schedule_manager),
+    ) -> dict:
+        return publication_call(
+            publication_database().post_open_shift, principal.tenant_id, principal.user_id, shift_id, payload,
+        )
+
+    @app.get("/me/open-shifts")
+    def employee_open_shifts(principal: Principal = Depends(employee_principal)) -> dict:
+        return {"open_shifts": publication_database().fetch_open_shifts(principal.tenant_id, principal.employee_id)}
 
     @app.get("/schedule/{schedule_id}/publish-check")
     def check_publication(schedule_id: UUID, principal: Principal = Depends(schedule_manager)) -> dict:
