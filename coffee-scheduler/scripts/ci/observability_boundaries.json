@@ -129,6 +129,7 @@
       "sites": {
         "_judge_shift|DB|conn.execute|3036a5d6d0031d4ba12e": 1,
         "_judge_shift|DB|conn.execute|73f6c7817d8debab95b9": 1,
+        "_judge_shift|DB|conn.execute|83b6aabfc1a37c0f7bde": 1,
         "gather_evidence|DB|conn.execute|9a6ec1305d93e8630267": 1,
         "gather_evidence|DB|conn.execute|a1dde4c13993f68b1baa": 1
       }
@@ -945,6 +946,168 @@
         "upgrade|DB|op.execute|fca31c4ae34a67023da3": 1
       }
     },
+    "db/migrations/versions/0038_cs079_claims.py": {
+      "owner": "Data Platform",
+      "reason": "Alembic schema operations run in the migration job outside the application runtime.",
+      "sites": {
+        "downgrade|DB|op.execute|0e4e47ae50fb28d92c12": 1,
+        "downgrade|DB|op.execute|2f84b985749a06bd6ac4": 1,
+        "downgrade|DB|op.execute|57b1cda6b91a10b8014b": 1,
+        "downgrade|DB|op.execute|57e2ad1054739d55025c": 1,
+        "downgrade|DB|op.execute|7bba87ebe180316dc467": 1,
+        "downgrade|DB|op.execute|9810be3fe79a97f6a7bf": 1,
+        "downgrade|DB|op.execute|cd8730c51fc2ce2d49bf": 1,
+        "downgrade|DB|op.execute|e10338bcf77af0d1a893": 1,
+        "upgrade|DB|op.execute|0c550d053572bb590255": 1,
+        "upgrade|DB|op.execute|1a5879ada48867e4ebfe": 1,
+        "upgrade|DB|op.execute|205c98236cf48c3f8c77": 1,
+        "upgrade|DB|op.execute|3638cb2e431da4cad273": 1,
+        "upgrade|DB|op.execute|365f78e367a442cc0d28": 1,
+        "upgrade|DB|op.execute|38b5aae5cf03deb1bd53": 1,
+        "upgrade|DB|op.execute|46fd260fa366f1209137": 1,
+        "upgrade|DB|op.execute|4841e05b20931f252d08": 1,
+        "upgrade|DB|op.execute|4a7e52472811d9e8c011": 1,
+        "upgrade|DB|op.execute|5f511694b68fbbbe8cb7": 1,
+        "upgrade|DB|op.execute|69434a1b7a6c4891f554": 1,
+        "upgrade|DB|op.execute|9313503800c0e77d1a89": 1,
+        "upgrade|DB|op.execute|a33783df6e1d52d37ea1": 1,
+        "upgrade|DB|op.execute|c25f3fe1742339577e57": 1,
+        "upgrade|DB|op.execute|c34f097091388ccbd7d0": 1,
+        "upgrade|DB|op.execute|d4b98dd5be874958d564": 1,
+        "upgrade|DB|op.execute|d9eaf9ed3205173be6a8": 1,
+        "upgrade|DB|op.execute|db3db5a65de3e23a75ec": 1,
+        "upgrade|DB|op.execute|ed39e154aa06897aa5f8": 1,
+        "upgrade|DB|op.execute|ed81ace886e2ddefc716": 1,
+        "upgrade|DB|op.execute|faa651553f7a38e85328": 1
+      }
+    },
+    "db/migrations/versions/0039_cs021d_site_supervision.py": {
+      "owner": "Data Platform",
+      "reason": "Alembic schema operations run in the migration job outside the application runtime.",
+      "sites": {
+        "downgrade|DB|op.execute|281453fc8dddae06766a": 1,
+        "downgrade|DB|op.execute|d5edfeb44b214159758d": 1,
+        "upgrade|DB|op.execute|5c0460232b78ba88f938": 1,
+        "upgrade|DB|op.execute|5f511694b68fbbbe8cb7": 1,
+        "upgrade|DB|op.execute|7e9ccc02ecdee5507c98": 1,
+        "upgrade|DB|op.execute|a70a20be766b7d5db2d5": 1,
+        "upgrade|DB|op.execute|cd2e705c990a31e8a168": 1,
+        "upgrade|DB|op.execute|db8387d1f016c78e9027": 1,
+        "upgrade|DB|op.execute|fa3a1693a8b55b4a4d17": 1
+      }
+    },
+    "db/migrations/versions/0040_cs021d_supervision_intake.py": {
+      "owner": "Data Platform",
+      "reason": "Alembic schema operations run in the migration job outside the application runtime.",
+      "sites": {
+        "downgrade|DB|op.execute|3a4b43457d5f4b10382c": 1,
+        "downgrade|DB|op.execute|50ef451e9e36182e4475": 1,
+        "downgrade|DB|op.execute|8018833d2fe1e261c406": 1,
+        "downgrade|DB|op.execute|83a6a1b3ca3ee6599ca0": 1,
+        "downgrade|DB|op.execute|a9c7812d3631c9c86d61": 1,
+        "downgrade|DB|op.execute|b93441d570a15f0cc2a0": 1,
+        "downgrade|DB|op.execute|bb0d2c3ca55279d99c7e": 1,
+        "downgrade|DB|op.execute|c6b00a9704dc2e07df86": 1,
+        "downgrade|DB|op.execute|db780908675a59543003": 1,
+        "upgrade|DB|op.execute|1025bcbe8facaa9e732b": 1,
+        "upgrade|DB|op.execute|2778b1938428bb82c7bb": 1,
+        "upgrade|DB|op.execute|370406a756e6d26df832": 1,
+        "upgrade|DB|op.execute|3833653a45df7d71080e": 1,
+        "upgrade|DB|op.execute|52593671f3aeebdbbf61": 1,
+        "upgrade|DB|op.execute|7279f4f181d701d36a04": 1,
+        "upgrade|DB|op.execute|87186926156ac2fc2c4d": 1,
+        "upgrade|DB|op.execute|b05332004c75320513a7": 1,
+        "upgrade|DB|op.execute|b191e34b2ae75e12116b": 1
+      }
+    },
+    "db/migrations/versions/0041_cs021d_publication_evidence.py": {
+      "owner": "Data Platform",
+      "reason": "Alembic schema operations run in the migration job outside the application runtime.",
+      "sites": {
+        "downgrade|DB|op.execute|38b9a9d2b772bc71ae12": 1,
+        "downgrade|DB|op.execute|a6b59945eccd67b8ea41": 1,
+        "upgrade|DB|op.execute|cfc77e89f008eca62dec": 1,
+        "upgrade|DB|op.execute|e930a310f88887b2300f": 1,
+        "upgrade|DB|op.execute|fc729a51a9c0a8586338": 1
+      }
+    },
+    "db/migrations/versions/0042_cs021d_actual_supervision.py": {
+      "owner": "Data Platform",
+      "reason": "Alembic schema operations run in the migration job outside the application runtime.",
+      "sites": {
+        "downgrade|DB|op.execute|614e99ce8b4b9b4b083b": 1,
+        "downgrade|DB|op.execute|927a0696a7796e1a6f19": 1,
+        "downgrade|DB|op.execute|db13c9ee225809edc249": 1,
+        "downgrade|DB|op.execute|eaac6b677c226d764d9a": 1,
+        "upgrade|DB|op.execute|0431acc92fcb394489d9": 1,
+        "upgrade|DB|op.execute|3b1d211e888292f78098": 1,
+        "upgrade|DB|op.execute|41dedbcfa056060b18d4": 1,
+        "upgrade|DB|op.execute|41ef4e54a2d390289c99": 1,
+        "upgrade|DB|op.execute|467843a76d1392a64394": 1,
+        "upgrade|DB|op.execute|47dbab389ccb2fbce0f6": 1,
+        "upgrade|DB|op.execute|8abd52b2fd3ac06e43a0": 1,
+        "upgrade|DB|op.execute|ac309b9435e422d457f1": 1,
+        "upgrade|DB|op.execute|c42b74fedce81f878afa": 1,
+        "upgrade|DB|op.execute|fdce17a1b6cb1232125c": 1
+      }
+    },
+    "db/migrations/versions/0043_cs079_quote_acknowledgement.py": {
+      "owner": "Data Platform",
+      "reason": "Alembic schema operations run in the migration job outside the application runtime.",
+      "sites": {
+        "downgrade|DB|op.execute|7aea8cd927842f3f2a22": 1,
+        "downgrade|DB|op.execute|8b4c759869b120e16ff5": 1,
+        "upgrade|DB|op.execute|9f4900972f6160dbf9ce": 1,
+        "upgrade|DB|op.execute|a3928cb3971b732d2a69": 1,
+        "upgrade|DB|op.execute|f22206d67017ae64a433": 1
+      }
+    },
+    "db/migrations/versions/0044_cs021d_actual_review_lookup.py": {
+      "owner": "Data Platform",
+      "reason": "Alembic schema operations run in the migration job outside the application runtime.",
+      "sites": {
+        "downgrade|DB|op.execute|029874f0b6da1fd878d5": 1,
+        "upgrade|DB|op.execute|457ee2faca0cba2d4eb7": 1
+      }
+    },
+    "db/migrations/versions/0045_cs079_claim_outcome_inbox.py": {
+      "owner": "Data Platform",
+      "reason": "Alembic schema operations run in the migration job outside the application runtime.",
+      "sites": {
+        "downgrade|DB|op.execute|49c98452473b2bed8535": 1,
+        "downgrade|DB|op.execute|853eb94b66aeb15d275b": 1,
+        "downgrade|DB|op.execute|b1c4d0b43b4e3b02e243": 1,
+        "downgrade|DB|op.execute|f6ee256103ff70143680": 1,
+        "upgrade|DB|op.execute|0a55429d6680f5753fd8": 1,
+        "upgrade|DB|op.execute|0c6654e869842f47aaa2": 1,
+        "upgrade|DB|op.execute|13bf2ecc067181c56201": 1,
+        "upgrade|DB|op.execute|234ec396ddc260515c5a": 1,
+        "upgrade|DB|op.execute|4dddefc974436365af39": 1,
+        "upgrade|DB|op.execute|9e365cdd729584f081b4": 1,
+        "upgrade|DB|op.execute|a597e6d4faf1ff778c91": 1,
+        "upgrade|DB|op.execute|b264cb6f10744cc61a1d": 1
+      }
+    },
+    "db/migrations/versions/0046_cs079_due_reservation_lookup.py": {
+      "owner": "Data Platform",
+      "reason": "Alembic schema operations run in the migration job outside the application runtime.",
+      "sites": {
+        "downgrade|DB|op.execute|84eac15cb2ec57f5b595": 1,
+        "upgrade|DB|op.execute|f69af7743d25823e73a8": 1
+      }
+    },
+    "db/migrations/versions/0047_cs021d_fpc_coverage_reconcile.py": {
+      "owner": "Data Platform",
+      "reason": "CS-021d/CS-022 bounded data reconciliation: guarded, idempotent, reversible UPDATEs run in the Alembic migration job outside the application runtime.",
+      "sites": {
+        "upgrade|DB|op.get_bind|4f2b789be0ddc9852193": 2,
+        "upgrade|DB|.execute|a0602ec761470e2b261d": 1,
+        "upgrade|DB|.execute|67059823235a4bdbab03": 1,
+        "downgrade|DB|op.get_bind|4f2b789be0ddc9852193": 2,
+        "downgrade|DB|.execute|776dc03ce8b6a293680c": 1,
+        "downgrade|DB|.execute|bcaae72eccf06a21cd51": 1
+      }
+    },
     "db/partition_migrations.py": {
       "owner": "Data Platform",
       "reason": "Existing database operations in deployment or offline maintenance tooling.",
@@ -1022,7 +1185,7 @@
       "reason": "Existing database operations in deployment or offline maintenance tooling.",
       "sites": {
         "seed|DB|conn.commit|b580f1aea98beed7e28e": 1,
-        "seed|DB|cur.execute|7e4ed4fc5eefc02d165f": 1,
+        "seed|DB|cur.execute|3d706920c371f5a75513": 1,
         "seed|DB|cur.execute|f54cdde22db129d684ac": 1,
         "seed|DB|psycopg.connect|39ae75614ef11706d166": 1,
         "upgrade_cs021_templates|DB|cur.execute|b5f49d187c951b632696": 1,

@@ -46,11 +46,14 @@ NY = ZoneInfo("America/New_York")
 TENANT = "00000000-0000-0000-0000-000000000001"
 WORKBOOK = ROOT / "data" / "coffee_shop_labor_rules.xlsx"
 
-# The CS-021 promotion decision after the Codex audit, encoded once.
-PROMOTED = frozenset({"NY-MEAL-EVENING"})
+# The CS-021 promotion decision after the Codex audit, plus the CS-021d/CS-022 approval encoded once.
+# NY-MEAL-EVENING was promoted in the audit; NYC-FPC-COVERAGE is promoted by the CS-021d/CS-022 demo
+# approval (2025-12-10) — re-encoded in the exact runtime supervision shape against NYC Health Code
+# Article 81 §81.15(a). The seven that remain are blocked on a documented engine/evidence gap.
+PROMOTED = frozenset({"NY-MEAL-EVENING", "NYC-FPC-COVERAGE"})
 STAY_VERIFY = frozenset({
     "NY-SPREAD-10H", "NY-MEAL-EARLY-LATE-START", "NY-CALLIN-HOSP", "FED-MINOR-1415-OCCUPATION",
-    "NYC-FWW-CHANGE-PREMIUM", "NYC-FWW-CLOPEN", "NYC-ESSTA-NO-REPLACE", "NYC-FPC-COVERAGE",
+    "NYC-FWW-CHANGE-PREMIUM", "NYC-FWW-CLOPEN", "NYC-ESSTA-NO-REPLACE",
 })
 STAY_ASSUMPTION = frozenset({"NY-TIPCREDIT-EXCLUDED"})
 
@@ -469,9 +472,9 @@ class PromotionDiscipline(unittest.TestCase):
         for rid in PROMOTED:
             self.assertEqual(self.rows[rid]["verification_status"], "VERIFIED", rid)
 
-    # spec: F19.ac4 — the other eight stay VERIFY with a documented blocker and no verified_on.
+    # spec: F19.ac4 — the other seven stay VERIFY with a documented blocker and no verified_on.
     def test_blocked_rules_stay_verify_with_documented_blocker(self):
-        self.assertEqual(len(STAY_VERIFY), 8)
+        self.assertEqual(len(STAY_VERIFY), 7)
         for rid in STAY_VERIFY:
             row = self.rows[rid]
             self.assertEqual(row["verification_status"], "VERIFY", rid)
@@ -481,15 +484,29 @@ class PromotionDiscipline(unittest.TestCase):
             self.assertEqual(self.rows[rid]["verification_status"], "ASSUMPTION", rid)
             self.assertIn(self.rows[rid].get("verified_on"), (None, ""), rid)
 
-    # spec: F19.ac4 — ESSTA kept VERIFY (no trusted producer): 22 VERIFIED / 8 VERIFY / 1 ASSUMPTION.
+    # spec: F19.ac4 / F26.ac11 — after the CS-021d FPC promotion: 23 VERIFIED / 7 VERIFY / 1 ASSUMPTION.
     def test_overall_status_counts(self):
         counts = {}
         for row in self.rows.values():
             counts[row["verification_status"]] = counts.get(row["verification_status"], 0) + 1
         self.assertEqual(len(self.rows), 31)
-        self.assertEqual(counts.get("VERIFIED"), 22)
-        self.assertEqual(counts.get("VERIFY"), 8)
+        self.assertEqual(counts.get("VERIFIED"), 23)
+        self.assertEqual(counts.get("VERIFY"), 7)
         self.assertEqual(counts.get("ASSUMPTION"), 1)
+
+    # spec: F26.ac11 — the promoted NYC-FPC-COVERAGE row carries the exact runtime supervision shape
+    # and the precise §81.15(a) citation (its effective_from stays the 2026-01-01 demo window start).
+    def test_fpc_coverage_promoted_to_exact_supervision_shape(self):
+        row = self.rows["NYC-FPC-COVERAGE"]
+        self.assertEqual(row["verification_status"], "VERIFIED")
+        self.assertEqual(row["metric"], "supervising_certified_staff_on_site")
+        self.assertEqual(row["operator"], ">=")
+        self.assertEqual(row["value_num"], 1)
+        self.assertEqual(row["unit"], "HEADCOUNT")
+        self.assertEqual(row["enforcement"], "HARD")
+        self.assertEqual(row["jurisdiction"], "NYC")
+        self.assertEqual(str(row["verified_on"])[:10], "2025-12-10")
+        self.assertIn("§81.15(a)", row["source_citation"])
 
     # spec: F19.ac5 — every VERIFIED row has verified_on and a host-bearing https source_url.
     def test_every_verified_row_has_verified_on_and_https_source_url(self):

@@ -25,9 +25,11 @@ from agents.scheduler.shifts import (
     build_slot_grid,
     build_slot_index,
     find_rule_value,
+    shift_instant,
     workweek,
     workweek_days,
 )
+from compliance import site_supervision
 from compliance.engine import (
     Evaluation,
     Proposal,
@@ -38,6 +40,7 @@ from compliance.engine import (
     load_scoped_snapshot,
     load_snapshot,
 )
+from compliance.supervision import Interval
 from contracts.forecast import CANONICAL_TZ
 
 GROUPS = (
@@ -117,6 +120,54 @@ def has_valid_credential(employee: EmployeeInput, credential_type: str, day: dat
     )
 
 
+def _enforce_supervision(model, inputs, slots, assign, assumption):
+    zone = inputs.supervision_timezone
+    if zone is None:
+        raise SolverModelError(f"{site_supervision.RULE_ID}: supervision timezone is unavailable")
+    scope = {requirement.location_id for requirement in inputs.supervision_requirements}
+    employees = {employee.employee_id for employee in inputs.employees}
+    slots_by_store = {location: [] for location in scope}
+    for index, slot in enumerate(slots):
+        if slot.location_id not in scope:
+            continue
+        try:
+            span = Interval(shift_instant(slot.day, slot.start_hour, zone), shift_instant(slot.day, slot.end_hour, zone))
+        except ValueError:
+            for employee in employees:
+                model.Add(assign[employee, index] == 0).OnlyEnforceIf(assumption)
+            continue
+        slots_by_store[slot.location_id].append((index, span))
+
+    for requirement in inputs.supervision_requirements:
+        for operating in requirement.operating:
+            candidates = []
+            for witness in requirement.duty:
+                if witness.employee_id not in employees:
+                    continue
+                for index, span in slots_by_store[requirement.location_id]:
+                    start = max(span.start, operating.start, witness.interval.start)
+                    end = min(span.end, operating.end, witness.interval.end)
+                    if start < end:
+                        candidates.append((start, end, witness.employee_id, index))
+            boundaries = sorted({operating.start, operating.end}
+                                | {edge for start, end, _, _ in candidates for edge in (start, end)})
+            for start, end in zip(boundaries, boundaries[1:], strict=False):
+                by_employee = {}
+                for left, right, employee, index in candidates:
+                    if left <= start and end <= right:
+                        by_employee.setdefault(employee, set()).add(index)
+                present = []
+                for employee, indices in by_employee.items():
+                    choices = [assign[employee, index] for index in sorted(indices)]
+                    if len(choices) == 1:
+                        present.append(choices[0])
+                    else:
+                        covered = model.NewBoolVar(f"supervisor_{employee}_{start.isoformat()}")
+                        model.AddMaxEquality(covered, choices)
+                        present.append(covered)
+                model.Add(sum(present) >= requirement.minimum).OnlyEnforceIf(assumption)
+
+
 def build_model(
     inputs: SolverInputs,
     *,
@@ -165,6 +216,8 @@ def build_model(
     groups = (*GROUPS, "availability") if any(ranges is not None for ranges in availability_by_day.values()) else GROUPS
     if time_off_days:
         groups = (*groups, "time_off")
+    if inputs.supervision_requirements:
+        groups = (*groups, site_supervision.RULE_ID)
     assumptions = {name: model.NewBoolVar(f"assume_{name}") for name in groups}
     for name in groups:
         model.AddAssumption(assumptions[name])
@@ -173,6 +226,8 @@ def build_model(
         for employee in employees
         for slot_index in range(len(slots))
     }
+    if inputs.supervision_requirements:
+        _enforce_supervision(model, inputs, slots, assign, assumptions[site_supervision.RULE_ID])
     excluded: dict[tuple[int, int], LegalityVerdict] = {}
     premiums: dict[tuple[int, int], Decimal] = {}
     legality = legality or (lambda _employee, _slot: LegalityVerdict(True))
@@ -196,6 +251,7 @@ def build_model(
 
     stores = {store.location_id: store for store in inputs.stores}
     min_crew, key_holder, fpc, peak_skill, break_relief = hard_coverage_rules(inputs.coverage_rules)
+    reviewed_store_days = {(item.location_id, item.day) for item in inputs.supervision_requirements}
     for slot in slots:
         if slot.location_id not in stores:
             raise SolverModelError(f"store {slot.location_id}: slot refers to unknown store")
@@ -205,6 +261,10 @@ def build_model(
             if (window := store.open_windows.get(day.weekday())) is not None and day.weekday() in window.open_weekdays
         )
         for day in store_days:
+            fpc_today = (
+                tuple(rule for rule in fpc if rule.rule_id != site_supervision.LEGACY_COVERAGE_RULE)
+                if (store_id, day) in reviewed_store_days else fpc
+            )
             window = store.open_windows.get(day.weekday())
             if window is None:  # pragma: no cover - guaranteed by the open-day predicate above.
                 raise SolverModelError(f"store {store_id} weekday {day.weekday()}: missing open window")
@@ -242,7 +302,7 @@ def build_model(
                     )
                 if required_rule is None:
                     required_rule = next(
-                        (rule for rule in fpc if applies_to_store(rule, store_id) and coverage_headcount(rule) > 0),
+                        (rule for rule in fpc_today if applies_to_store(rule, store_id) and coverage_headcount(rule) > 0),
                         None,
                     )
                 if required_rule is None:
@@ -276,7 +336,7 @@ def build_model(
                         model.Add(sum(vars_here) >= coverage_headcount(rule)).OnlyEnforceIf(assumptions["coverage_break_relief"])
                 model.Add(sum(vars_here) <= store.stations).OnlyEnforceIf(assumptions["station_capacity"])
                 model.Add(sum(vars_here) <= store.max_staff_on_floor).OnlyEnforceIf(assumptions["station_capacity"])
-                for rule in fpc:
+                for rule in fpc_today:
                     if not applies_to_store(rule, store_id):
                         continue
                     fpc_vars = [

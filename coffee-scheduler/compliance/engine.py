@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
@@ -349,6 +349,137 @@ def judge(
         binding=tuple(_binding(results)),
         claims_legal_accuracy=bool(results) and all(row.verification_status == "VERIFIED" for row in results),
     )
+
+
+def incremental_claim_premiums(
+    snapshot: Snapshot, proposal: Proposal, evaluation: Evaluation,
+) -> tuple[tuple[str, str], ...]:
+    """Price the net increase in supported, verified obligations from adding one shift."""
+    proposed, *prior = _shifts(proposal)
+    weekly_key = ("hours_per_week", "TRIGGER_WHEN_GT", "MULTIPLIER")
+    weekly_policy = tuple(rule for rule in snapshot.rules
+                          if vocab_key(rule.metric, rule.operator, rule.unit) == weekly_key)
+    weekly = [result for result in evaluation.results if result.metric == weekly_key[0]
+              and any(rule.rule_id == result.rule_id for rule in weekly_policy)]
+    if len(weekly) > 1:
+        raise ComplianceUnavailable("Overlapping overtime policies need premium reconciliation.")
+    existing_cost = Decimal(0)
+    if weekly and prior:
+        current, = weekly
+        zone = ZoneInfo(snapshot.timezone)
+        ordered = sorted(prior, key=lambda span: _utc(span.start))
+        if any(_utc(left.end) > _utc(right.start) for left, right in zip(ordered, ordered[1:], strict=False)):
+            raise ComplianceUnavailable("Overlapping published shifts need premium reconciliation.")
+        for span in prior:
+            # Anchor the pre-change week to a real scheduled shift. Its applicable overtime
+            # rule must match the proposed shift's policy before we deduct a prior obligation.
+            baseline = replace(proposal, start_at=span.start, end_at=span.end, shift_id=span.shift_id,
+                               week_shifts=prior, schedule_change=False, breaks=[])
+            comparison = judge(replace(snapshot, rules=weekly_policy), baseline).results
+            if len(comparison) != 1:
+                raise ComplianceUnavailable("The overtime policy changed within the workweek.")
+            previous, = comparison
+            if (previous.rule_id, previous.bound, previous.waived_by, previous.verification_status) != (
+                current.rule_id, current.bound, current.waived_by, "VERIFIED",
+            ):
+                raise ComplianceUnavailable("The overtime policy changed within the workweek.")
+            day = span.start.astimezone(zone).date()
+            proposed_day = proposal.start_at.astimezone(zone).date()
+            if not any(rule.rule_id == current.rule_id and _in_force(rule, day) and _in_force(rule, proposed_day)
+                       for rule in weekly_policy):
+                raise ComplianceUnavailable("The overtime rule version changed within the workweek.")
+            existing_cost = previous.premium_cost_usd or Decimal(0)
+    span_cost = _prior_workday_premium(snapshot, proposal, evaluation, proposed, prior)
+    premiums = []
+    for result in evaluation.binding:
+        if result.result != "PREMIUM":
+            continue
+        amount = result.premium_cost_usd
+        if amount is None or not amount.is_finite() or amount < 0 or result.verification_status != "VERIFIED":
+            raise ComplianceUnavailable("The premium cannot be calculated from verified rules.")
+        if result.metric == weekly_key[0]:
+            amount -= existing_cost
+        elif result.metric == "span_hours":
+            amount -= span_cost
+        if amount < 0:
+            raise ComplianceUnavailable("The prior premium exceeds the proposed premium.")
+        if amount:
+            premiums.append((result.rule_id, str(amount)))
+    return tuple(sorted(premiums))
+
+
+def _prior_workday_premium(
+    snapshot: Snapshot, proposal: Proposal, evaluation: Evaluation, proposed: ShiftSpan, prior: list[ShiftSpan],
+) -> Decimal:
+    span_key = ("span_hours", "TRIGGER_WHEN_GT", "HOURS")
+    policy = tuple(rule for rule in snapshot.rules
+                   if vocab_key(rule.metric, rule.operator, rule.unit) == span_key
+                   and _jurisdiction_ok(rule, snapshot.jurisdictions))
+    zone = ZoneInfo(snapshot.timezone)
+    day = proposed.start.astimezone(zone).date()
+    end_day = proposed.end.astimezone(zone).date()
+    if end_day > day and any(
+        rule.effective_from <= end_day and (rule.effective_to is None or rule.effective_to > day)
+        for rule in policy
+    ):
+        raise ComplianceUnavailable("The workday premium cannot be reconciled across multiple workdays.")
+
+    applicable = [row for row in evaluation.results if row.metric == span_key[0]]
+    if not applicable:
+        return Decimal(0)
+    if len(applicable) != 1:
+        raise ComplianceUnavailable("The workday premium policy is ambiguous.")
+    current, = applicable
+    if current.verification_status != "VERIFIED":
+        raise ComplianceUnavailable("The premium cannot be calculated from verified rules.")
+
+    workday = [span for span in prior if _spans_day(span, zone, day)]
+    ordered = sorted([proposed, *workday], key=lambda span: _utc(span.start))
+    # F10 anchors policy to the shift's start date. A span across dates can affect
+    # multiple workdays, whose existing obligations cannot be inferred from this quote.
+    if any(span.start.astimezone(zone).date() != day or span.end.astimezone(zone).date() != day
+           for span in ordered):
+        raise ComplianceUnavailable("The workday premium cannot be reconciled across multiple workdays.")
+    if any(_utc(left.end) > _utc(right.start) for left, right in zip(ordered, ordered[1:], strict=False)):
+        raise ComplianceUnavailable("Overlapping published shifts need premium reconciliation.")
+    if current.result == "PASS":
+        return Decimal(0)
+    if current.result != "PREMIUM":
+        raise ComplianceUnavailable("The workday premium policy cannot be priced.")
+    versions = [rule for rule in policy if rule.rule_id == current.rule_id and _in_force(rule, day)]
+    if len(versions) != 1 or " ".join(_norm(versions[0].consequence).split()) != (
+        "add 1 hr pay at basic minimum wage"
+    ):
+        raise ComplianceUnavailable("The spread premium terms do not match the modeled one-hour obligation.")
+
+    # F10's snapshot floor is an unscoped maximum. Deduct a prior obligation only
+    # when the same price is supported by the applicable, verified rate rules.
+    floors = [row for row in evaluation.results if row.metric == "rate" and row.bound is not None]
+    if (not floors or len({row.rule_id for row in floors}) != len(floors)
+            or any(row.verification_status != "VERIFIED" or row.enforcement != "HARD"
+                   or not row.bound.is_finite() or row.bound <= 0 for row in floors)
+            or max(row.bound for row in floors) != snapshot.wage_floor):
+        raise ComplianceUnavailable("The premium requires a verified workday wage floor.")
+    if not workday:
+        return Decimal(0)
+
+    anchor = workday[0]
+    baseline = replace(proposal, start_at=anchor.start, end_at=anchor.end, shift_id=anchor.shift_id,
+                       week_shifts=workday, schedule_change=False, breaks=[])
+    comparison = judge(replace(snapshot, rules=policy), baseline).results
+    if len(comparison) != 1:
+        raise ComplianceUnavailable("The prior workday premium policy is ambiguous.")
+    previous, = comparison
+    if (previous.rule_id, previous.bound, previous.waived_by, previous.verification_status) != (
+        current.rule_id, current.bound, current.waived_by, "VERIFIED",
+    ):
+        raise ComplianceUnavailable("The workday premium policy changed.")
+    if previous.result == "PASS":
+        return Decimal(0)
+    amount = previous.premium_cost_usd
+    if previous.result != "PREMIUM" or amount is None or not amount.is_finite() or amount < 0:
+        raise ComplianceUnavailable("The prior workday premium cannot be priced.")
+    return amount
 
 
 def load_snapshot(proposal: Proposal, *, dsn: str | None = None) -> Snapshot:
@@ -1008,13 +1139,12 @@ def _week_dates(proposal, zone) -> set[date]:
     return dates
 
 
+def _spans_day(span: ShiftSpan, zone: ZoneInfo, day: date) -> bool:
+    return span.start.astimezone(zone).date() <= day <= span.end.astimezone(zone).date()
+
+
 def _span_hours(proposal, zone, day) -> Decimal:
-    overlapping = []
-    for span in _shifts(proposal):
-        start = span.start.astimezone(zone)
-        end = span.end.astimezone(zone)
-        if start.date() == day or end.date() == day or start.date() < day < end.date():
-            overlapping.append((_utc(start), _utc(end)))
+    overlapping = [(_utc(span.start), _utc(span.end)) for span in _shifts(proposal) if _spans_day(span, zone, day)]
     if not overlapping:
         return Decimal(0)
     earliest = min(item[0] for item in overlapping)

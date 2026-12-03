@@ -153,6 +153,7 @@ def decide(conn, request_id: UUID, actor: str, *, approve: bool, note: str | Non
 
     conflicts: list[dict] = []
     if approve:
+        execute_statement(conn, "SELECT public.lock_schedule_evidence(public.app_current_tenant())")
         conflicts = _published_conflicts(conn, current["employee_id"], current["start_date"], current["end_date"])
 
     cursor = execute_statement(

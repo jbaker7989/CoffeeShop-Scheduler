@@ -7,6 +7,7 @@ import json
 import re
 import uuid
 from dataclasses import dataclass
+from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -15,6 +16,77 @@ from psycopg.types.range import Range
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATA = ROOT / "data"
+# F26.ac11 canonical demo window: the approved maven-demo COV-FPC coverage window begins 2026-01-01
+# (inclusive) so it reconciles against its verified NYC supervision rule without a spurious pre-window
+# date gap. The approval covers ONLY the maven-demo tenant and the exact COV-FPC row, so the finite
+# lower bound is applied to that tenant+row alone; every other coverage row (including any other LAW
+# reference, and COV-FPC loaded for a different tenant) keeps the unbounded always-in-effect window
+# (F34 AC3). This bounds the DEMO coverage window; it is not a claim about the statute's enactment date.
+CANONICAL_TENANT_SLUG = "maven-demo"
+FPC_COVERAGE_RULE = "COV-FPC"  # mirrors compliance.supervision.LEGACY_COVERAGE_RULE
+DEMO_WINDOW_START = date(2026, 1, 1)
+
+
+def coverage_validity(rule_id, tenant_slug):
+    """Derive a coverage row's validity daterange.
+
+    Business-assumption coverage is unbounded (always-in-effect). The ONE approved exception
+    (F26.ac11) is the maven-demo COV-FPC LAW reference, which carries the finite supported demo
+    window [2026-01-01,). The 2025-12-10 approval is scoped to the maven-demo tenant and the exact
+    COV-FPC row, so the finite bound is applied ONLY for that tenant+rule_id; every other row
+    (including another LAW reference, or COV-FPC loaded for a different tenant) stays unbounded.
+    """
+    approved = tenant_slug == CANONICAL_TENANT_SLUG and rule_id == FPC_COVERAGE_RULE
+    return Range(DEMO_WINDOW_START if approved else None, None, "[)")
+
+
+FPC_LABOR_RULE = "NYC-FPC-COVERAGE"
+# The exact demo-approved NYC-FPC-COVERAGE verification signature carried by the DEFAULT workbook. The
+# 2025-12-10 approval (CS-021d/CS-022) is scoped to the maven-demo seed. When the SAME default workbook is
+# loaded for a NON-demo tenant, this demo approval must not leak into that tenant's labor_rules: the row is
+# bound back to its unverified, demo-independent state (status VERIFY, verified_on/source_url cleared, note
+# replaced) while the rule's legal ENCODING (metric/citation) stays, so the tenant must record its own
+# approval before the gate treats it as verified. A row whose verification signature DIFFERS is an
+# independently verified CUSTOMER input and is left untouched (mirrors the global-template boundary).
+FPC_APPROVED_SIGNATURE = {
+    "metric": "supervising_certified_staff_on_site",
+    "verification_status": "VERIFIED",
+    "verified_on": date(2025, 12, 10),
+    "source_citation": "NYC Health Code Article 81 §81.15(a)",
+    "source_url": "https://www.nyc.gov/assets/doh/downloads/pdf/about/healthcode/health-code-article81.pdf#page=19",
+}
+FPC_NON_DEMO_NOTE = (
+    "Food Protection Certificate supervisor coverage (NYC Health Code Article 81 §81.15(a)). Loaded for a "
+    "non-demo tenant: verification is NOT inherited. The maven-demo demo approval (2025-12-10) is scoped to "
+    "that seed; this tenant must obtain and record its own approval before the rule is marked VERIFIED. "
+    "Stays VERIFY until then."
+)
+
+
+def _as_date(value):
+    return value.date() if isinstance(value, datetime) else value
+
+
+def neutralize_non_demo_fpc(labor_rows, tenant_slug):
+    """Strip the demo-approved NYC-FPC-COVERAGE verification for a non-demo tenant.
+
+    Applies ONLY to the exact default demo-approved row (full verification-signature match) loaded for a
+    tenant other than maven-demo, so an independently verified customer row is never stripped.
+    """
+    if tenant_slug == CANONICAL_TENANT_SLUG:
+        return
+    for row in labor_rows:
+        if row.get("rule_id") != FPC_LABOR_RULE:
+            continue
+        actual = {**row, "verified_on": _as_date(row.get("verified_on"))}
+        if any(actual.get(field) != expected for field, expected in FPC_APPROVED_SIGNATURE.items()):
+            continue  # a differing signature is independently verified customer input — leave it.
+        row["verification_status"] = "VERIFY"
+        row["verified_on"] = None
+        row["source_url"] = None
+        row["notes"] = FPC_NON_DEMO_NOTE
+
+
 BULK_TABLES = {"transactions", "weather_hourly", "weather_daily", "rule_eval_log"}
 TENANT = "00000000-0000-0000-0000-000000000001"
 LEGACY_UUID_NAMESPACE = uuid.UUID("0d5e1989-2bc3-4d60-8ddc-1d65b3b6c044")
@@ -118,7 +190,7 @@ def with_tenant(items):
     return [{"tenant_id": TENANT, **item} for item in items]
 
 
-def read_snapshot(data_dir=DEFAULT_DATA, include_pii=False):
+def read_snapshot(data_dir=DEFAULT_DATA, include_pii=False, tenant_slug=CANONICAL_TENANT_SLUG):
     data_dir = Path(data_dir)
     standards, rules, staff, sales, weather = (data_dir / "coffee_shop_labor_standards.xlsx",
         data_dir / "coffee_shop_labor_rules.xlsx", data_dir / "coffee_shop_staff.xlsx",
@@ -145,11 +217,19 @@ def read_snapshot(data_dir=DEFAULT_DATA, include_pii=False):
         for row in t[table]:
             if not isinstance(row.get("location_id"), (int, float)):
                 row["location_id"] = None
-    # Coverage rules carry no effective dates in the source — they apply whenever the store is
-    # open. Populate the F34 / migration 0002 `validity` daterange with an unbounded (always-in-
-    # effect) range so a fresh load matches 0002's backfill and is never NULL (F34 AC3).
+    # Coverage rules carry no effective dates in the source, so their `validity` daterange is derived
+    # here. Business-assumption rows apply whenever the store is open: unbounded (always-in-effect),
+    # matching migration 0002's backfill and never NULL (F34 AC3). The ONE approved exception is the
+    # maven-demo COV-FPC LAW reference (F26.ac11): its lower bound is the supported demo window start so
+    # it reconciles against its verified NYC-FPC-COVERAGE rule without a spurious pre-window date gap.
+    # The 2025-12-10 approval is scoped to the maven-demo tenant and the exact COV-FPC row, so the finite
+    # bound is applied ONLY when loading that tenant and that rule_id — any other coverage row (including
+    # another LAW reference, or COV-FPC loaded for a different tenant) stays unbounded. This bounds the
+    # DEMO coverage window; it is not a claim about the statute's enactment date (the LAW marker/link in
+    # the row text is left intact so the gate still resolves COV-FPC -> NYC-FPC-COVERAGE). See
+    # `coverage_validity` for the exact tenant+row scope.
     for row in t["coverage_rules"]:
-        row["validity"] = Range(None, None, "[)")
+        row["validity"] = coverage_validity(row.get("rule_id"), tenant_slug)
     fixed = []
     for row in t["fixed_tasks"]:
         raw_locations = str(row.get("location_id"))
@@ -187,6 +267,9 @@ def read_snapshot(data_dir=DEFAULT_DATA, include_pii=False):
                 r["waiver_doc_required"] = detail.strip().lower() not in {"", "no", "false", "n/a"}
                 r["notes"] = f"{r.get('notes') or ''} waiver_doc_detail={detail}".strip()
         t[table] = with_tenant(source)
+    # The demo-approved FPC verification must not leak into a non-demo tenant's labor_rules (the coverage
+    # window and global template are already guarded elsewhere); strip it for the exact default row only.
+    neutralize_non_demo_fpc(t["labor_rules"], tenant_slug)
     log = rows(rules, "Rule_Eval_Log")
     t["rule_eval_log"] = with_tenant([{**r, "eval_id": legacy_uuid(r["eval_id"]), "schedule_id": legacy_uuid(r["schedule_id"]),
         "shift_id": legacy_uuid(r["shift_id"]), "employee_id": employee_id(r["employee_id"])} for r in log])
@@ -280,7 +363,7 @@ def target_count(cur, table, tenant_id):
 
 
 def load_snapshot(database_url, tenant_slug, data_dir=DEFAULT_DATA, include_pii=False, dry_run=False):
-    snapshot = read_snapshot(data_dir, include_pii)
+    snapshot = read_snapshot(data_dir, include_pii, tenant_slug=tenant_slug)
     source_counts = {table: len(rows) for table, rows in snapshot.tables.items()}
     with psycopg.connect(database_url) as conn, conn.cursor() as cur:
         tenant = cur.execute("SELECT id FROM tenants WHERE slug=%s", (tenant_slug,)).fetchone()

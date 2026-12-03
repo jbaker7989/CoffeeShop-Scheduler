@@ -3,6 +3,21 @@
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
+
+RULE_ID = "NYC-FPC-COVERAGE"
+METRIC = "supervising_certified_staff_on_site"
+LEGACY_COVERAGE_RULE = "COV-FPC"
+
+
+def supervision_rule_minimum(metric, operator, unit, enforcement, value) -> Decimal | None:
+    """Return the supported headcount threshold for exact supervision."""
+    if (metric, operator, unit, enforcement) != (METRIC, ">=", "HEADCOUNT", "HARD"):
+        return None
+    if (not isinstance(value, Decimal) or not value.is_finite() or not 1 <= value <= 2**31 - 1
+            or value != value.to_integral_value()):
+        return None
+    return value
 
 
 @dataclass(frozen=True)
@@ -51,6 +66,10 @@ class Supervision:
         )
 
     def first_gap(self, minimum: int) -> Interval | None:
+        return next((segment for segment, count in self.coverage_segments() if count < minimum), None)
+
+    def coverage_segments(self):
+        """Yield operating intervals paired with the distinct on-duty headcount."""
         for window in sorted(self.operating, key=lambda interval: interval.start):
             changes = defaultdict(Counter)
             changes[window.start]
@@ -69,6 +88,4 @@ class Supervision:
                     active[employee_id] += change
                     if not active[employee_id]:
                         del active[employee_id]
-                if len(active) < minimum:
-                    return Interval(start, end)
-        return None
+                yield Interval(start, end), len(active)

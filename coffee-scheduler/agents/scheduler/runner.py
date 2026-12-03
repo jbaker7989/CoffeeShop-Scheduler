@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
+from hashlib import sha256
 from time import monotonic
 from typing import Any
 
 from agents.scheduler.constraints import LegalityVerdict, SchedulingModel, build_model, legality_from_compliance
 from agents.scheduler.inputs import EmployeeInput, SolverInputs, assemble_solver_inputs
 from agents.scheduler.objective import _cents, build_objective
-from agents.scheduler.shifts import ShiftSlot
+from agents.scheduler.shifts import ShiftSlot, _shift_lengths
 from agents.scheduler.solve import SolveResult, SolverStopPolicy, solve_schedule
 
 
@@ -50,6 +52,25 @@ class ScheduleEconomics:
 
 
 @dataclass(frozen=True, slots=True)
+class SolverVacancy:
+    origin: str
+    location_id: int
+    day: date
+    role: str
+    start_hour: Decimal
+    end_hour: Decimal
+    station_id: str | None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "origin": self.origin, "location_id": self.location_id, "day": self.day.isoformat(),
+            "role": self.role, "start_hour": format(self.start_hour.normalize(), "f"),
+            "end_hour": format(self.end_hour.normalize(), "f"),
+            "station_id": self.station_id,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class ScheduleOutput:
     target_window: tuple[date, date]
     model_version: str
@@ -58,6 +79,7 @@ class ScheduleOutput:
     solve: SolveResult
     objective: int
     omitted_terms: tuple[str, ...]
+    vacancies: tuple[SolverVacancy, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         """Return a deterministic, JSON-ready representation for downstream consumers."""
@@ -94,6 +116,7 @@ class ScheduleOutput:
             "solve": solve,
             "objective": self.objective,
             "omitted_terms": list(self.omitted_terms),
+            "vacancies": [vacancy.to_dict() for vacancy in self.vacancies],
         }
 
 
@@ -157,6 +180,69 @@ def _economics(shifts: tuple[ScheduledShift, ...]) -> ScheduleEconomics:
     )
 
 
+def _vacancies(inputs, shifts, demand) -> tuple[SolverVacancy, ...]:
+    """Turn unambiguous uncovered demand into non-overlapping, bounded vacancy lanes."""
+    if not demand:
+        return ()
+    minimum, maximum = _shift_lengths(inputs)
+    stores = {store.location_id: store for store in inputs.stores}
+    lanes = {}
+    half = Decimal("0.5")
+    assigned = {}
+    for shift in shifts:
+        assigned.setdefault((shift.location_id, shift.day), []).append(shift)
+    for (store_id, day, hour), positions in sorted(demand.items()):
+        store = stores[store_id]
+        closing = store.partial_close_hours.get(day.weekday(), Decimal(store.open_windows[day.weekday()].close_hour))
+        capacity = min(store.stations, store.max_staff_on_floor)
+        for start in (Decimal(hour), hour + half):
+            if start + half > closing:
+                continue
+            occupants = Counter(shift.role for shift in assigned.get((store_id, day), ())
+                                if shift.start_hour < start + half and start < shift.end_hour)
+            holes = {role: max(0, needed - occupants[role]) for role, needed in positions}
+            free = max(0, capacity - occupants.total())
+            if len(positions) == 1:
+                role, = holes
+                holes[role] = min(holes[role], free)
+            if sum(holes.values()) > free:
+                continue
+            for role, count in holes.items():
+                for position in range(count):
+                    lanes.setdefault((store_id, day, role, position), []).append(start)
+
+    result = []
+    for (store_id, day, role, position), intervals in sorted(lanes.items()):
+        # A station is pinned only if both the applicable role and the physical station are unique.
+        stations = {station.station_id for station in inputs.stations
+                    if station.location_id == store_id and station.staffed_by_role == role}
+        for start, end in _vacancy_spans(intervals, half, minimum, maximum):
+            station = next(iter(stations)) if len(stations) == 1 and position == 0 else None
+            if station and any(shift.role == role and shift.start_hour < end and start < shift.end_hour
+                               for shift in assigned.get((store_id, day), ())):
+                station = None
+            origin = sha256(f"{store_id}:{day}:{role}:{position}:{start}:{end}".encode()).hexdigest()
+            result.append(SolverVacancy(origin, store_id, day, role, start, end, station))
+    return tuple(result)
+
+
+def _vacancy_spans(intervals, step, minimum, maximum):
+    first = previous = intervals[0]
+    for start in (*intervals[1:], None):
+        if start == previous + step:
+            previous = start
+            continue
+        end = previous + step
+        while end - first >= minimum:
+            stop = min(first + maximum, end)
+            # Leave a full-sized remainder when the span can support another vacancy.
+            if 0 < end - stop < minimum and end - first >= 2 * minimum:
+                stop = end - minimum
+            yield first, stop
+            first = stop
+        first = previous = start
+
+
 def run_schedule(
     conn: Any,
     *,
@@ -193,4 +279,5 @@ def run_prepared_schedule(
         solve=result,
         objective=result.objective,
         omitted_terms=terms.omitted,
+        vacancies=_vacancies(inputs, shifts, terms.vacancy_demand),
     )

@@ -65,6 +65,14 @@ export function currentScheduleWeek(timezone: string, now = new Date()): string 
   return day.toISOString().slice(0, 10);
 }
 
+export function resolveScheduleWeek(value: unknown, timezone: string, now = new Date()): string {
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const date = new Date(value + "T00:00:00Z");
+    if (date.getUTCDay() === 1 && date.toISOString().slice(0, 10) === value) return value;
+  }
+  return currentScheduleWeek(timezone, now);
+}
+
 export function scheduleCacheKey({ tenantId, employeeId }: ScheduleIdentity, weekStart: string): string {
   return `coffee-scheduler:my-schedule:v1:${tenantId}:${employeeId}:${weekStart}`;
 }

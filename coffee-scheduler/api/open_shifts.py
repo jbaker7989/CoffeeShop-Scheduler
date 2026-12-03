@@ -1,6 +1,8 @@
 """Post current published vacancies and expose a tenant-scoped employee listing."""
 
-from datetime import UTC, timedelta
+from collections import Counter
+from datetime import UTC, date, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import Annotated, Literal
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -9,10 +11,11 @@ from psycopg.errors import InsufficientPrivilege
 from psycopg.rows import dict_row
 from pydantic import BaseModel, ConfigDict, Field
 
+from agents.scheduler.shifts import shift_instant
 from data_access.session import execute_statement
 
 from .schedule_edit_request import AssignmentSpan
-from .schedule_publish import PublicationError, _target, lock_store_week
+from .schedule_publish import PublicationError, _assignments, _target, lock_store_week
 
 
 class OpenShiftPost(BaseModel):
@@ -28,11 +31,16 @@ class OpenShiftCreate(AssignmentSpan, OpenShiftPost):
     station_id: Annotated[str, Field(min_length=1, max_length=128)] | None = None
 
 
+class OpenShiftSolverPost(OpenShiftPost):
+    run_id: UUID
+    origin: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+
+
 def _vacancy(conn, shift_id: UUID, *, lock: bool = False) -> dict:
     with conn.cursor(row_factory=dict_row) as cursor:
         target = execute_statement(cursor, """
             SELECT s.schedule_id, s.location_id, s.week_start, s.version, s.status,
-                   sh.location_id AS shift_location, sh.start_at, sh.end_at, sh.role, t.timezone
+                   sh.location_id AS shift_location, sh.start_at, sh.end_at, sh.role, sh.station_id, t.timezone
             FROM shifts sh
             JOIN schedules s USING (tenant_id, schedule_id)
             JOIN tenants t ON t.id = sh.tenant_id
@@ -105,7 +113,9 @@ def post_open_shift(conn, tenant_id: str, actor: str, shift_id: UUID, payload: O
         return existing
 
 
-def create_open_shift(conn, tenant_id: str, actor: str, schedule_id: UUID, payload: OpenShiftCreate) -> dict:
+def create_open_shift(
+    conn, tenant_id: str, actor: str, schedule_id: UUID, payload: OpenShiftCreate, *, solver_origin: bool = False,
+) -> dict:
     target = _target(conn, schedule_id)
     lock_store_week(conn, tenant_id, target)
     current = _target(conn, schedule_id, lock=True)
@@ -118,11 +128,12 @@ def create_open_shift(conn, tenant_id: str, actor: str, schedule_id: UUID, paylo
     location = current["location_id"]
     if payload.station_id is not None and execute_statement(conn, """
         SELECT 1 FROM stations WHERE tenant_id = app_current_tenant() AND location_id = %s
-          AND station_id = %s AND deleted_at IS NULL FOR SHARE
-    """, (location, payload.station_id)).fetchone() is None:
+          AND station_id = %s AND staffed_by_role = %s AND deleted_at IS NULL FOR SHARE
+    """, (location, payload.station_id, payload.role)).fetchone() is None:
         raise PublicationError(422, "The station is unavailable at this store.")
 
-    shift_id = uuid5(NAMESPACE_URL, f"open-shift:{tenant_id}:{actor}:{payload.request_id}")
+    identity = "solver" if solver_origin else actor
+    shift_id = uuid5(NAMESPACE_URL, f"open-shift:{tenant_id}:{identity}:{payload.request_id}")
     expected = (schedule_id, location, payload.station_id, payload.role, payload.start_at, payload.end_at)
     inserted = execute_statement(conn, """
         INSERT INTO shifts (tenant_id, shift_id, schedule_id, location_id, station_id, role, start_at, end_at)
@@ -145,6 +156,77 @@ def create_open_shift(conn, tenant_id: str, actor: str, schedule_id: UUID, paylo
     return post_open_shift(conn, tenant_id, actor, shift_id, payload)
 
 
+def _solver_span(row, zone):
+    day = date.fromisoformat(row["day"])
+    start, end = Decimal(row["start_hour"]), Decimal(row["end_hour"])
+    if not start.is_finite() or not end.is_finite() or not 0 <= start < end <= 24:
+        raise ValueError("Invalid solver shift span.")
+    if start * 2 % 1 or end * 2 % 1:
+        raise ValueError("Invalid solver shift grid.")
+    return shift_instant(day, start, zone), shift_instant(day, end, zone)
+
+
+def post_solver_vacancy(conn, tenant_id, actor, schedule_id, payload):
+    target = _target(conn, schedule_id)
+    lock_store_week(conn, tenant_id, target)
+    locked = _target(conn, schedule_id, lock=True)
+    if (locked["status"] != "published" or locked["version"] != payload.expected_version
+            or (target["location_id"], target["week_start"]) != (locked["location_id"], locked["week_start"])):
+        raise PublicationError(409, "The published schedule version changed.")
+    if not execute_statement(conn, "SELECT public.open_shift_actor_matches(%s, NULL)", (actor,)).fetchone()[0]:
+        raise PublicationError(403, "Forbidden.")
+    checkpoint_row = execute_statement(conn, """
+        SELECT c.checkpoint, t.timezone
+        FROM schedule_draft_runs r
+        JOIN tenants t ON t.id = r.tenant_id
+        JOIN LATERAL (
+            SELECT checkpoint FROM langgraph_checkpoints c
+            WHERE (c.tenant_id, c.agent_id) = (r.tenant_id, r.id)
+            ORDER BY seq DESC LIMIT 1
+        ) c ON true
+        WHERE r.tenant_id = app_current_tenant() AND r.id = %s AND r.stage = 'done'
+          AND r.updated_at >= statement_timestamp() - interval '7 days'
+    """, (payload.run_id,)).fetchone()
+    if checkpoint_row is None:
+        raise PublicationError(404, "Solver vacancy not found.")
+    checkpoint, timezone = checkpoint_row
+    location, week = locked["location_id"], locked["week_start"]
+    try:
+        result = checkpoint["state"]["result"]
+        if (checkpoint["workflow"], checkpoint["stage"], checkpoint["version"], result["run_id"], result["status"]) != (
+            "schedule-draft", "done", 1, str(payload.run_id), "draft",
+        ):
+            raise ValueError
+        zone = ZoneInfo(timezone)
+        solved_schedule = result["schedule"]
+        matches = [row for row in solved_schedule.get("vacancies", [])
+                   if row["origin"] == payload.origin and row["location_id"] == location]
+        if not matches:
+            raise PublicationError(404, "Solver vacancy not found.")
+        vacancy, = matches
+        start, end = _solver_span(vacancy, zone)
+        crew = Counter(
+            (shift["employee_id"], shift["role"], *_solver_span(shift, zone))
+            for shift in solved_schedule["shifts"]
+            if shift["location_id"] == location and week <= date.fromisoformat(shift["day"]) < week + timedelta(days=7)
+        )
+        create = OpenShiftCreate(
+            request_id=uuid5(payload.run_id, payload.origin), expected_version=payload.expected_version,
+            mode=payload.mode, start_at=start.isoformat(), end_at=end.isoformat(), role=vacancy["role"],
+            station_id=vacancy["station_id"],
+        )
+    except (KeyError, TypeError, ValueError, ZoneInfoNotFoundError, InvalidOperation, OverflowError):
+        raise PublicationError(409, "The solver vacancy evidence could not be validated.") from None
+    current_crew = Counter((row["employee_id"], row["role"], row["start_at"], row["end_at"])
+                           for row in _assignments(conn, schedule_id))
+    if crew != current_crew:
+        raise PublicationError(409, "The published crew no longer matches the solver result.")
+    return create_open_shift(conn, tenant_id, actor, schedule_id, create, solver_origin=True)
+
+
 def list_open_shifts(conn) -> list[dict]:
     with conn.cursor(row_factory=dict_row) as cursor:
-        return execute_statement(cursor, "SELECT * FROM public.employee_open_shifts()").fetchall()
+        return execute_statement(cursor, """
+            SELECT * FROM public.employee_open_shifts() opening
+            WHERE NOT EXISTS (SELECT 1 FROM public.employee_reserved_openings() reserved WHERE reserved = opening.id)
+        """).fetchall()

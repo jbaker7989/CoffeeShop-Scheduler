@@ -13,7 +13,7 @@ availability acceptance criteria (F72.ac1–ac8).
 - `agents/scheduler/inputs.py` (`TimeOffPeriod`, approved-leave load) and
   `agents/scheduler/constraints.py` (a dedicated `time_off` hard-exclusion assumption group).
 - `api/time_off.py` operations; gateway `/me/time-off` (employee) and `/time-off` (manager)
-  endpoints; `(employee)/time-off` and `(manager)/time-off` UI.
+  endpoints; `/me/time-off` employee UI and `/time-off` manager UI.
 
 ## Acceptance criteria
 

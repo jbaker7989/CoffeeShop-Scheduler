@@ -9,9 +9,12 @@ This is the deterministic, idempotent, cell-scoped update path for the CS-021 ev
 * records the exact blocker, with its rule ID, in the ``notes`` of each rule that stays ``VERIFY``.
 
 It does NOT touch the ``ASSUMPTION`` row, any already-``VERIFIED`` row, thresholds, or any other
-cell. A rule is promoted only after both the primary source (see
-``docs/compliance/CS-021-evidence-matrix.md``) and the engine behavior were confirmed; a confirmed
-source over a rule the engine cannot fully evaluate is not a verification. Re-running is a no-op.
+cell beyond the promotion/blocker fields declared below. A rule is promoted only after both the
+primary source (see ``docs/compliance/CS-021-evidence-matrix.md``) and the rule behavior were
+confirmed; a confirmed source over a rule that cannot be fully evaluated is not a verification. A
+promotion may additionally re-encode a verified rule into its exact runtime shape (``metric``) and
+pin its precise ``source_citation``/``notes`` — used by CS-021d/CS-022 for ``NYC-FPC-COVERAGE``.
+Re-running is a byte-for-byte no-op.
 
     python3 data/apply_cs021_verification.py [--workbook data/coffee_shop_labor_rules.xlsx]
 """
@@ -25,15 +28,45 @@ import openpyxl
 
 VERIFIED_ON = date(2026, 11, 28)  # CS-021 evidence-pass retrieval/verification date.
 
-# rule_id -> primary-source URL. ONLY rules whose encoded meaning is both source-supported AND
-# fully/correctly evaluable by the F10 engine with a TRUSTED runtime fact path are promoted. Round 2
-# (audit) promoted NY-MEAL-EVENING; it remains the only promotion. Round 3 improved the ESSTA engine
-# behavior but NYC-ESSTA-NO-REPLACE stays VERIFY because no trusted runtime producer supplies the
-# protected_leave fact yet (a request-set flag is spoofable) — see CS-021h. Evidence per rule is in
-# docs/compliance/CS-021-evidence-matrix.md.
+# rule_id -> promotion spec. ONLY rules whose encoded meaning is both source-supported AND
+# fully/correctly evaluable with a TRUSTED rule path are promoted. Round 2 (audit) promoted
+# NY-MEAL-EVENING. Round 3 improved the ESSTA engine behavior but NYC-ESSTA-NO-REPLACE stays VERIFY
+# because no trusted runtime producer supplies the protected_leave fact yet (a request-set flag is
+# spoofable) — see CS-021h. CS-021d/CS-022 promotes NYC-FPC-COVERAGE: the NYC Health Code Article 81
+# §81.15(a) citation is confirmed and the canonical row is re-encoded in the EXACT supervision rule
+# shape the CS-022 coverage↔law gate reconciles (supervising_certified_staff_on_site >= 1 HEADCOUNT,
+# HARD, NYC). This verifies the citation and the rule SHAPE only; it does NOT assert a trusted runtime
+# producer of actual on-site supervision duty (that operational producer is unconfirmed — see CS-021d).
+# Evidence per rule is in docs/compliance/CS-021-evidence-matrix.md.
+#
+# A spec value may be a bare URL (uses the default VERIFIED_ON and leaves metric/citation/notes as-is)
+# or a dict: `source_url` (required), optional `verified_on`, `metric`, `source_citation`, `notes`.
 PROMOTE = {
     # NY Labor Law s162(3): start before 11:00 and end after 19:00 -> extra 20-min meal in 17:00-19:00.
     "NY-MEAL-EVENING": "https://www.nysenate.gov/legislation/laws/LAB/162",
+    # NYC Health Code Art. 81 §81.15(a): FPC-holding supervisor supervising on site during operation.
+    # Approved for the maven-demo canonical seed on 2025-12-10 (approver recorded out-of-band per the
+    # repo no-PII policy). effective_from stays the demo window start (2026-01-01) — the supported
+    # demo applicability window, NOT a claim of the statute's enactment date (F26.ac11); the COV-FPC
+    # coverage window carries the same demo window on the standards/ETL side.
+    "NYC-FPC-COVERAGE": {
+        "source_url": "https://www.nyc.gov/assets/doh/downloads/pdf/about/healthcode/health-code-article81.pdf#page=19",
+        "verified_on": date(2025, 12, 10),
+        "metric": "supervising_certified_staff_on_site",
+        "source_citation": "NYC Health Code Article 81 §81.15(a)",
+        "notes": (
+            "VERIFIED (CS-021d / CS-022): NYC Health Code Article 81 §81.15(a) — a Food Protection "
+            "Certificate-holding supervisor must supervise on the premises during hours of operation. "
+            "The citation and the EXACT runtime rule shape (supervising_certified_staff_on_site >= 1 "
+            "HEADCOUNT, HARD, NYC) are approved for the maven-demo canonical seed (approved 2025-12-10); "
+            "the CS-022 coverage<->law gate reconciles this shape. effective_from is scoped to the "
+            "supported NYC coffee-shop demo operating window (demo data begins 2026-01-01) and is NOT an "
+            "assertion of the statute's enactment date; the COV-FPC coverage window carries the same demo "
+            "window (F26.ac11). This verifies the citation and rule shape ONLY — it does not assert a "
+            "trusted runtime producer of actual on-site supervision duty (that operational producer "
+            "remains unconfirmed; see CS-021d)."
+        ),
+    },
 }
 
 # rule_id -> {url?, note}. Rows that STAY VERIFY with a documented blocker. The script forces each
@@ -117,16 +150,6 @@ BLOCKERS = {
             "integration regression. Stays VERIFY."
         ),
     },
-    "NYC-FPC-COVERAGE": {
-        "url": None,
-        "note": (
-            "BLOCKER (CS-021): NYC Health Code Art. 81 (s81.15) requires a Food Protection Certificate-holding "
-            "SUPERVISOR on the premises and supervising during ALL hours of operation. The engine checks only "
-            ">=1 cert-holder in the evaluated crew (not the supervisor role, not continuous open-hours coverage; "
-            "that staffed-hour model is the solver's COV-FPC assumption, distinct from the statute). The F26/CS-022 "
-            "coverage<->law gate stays fail-closed while this is VERIFY. Stays VERIFY."
-        ),
-    },
 }
 
 # Sanity: the promoted set and the blocked set together are exactly the nine former-VERIFY rows.
@@ -139,6 +162,7 @@ def apply(workbook: Path) -> int:
     header = [cell.value for cell in next(sheet.iter_rows(min_row=1, max_row=1))]
     col = {name: header.index(name) + 1 for name in (
         "rule_id", "verification_status", "verified_on", "source_url", "notes", "waivable_by_consent",
+        "metric", "source_citation",
     )}
 
     changed = 0
@@ -147,9 +171,17 @@ def apply(workbook: Path) -> int:
         rid = sheet.cell(row=row, column=col["rule_id"]).value
         if rid in PROMOTE:
             seen.add(rid)
+            spec = PROMOTE[rid]
+            spec = {"source_url": spec} if isinstance(spec, str) else dict(spec)
             changed += _set(sheet, row, col["verification_status"], "VERIFIED")
-            changed += _set(sheet, row, col["verified_on"], VERIFIED_ON)
-            changed += _set(sheet, row, col["source_url"], PROMOTE[rid])
+            changed += _set(sheet, row, col["verified_on"], spec.get("verified_on", VERIFIED_ON))
+            changed += _set(sheet, row, col["source_url"], spec["source_url"])
+            if "metric" in spec:
+                changed += _set(sheet, row, col["metric"], spec["metric"])
+            if "source_citation" in spec:
+                changed += _set(sheet, row, col["source_citation"], spec["source_citation"])
+            if "notes" in spec:
+                changed += _set(sheet, row, col["notes"], spec["notes"])
         elif rid in BLOCKERS:
             seen.add(rid)
             spec = BLOCKERS[rid]

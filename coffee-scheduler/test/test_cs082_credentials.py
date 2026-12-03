@@ -166,6 +166,14 @@ class CredentialsMigrationTests(unittest.TestCase):
             execute = conn.exec_driver_sql
             try:
                 tenant = seed(execute)
+                import_module("db.migrations.versions.0046_cs079_due_reservation_lookup").downgrade()
+                import_module("db.migrations.versions.0045_cs079_claim_outcome_inbox").downgrade()
+                import_module("db.migrations.versions.0044_cs021d_actual_review_lookup").downgrade()
+                import_module("db.migrations.versions.0043_cs079_quote_acknowledgement").downgrade()
+                import_module("db.migrations.versions.0042_cs021d_actual_supervision").downgrade()
+                import_module("db.migrations.versions.0041_cs021d_publication_evidence").downgrade()
+                import_module("db.migrations.versions.0040_cs021d_supervision_intake").downgrade()
+                import_module("db.migrations.versions.0039_cs021d_site_supervision").downgrade()
                 migration.downgrade()
                 self.assertIsNone(execute("SELECT to_regclass('public.employee_credentials')").scalar_one())
                 self.assertTrue(execute(

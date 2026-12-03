@@ -247,10 +247,16 @@ class SchedulePublicationTests(unittest.TestCase):
 
     # spec: F74.ac3
     def test_hard_cap_refuses_publish_and_clean_draft_passes(self):
-        from api.schedule_publish import PublicationError
+        from api.schedule_publish import PublicationError, preflight
+
+        def check_draft(schedule):
+            # This fixture lends an open rollback-only transaction. Exercise the same
+            # preflight under app_ro without changing that transaction after seeding.
+            with self.db._publication_session("app_ro", str(self.tenant)) as conn:
+                return preflight(conn, str(self.tenant), schedule)
 
         draft, _ = self.draft(end="19:00")
-        check = self.db.check_schedule_publication(str(self.tenant), draft)
+        check = check_draft(draft)
         self.assertFalse(check["can_publish"])
         with self.assertRaises(PublicationError) as caught:
             self.publish(draft)
@@ -268,7 +274,7 @@ class SchedulePublicationTests(unittest.TestCase):
             ).fetchone(),
         )
         clean, _ = self.draft()
-        self.assertTrue(self.db.check_schedule_publication(str(self.tenant), clean)["can_publish"])
+        self.assertTrue(check_draft(clean)["can_publish"])
         self.assertTrue(self.publish(clean)["changed"])
 
     # spec: F74.ac6
@@ -297,6 +303,11 @@ class SchedulePublicationTests(unittest.TestCase):
     # spec: F74.ac6
     def test_migration_round_trip(self):
         migration = import_module("db.migrations.versions.0030_cs078_schedule_publish")
+        dependents = (import_module(f"db.migrations.versions.{name}") for name in (
+            "0046_cs079_due_reservation_lookup", "0045_cs079_claim_outcome_inbox", "0044_cs021d_actual_review_lookup",
+            "0043_cs079_quote_acknowledgement", "0042_cs021d_actual_supervision", "0041_cs021d_publication_evidence", "0040_cs021d_supervision_intake", "0039_cs021d_site_supervision",
+            "0038_cs079_claims", "0037_cs079_open_shift_postings",
+        ))
 
         def check_objects(expected):
             self.assertEqual(
@@ -313,6 +324,8 @@ class SchedulePublicationTests(unittest.TestCase):
 
         check_objects(True)
         with self.conn.transaction(force_rollback=True), patch.object(migration.op, "execute", self.conn.execute):
+            for dependent in dependents:
+                dependent.downgrade()
             migration.downgrade()
             check_objects(False)
             migration.upgrade()

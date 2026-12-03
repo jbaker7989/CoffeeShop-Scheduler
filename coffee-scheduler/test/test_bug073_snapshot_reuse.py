@@ -150,6 +150,10 @@ class SnapshotReuseDatabaseTests(unittest.TestCase):
                 train(conn, model_version=version, feature_version=version, window=(date(2023, 1, 1), date(2023, 6, 2)))
                 rows = build_inference_rows(conn, window=target, history_feature_version=version)
                 persist_forecasts(conn, predict(conn, version, target_window=target, rows=rows))
+                # The verified NYC-FPC-COVERAGE rule binds on this forward day; seed scoped synthetic
+                # reviewed planned supervision so the snapshot adapter loads on the eligible path.
+                from supervision_fixtures import seed_all_stores
+                seed_all_stores(conn, tenant_id=TENANT, days=[DAY], zone=ZoneInfo("America/New_York"))
                 inputs = assemble_solver_inputs(conn, target_window=target, model_version=version)
                 employee = inputs.employees[0]
                 start = datetime(2026, 12, 7, 8, tzinfo=ZoneInfo("America/New_York"))

@@ -20,6 +20,21 @@ import psycopg
 _SOURCE_JURISDICTIONS = ("US-FED", "NY-STATE", "NYC")
 _TARGET_JURISDICTION = "NY-STATE+NYC"
 
+# CS-021d/CS-022 demo-scope boundary. NYC-FPC-COVERAGE is VERIFIED in the maven-demo canonical seed
+# ONLY — the 2025-12-10 reviewer approval is scoped to that NYC coffee-shop demo. The global
+# NY-STATE+NYC template provisions UNRELATED tenants (migration 0016), so it must NOT inherit that
+# demo approval: a new tenant must obtain and record its own approval before the rule is VERIFIED.
+# The seed therefore copies NYC-FPC-COVERAGE's legal ENCODING (metric/citation/shape) but strips its
+# demo verification (status -> VERIFY, verified_on/source_url -> NULL) with a template note. Fail-closed
+# is preserved: a new tenant's CS-022 gate reports this rule unverified until that tenant verifies it.
+_FPC_RULE = "NYC-FPC-COVERAGE"
+_FPC_TEMPLATE_NOTE = (
+    "Food Protection Certificate supervisor coverage (NYC Health Code Article 81 §81.15(a)). TEMPLATE "
+    "row for new-tenant provisioning: verification is NOT inherited. The maven-demo demo approval "
+    "(2025-12-10) is scoped to that seed; each tenant must obtain and record its own approval before this "
+    "rule is marked VERIFIED. Stays VERIFY until then."
+)
+
 _SEED_SQL = """
 INSERT INTO labor_rule_templates (
  jurisdiction, rule_id, rule_category, rule_jurisdiction, wage_order, enforcement,
@@ -29,14 +44,18 @@ INSERT INTO labor_rule_templates (
  effective_from, effective_to, source_citation, source_url, verification_status,
  verified_on, notes
 )
-SELECT %s, r.rule_id, r.rule_category, r.jurisdiction, r.wage_order, r.enforcement,
+SELECT %(target)s, r.rule_id, r.rule_category, r.jurisdiction, r.wage_order, r.enforcement,
  r.applies_age_min, r.applies_age_max, r.applies_school_status, r.applies_day_type,
  r.applies_season, r.requires_employer_flag, r.metric, r.operator, r.value_num,
  r.value_time, r.value_text, r.unit, r.consequence, r.waivable_by_consent,
  r.waiver_doc_required, r.priority, r.effective_from, r.effective_to, r.source_citation,
- r.source_url, r.verification_status, r.verified_on, r.notes
+ -- Demo-scoped NYC-FPC-COVERAGE approval is NOT propagated to the global template.
+ CASE WHEN r.rule_id = %(fpc)s THEN NULL     ELSE r.source_url END,
+ CASE WHEN r.rule_id = %(fpc)s THEN 'VERIFY' ELSE r.verification_status END,
+ CASE WHEN r.rule_id = %(fpc)s THEN NULL     ELSE r.verified_on END,
+ CASE WHEN r.rule_id = %(fpc)s THEN %(fpc_note)s ELSE r.notes END
 FROM labor_rules r JOIN tenants t ON t.id = r.tenant_id
-WHERE t.slug = 'maven-demo' AND r.jurisdiction = ANY(%s) AND r.deleted_at IS NULL
+WHERE t.slug = 'maven-demo' AND r.jurisdiction = ANY(%(sources)s) AND r.deleted_at IS NULL
 ON CONFLICT (jurisdiction, rule_id, effective_from) DO NOTHING
 """
 
@@ -204,7 +223,10 @@ def apply_cs021_template_upgrade(database_url: str) -> int:
 def seed(database_url: str) -> int:
     with psycopg.connect(database_url) as conn:
         with conn.cursor() as cur:
-            cur.execute(_SEED_SQL, (_TARGET_JURISDICTION, list(_SOURCE_JURISDICTIONS)))
+            cur.execute(_SEED_SQL, {
+                "target": _TARGET_JURISDICTION, "sources": list(_SOURCE_JURISDICTIONS),
+                "fpc": _FPC_RULE, "fpc_note": _FPC_TEMPLATE_NOTE,
+            })
             inserted = cur.rowcount
             total = cur.execute(
                 "SELECT count(*) FROM labor_rule_templates WHERE jurisdiction = %s",

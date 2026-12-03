@@ -6,10 +6,12 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 from typing import Literal
 from urllib.parse import urlsplit
 
 from .engine import BLOCKING_ENFORCEMENT, LAW_ID
+from .supervision import LEGACY_COVERAGE_RULE, RULE_ID, supervision_rule_minimum
 
 LAW_MARKER = re.compile(r"\bLAW\b", re.IGNORECASE)
 # Keep an entire ID-shaped token so the engine grammar cannot accept a partial ID.
@@ -17,6 +19,7 @@ CITATION_TOKEN = re.compile(r"(?<![\w-])[A-Z]{2,}-[\w-]*")
 Condition = Literal[
     "missing_citation", "malformed_citation", "missing_rule", "invalid_coverage_validity",
     "date_gap", "overlapping_versions", "unverified_rule", "invalid_evidence", "enforcement_conflict",
+    "supervision_citation_missing", "supervision_rule_incompatible",
 ]
 
 
@@ -60,6 +63,11 @@ class LaborRule:
     verified_on: date | None
     source_citation: str | None
     source_url: str | None
+    metric: str | None = None
+    operator: str | None = None
+    unit: str | None = None
+    minimum: Decimal | None = None
+    applies_to_tenant: bool = True
 
 
 @dataclass(frozen=True)
@@ -90,7 +98,9 @@ def _range_key(interval: DateRange) -> tuple:
     return (interval.lower is not None, interval.lower, interval.upper is None, interval.upper)
 
 
-def _version_findings(window: DateRange, versions: list[LaborRule]) -> Iterator[tuple[Condition, DateRange]]:
+def _version_findings(
+    window: DateRange, versions: list[LaborRule], *, supervision: bool,
+) -> Iterator[tuple[Condition, DateRange]]:
     # Check date geometry independently so an unverified version cannot hide a
     # separate date gap. Each version intersecting the window must also be verified.
     cursor = window.lower
@@ -108,6 +118,12 @@ def _version_findings(window: DateRange, versions: list[LaborRule]) -> Iterator[
             yield "unverified_rule", interval
         elif not _has_evidence(rule):
             yield "invalid_evidence", interval
+        if supervision and rule.verification_status == "VERIFIED" and (
+            not rule.applies_to_tenant or supervision_rule_minimum(
+                rule.metric, rule.operator, rule.unit, rule.enforcement, rule.minimum,
+            ) is None
+        ):
+            yield "supervision_rule_incompatible", interval
         if rule.enforcement not in BLOCKING_ENFORCEMENT:
             yield "enforcement_conflict", interval
 
@@ -119,6 +135,10 @@ def _version_findings(window: DateRange, versions: list[LaborRule]) -> Iterator[
         yield "date_gap", DateRange(cursor, window.upper)
 
 
+def is_law_coverage(coverage: CoverageRule) -> bool:
+    return bool(LAW_MARKER.search(" ".join(value or "" for value in (coverage.description, coverage.value, coverage.basis))))
+
+
 def reconcile(coverage_rows: Iterable[CoverageRule], labor_rows: Iterable[LaborRule]) -> list[Finding]:
     """Check every distinct citation on every LAW row, returning deterministic findings."""
     versions: dict[tuple[str, str], list[LaborRule]] = defaultdict(list)
@@ -128,7 +148,7 @@ def reconcile(coverage_rows: Iterable[CoverageRule], labor_rows: Iterable[LaborR
     findings: list[Finding] = []
     for coverage in coverage_rows:
         text = " ".join(value or "" for value in (coverage.description, coverage.value, coverage.basis))
-        if not LAW_MARKER.search(text):
+        if not is_law_coverage(coverage):
             continue
         window = coverage.validity
         tenant, coverage_id = coverage.tenant_id, coverage.rule_id
@@ -143,6 +163,8 @@ def reconcile(coverage_rows: Iterable[CoverageRule], labor_rows: Iterable[LaborR
             findings.append(Finding(tenant, coverage_id, None, window, "malformed_citation"))
         elif not cited:
             findings.append(Finding(tenant, coverage_id, None, window, "missing_citation"))
+        if coverage_id == LEGACY_COVERAGE_RULE and RULE_ID not in cited:
+            findings.append(Finding(tenant, coverage_id, RULE_ID, window, "supervision_citation_missing"))
 
         for rule_id in cited:
             rules = versions.get((tenant, rule_id))
@@ -150,7 +172,9 @@ def reconcile(coverage_rows: Iterable[CoverageRule], labor_rows: Iterable[LaborR
                 findings.append(Finding(tenant, coverage_id, rule_id, window, "missing_rule"))
             elif window is not None and window.has_days:
                 findings.extend(Finding(tenant, coverage_id, rule_id, interval, condition)
-                                for condition, interval in _version_findings(window, rules))
+                                for condition, interval in _version_findings(
+                                    window, rules, supervision=coverage_id == LEGACY_COVERAGE_RULE and rule_id == RULE_ID,
+                                ))
 
     return sorted(findings, key=lambda item: (
         item.tenant_id, item.coverage_rule_id, item.labor_rule_id or "",

@@ -1,0 +1,94 @@
+name: Coverage-Law gate (CS-022)
+
+# F26/CS-022 — on-demand coverage↔law reconciliation against the canonical seed.
+#
+# This workflow provisions a disposable PostgreSQL 16 service, applies the
+# Alembic migrations, imports the canonical `maven-demo` workbook, seeds the
+# rule templates, and runs the REAL fail-closed gate
+# (`python -m compliance.coverage_law_gate`). The gate's exit code is the job's
+# result: 0 pass, 1 reconciliation findings, 2 setup error — nonzero fails the
+# job (F26.ac10). Nothing here suppresses or masks that exit.
+#
+# It is manual-only (workflow_dispatch) while CS-021 approval is pending and the
+# canonical seed still carries a known finding (an unverified NYC-FPC-COVERAGE
+# rule and a pre-2026-01-01 date gap). Do NOT add pull_request/push triggers or
+# register this job in branch protection until an unchanged canonical run passes
+# with approved evidence (F26 required-activation gate).
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: coverage-law-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.14"
+  # Disposable service credentials for the CI-local Postgres only; identical to
+  # the main CI job. The owner DSN runs migrations/ETL; the gate reads as app_ro.
+  DATABASE_URL: postgresql://coffeeshop:coffeeshop@localhost:5432/coffeeshop
+  DATABASE_URL_DIRECT: postgresql+psycopg://coffeeshop:coffeeshop@localhost:5432/coffeeshop
+
+defaults:
+  run:
+    working-directory: coffee-scheduler
+
+jobs:
+  coverage-law-canonical:
+    name: Coverage-law canonical check (manual, not a merge gate)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: coffeeshop
+          POSTGRES_PASSWORD: coffeeshop
+          POSTGRES_DB: coffeeshop
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U coffeeshop"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: coffee-scheduler/requirements.txt
+      - name: Install project dependencies
+        # requirements.txt pins psycopg, pandas/openpyxl (ETL), alembic, and
+        # opentelemetry-api (the gate's db boundary span). PyYAML backs the
+        # workflow-contract test below.
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install PyYAML==6.0.3
+
+      - name: Apply migrations
+        working-directory: coffee-scheduler/db
+        env:
+          DATABASE_URL: ${{ env.DATABASE_URL_DIRECT }}
+        run: alembic -c alembic.ini upgrade head
+
+      - name: Import canonical maven-demo workbook
+        run: python ../scripts/etl_excel_to_postgres.py --database-url "$DATABASE_URL" --tenant-slug maven-demo
+
+      - name: Seed rule templates
+        # Backfilled from the seeded verified rule set; must run after the ETL.
+        run: python scripts/seed_rule_templates.py --database-url "$DATABASE_URL"
+
+      - name: Run F26 contract tests (before the canonical check)
+        # Focused contracts run first so a failing canonical gate cannot hide a
+        # broken contract. Pure gate contracts, the live RLS/identity contracts,
+        # and the on-demand workflow contract (F26.ac10).
+        run: python -m unittest discover -s test -p 'test_cs022_*.py' -v
+
+      - name: Run the real coverage-law gate on the canonical seed
+        # The gate's nonzero exit fails this job (F26.ac10). No `|| true`, no
+        # continue-on-error: the canonical finding is surfaced, never suppressed.
+        run: python -m compliance.coverage_law_gate --tenant-id 00000000-0000-0000-0000-000000000001 --tenant-slug maven-demo
