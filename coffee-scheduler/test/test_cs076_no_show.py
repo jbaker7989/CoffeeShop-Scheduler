@@ -134,6 +134,34 @@ class NoShowDatabaseTests(unittest.TestCase):
         self.as_role("app_rw")
         self.assertEqual(evaluate(self.conn, NOW), {"detected": 0, "resolved": 0})
 
+    # spec: F73.ac14 — a decided leave belongs to its employee and local shift-start day.
+    def test_approved_time_off_never_emits_a_new_cover_request(self):
+        local_start = datetime(2027, 4, 5, 2, tzinfo=UTC)
+        shift = self.shift(11, 12, start=local_start)
+        self.conn.execute("""
+            INSERT INTO time_off_requests (tenant_id, employee_id, start_date, end_date, reason,
+                                           status, decided_by, decided_at)
+            VALUES (%s, 11, '2027-04-04', '2027-04-04', 'private reason', 'approved', %s, %s)
+        """, (self.tenant, uuid4(), local_start - timedelta(seconds=1)))
+        self.as_role("app_rw")
+        as_of = local_start + timedelta(minutes=16)
+        self.assertEqual(evaluate(self.conn, as_of), {"detected": 1, "resolved": 0})
+        request, = list_cover_requests(self.conn)["requests"]
+        self.assertEqual((request["shift_id"], request["employee_id"]), (shift, 12))
+        self.assertNotIn("private reason", str(request))
+
+    # spec: F73.ac14 — pending leave and an approval after the as-of instant cannot suppress detection.
+    def test_future_approval_and_pending_requests_do_not_mask_missing_clock_in(self):
+        self.shift(11, 12)
+        self.conn.execute("""
+            INSERT INTO time_off_requests (tenant_id, employee_id, start_date, end_date, status, decided_by, decided_at)
+            VALUES (%s, 11, %s, %s, 'approved', %s, %s),
+                   (%s, 12, %s, %s, 'requested', NULL, NULL)
+        """, (self.tenant, START.date(), START.date(), uuid4(), NOW + timedelta(seconds=1),
+              self.tenant, START.date(), START.date()))
+        self.as_role("app_rw")
+        self.assertEqual(evaluate(self.conn, NOW), {"detected": 2, "resolved": 0})
+
     # spec: F73.ac11
     def test_repeated_evaluation_emits_once_per_assignment(self):
         shift = self.shift(11, 12)

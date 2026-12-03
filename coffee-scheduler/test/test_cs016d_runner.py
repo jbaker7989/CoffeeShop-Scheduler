@@ -238,6 +238,11 @@ class DatabaseRunnerTests(unittest.TestCase):
                 forecasts = predict(conn, version, target_window=target,
                                     rows=build_inference_rows(conn, window=target, history_feature_version=version))
                 persist_forecasts(conn, forecasts)
+                # The verified NYC-FPC-COVERAGE rule binds on this forward day; seed scoped synthetic
+                # reviewed planned supervision so the solve runs on the eligible path.
+                from supervision_fixtures import seed_all_stores
+                seed_all_stores(conn, tenant_id="00000000-0000-0000-0000-000000000001",
+                                days=[DAY], zone=ZoneInfo("America/New_York"))
                 inputs = assemble_solver_inputs(conn, target_window=target, model_version=version)
                 output = run_schedule(conn, target_window=target, model_version=version, policy=DB_CAPPED)
                 self.assertTrue(output.shifts)

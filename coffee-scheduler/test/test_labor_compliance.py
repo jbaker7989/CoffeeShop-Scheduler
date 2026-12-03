@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "coffee-scheduler"))
 
 from compliance.engine import (  # noqa: E402
+    SUPERVISION_VOCABULARY,
     SUPPORTED,
     Break,
     ComplianceConfigError,
@@ -41,7 +42,8 @@ from compliance.engine import (  # noqa: E402
 NY = ZoneInfo("America/New_York")
 TENANT = "00000000-0000-0000-0000-000000000001"
 DSN = os.environ.get("DATABASE_URL", "postgresql://coffeeshop:coffeeshop@localhost:5432/coffeeshop")
-PGBOUNCER_DSN = os.environ.get("PGBOUNCER_DATABASE_URL", "postgresql://coffeeshop:coffeeshop@localhost:6432/coffeeshop")
+PGBOUNCER_CONFIG = os.environ.get("PGBOUNCER_DATABASE_URL") or os.environ.get("PGBOUNCER_URL")
+PGBOUNCER_DSN = PGBOUNCER_CONFIG or "postgresql://coffeeshop:coffeeshop@localhost:6432/coffeeshop"
 
 
 def rule(**kwargs):
@@ -383,7 +385,13 @@ class LaborComplianceSpecifications(unittest.TestCase):
             return str(value)
 
         found = {vocab_key(row.metric, cell(row.operator), cell(row.unit)) for row in frame.itertuples(index=False)}
-        self.assertEqual(found, SUPPORTED)
+        # CS-021d/CS-022 (F26.ac11): the canonical NYC-FPC-COVERAGE row now carries the VERIFIED
+        # supervision metric (supervising_certified_staff_on_site) instead of the legacy crew-headcount
+        # metric. The engine retains the legacy certified_staff_on_site handler for crew-level profiles,
+        # so the seeded sheet's vocabulary is SUPPORTED with that one legacy key replaced by the
+        # independently-pinned SUPERVISION_VOCABULARY. Every found key is still an engine-evaluable handler.
+        expected = (SUPPORTED - {("certified_staff_on_site", ">=", "HEADCOUNT")}) | {SUPERVISION_VOCABULARY}
+        self.assertEqual(found, expected)
 
     # spec: F10.ac13
     def test_law_coverage_citation_must_name_a_blocking_rule(self):
@@ -549,10 +557,13 @@ class PostgresIsolation(unittest.TestCase):
                 ).fetchone()
                 self.assertEqual(who, baseline)
                 self.assertIn(tenant, (None, ""))
-        except Exception as exc:
-            self.skipTest(f"PgBouncer 6432 unavailable: {exc}")
+        except psycopg.OperationalError as exc:
+            if PGBOUNCER_CONFIG:
+                raise
+            self.skipTest(f"Local PgBouncer unavailable: {exc}")
 
     # spec: F10.ac11
+    @unittest.skipUnless(os.environ.get("DATABASE_URL"), "DATABASE_URL required for PostgreSQL integration")
     def test_wrong_tenant_is_not_a_legal_shift(self):
         start = datetime(2026, 11, 18, 9, 0, tzinfo=NY)
         item = proposal(start_at=start, end_at=start + timedelta(hours=6), tenant_id=str(uuid.uuid4()))
@@ -583,7 +594,13 @@ class PostgresIsolation(unittest.TestCase):
                 role="Shift lead", start_at=start, end_at=start + timedelta(hours=6),
                 week_start=start.date(), shift_id=shid, schedule_id=sid,
             )
-            evaluation = evaluate(item, persist=True, dsn=DSN)
+            # The verified NYC-FPC-COVERAGE rule needs reviewed planned supervision. Supply a scoped
+            # synthetic in-memory Supervision covering the shift's store-window with one certified
+            # supervisor on duty throughout, exercising the eligible (PASS) evidence path.
+            from compliance.supervision import Interval, Supervision, SupervisorPresence
+            window = Interval(start, start + timedelta(hours=6))
+            supervision = Supervision(TENANT, 5, window, (window,), (SupervisorPresence(1003, window),))
+            evaluation = evaluate(item, persist=True, dsn=DSN, supervision=supervision)
             self.assertTrue(any(row.rule_id == "NYC-FPC-COVERAGE" and row.result == "PASS" for row in evaluation.results))
             self.assertFalse(evaluation.claims_legal_accuracy)
             with psycopg.connect(DSN) as conn:

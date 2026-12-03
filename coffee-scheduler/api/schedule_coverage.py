@@ -17,6 +17,7 @@ from agents.scheduler.coverage_policy import (
 )
 from agents.scheduler.inputs import SolverInputError, build_coverage_rules, build_stores, load_throughput
 from agents.scheduler.shifts import SolverModelError
+from compliance import site_supervision
 from contracts.forecast import ForecastContractError, from_row
 from data_access.session import execute_statement
 
@@ -91,7 +92,7 @@ def _weekly_forecasts(cursor, location, week, zone):
     return tuple(from_row(row) for row in records)
 
 
-def _evaluate_coverage(store, policy_rows, forecasts, throughput, proposed, affected, zone):
+def _evaluate_coverage(store, policy_rows, forecasts, throughput, proposed, affected, zone, supervision=()):
     hard, warnings = [], []
     demand_by_hour = defaultdict(list)
     for record in forecasts:
@@ -113,8 +114,10 @@ def _evaluate_coverage(store, policy_rows, forecasts, throughput, proposed, affe
         ]
         if not relevant:
             continue
+        covered_by_exact_rule = bool(site_supervision.active_requirements(supervision, day))
         rules = build_coverage_rules(
-            row for row in policy_rows if row["validity"] is None or day in row["validity"]
+            row for row in policy_rows if (row["validity"] is None or day in row["validity"])
+            and not (covered_by_exact_rule and row["rule_id"] == site_supervision.LEGACY_COVERAGE_RULE)
         )
         policy = hard_coverage_rules(rules)
         peaks = peak_hours(forecasts, store.location_id, day, zone=zone)
@@ -175,6 +178,9 @@ def check_coverage(conn, target, zone, proposed, affected):
         except SolverInputError:
             # Throughput is only used for the advisory utilisation calculation.
             throughput = ()
-        return _evaluate_coverage(store, policy_rows, forecasts, throughput, proposed, affected, zone)
+        week = target["week_start"]
+        # The edit and claim paths check the exact site rule against planned evidence first.
+        supervision = site_supervision.active_rules(conn, week, week + timedelta(days=7))
+        return _evaluate_coverage(store, policy_rows, forecasts, throughput, proposed, affected, zone, supervision)
     except (SolverInputError, SolverModelError, ForecastContractError, ValueError, TypeError) as exc:
         return [_issue("coverage", None, str(exc))], []

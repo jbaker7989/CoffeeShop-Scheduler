@@ -340,24 +340,77 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 
 ### CS-021 — Compliance verification pass
 - **Feature:** [F19](./FEATURES.md) · **Priority:** P1 (gate before any "legally accurate" demo) · **Size:** M
-- **Status:** Not started (21/31 rules already VERIFIED)
-- **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Status:** In progress. The canonical workbook has 23 `VERIFIED` rules, 7 `VERIFY` rules and 1 documented `ASSUMPTION`. The approved NYC supervision rule applies to the demo candidate. Production actual-supervision intake and remaining rule work are tracked in CS-021a–h. See the [evidence matrix](./docs/compliance/CS-021-evidence-matrix.md) and [remaining-rules plan](./docs/plans/CS-021-remaining-rules.md).
+- **Developer:** Claude (implementation and tests), Codex (validation) · **Started:** 2026-11-28
 - **Description:** Close the 9 `VERIFY` rows + 1 `ASSUMPTION` against primary sources (not memory).
 - **Detailed specifications:**
   - Verify: `NY-SPREAD-10H`, `NY-MEAL-EARLY-LATE-START`, `NY-MEAL-EVENING`, `NY-CALLIN-HOSP`, `FED-MINOR-1415-OCCUPATION`, `NYC-FWW-CHANGE-PREMIUM`, `NYC-FWW-CLOPEN`, `NYC-ESSTA-NO-REPLACE`, `NYC-FPC-COVERAGE`.
   - `NY-TIPCREDIT-EXCLUDED` (assumption): attach a source or a written design-decision rationale.
-  - Per rule: open the cited statute/regulation, confirm values (45-min midway, 20-min evening, 3-hr call-in floor, ESSTA cover wording, FPC requirement), set `verification_status` + `verified_on`, fix any non-resolving `source_url`.
-  - Gates CS-013c and any demo claiming legal accuracy.
+  - Per rule: open the cited statute/regulation, confirm values, set `verification_status` + `verified_on`, fix any non-resolving `source_url`. **Promote only when the encoded meaning is both source-supported AND fully/correctly engine-evaluable** (no invented statutory interpretation of ambiguous edges).
+  - Done so far: **`NY-MEAL-EVENING`** promoted (s162(3); contiguous/clipped/exact-second/DST-safe meal windows) — the only promotion. **`NYC-ESSTA-NO-REPLACE`** engine work round 3: generalized from `call_out_reason=='sick'` to a typed cause-free `Proposal.protected_leave` (appended last; strict bool validation), and now **fails closed (raises)** when cover is required with unknown/contradictory applicability instead of silently skipping — but **stays VERIFY** because no trusted runtime producer supplies the fact ([[CS-021h]]). **`NYC-FWW-CLOPEN`** consent-waiver guard: canonical `waivable_by_consent=FALSE` **and** the engine treats only `NYC-FWW-CLOPEN` as non-waivable-by-consent (invariant to a stale field); consent can no longer flip the FAIL to a waived PASS — this is **not** a priced-premium claim (premium unpriced, [[CS-021g]]). Bounded `labor_rule_templates` upgrade now covers **both** NY-MEAL-EVENING promotion and the NYC-FWW-CLOPEN waiver flip (`--cs021-template-upgrade`) + disposable-DB tests.
+  - Open rows now tracked as actionable stories: [[CS-021a]] (`NY-CALLIN-HOSP`), [[CS-021b]] (`NYC-FWW-CHANGE-PREMIUM`), [[CS-021c]] (`FED-MINOR-1415-OCCUPATION`), [[CS-021d]] (`NYC-FPC-COVERAGE`), [[CS-021e]] (`NY-SPREAD-10H`), [[CS-021f]] (`NY-MEAL-EARLY-LATE-START`), [[CS-021g]] (`NYC-FWW-CLOPEN` $100 premium), [[CS-021h]] (`NYC-ESSTA-NO-REPLACE` trusted runtime producer). Each has repro, owner area, dependency and acceptance tests below.
+  - Gates CS-013c and any demo claiming legal accuracy. Required CS-022 CI activation awaits integrated verification.
+
+### CS-021a — NY-CALLIN-HOSP multi-shift call-in pay with split attendance/basic-min rate
+- **Feature:** [F10](./FEATURES.md)/[F19](./FEATURES.md) · **Priority:** P1 · **Size:** M · **Status:** Open · **Owner area:** Labor Compliance (engine) + Scheduler/Payroll (input contract)
+- **Dependency:** a typed call-in evidence contract on `Proposal` — report-for-duty, actual attendance span, the regularly-scheduled shift, and whether it is one/two/three shifts — supplied by the call-out/payroll workflow; `rate`-row selection scoped by jurisdiction/effective date (shares [[CS-021e]] floor selection).
+- **Reproduction:** `compliance/engine.py` `hours_paid_min >= 3` handler (`_judge_rule`) models only the single-shift 3h floor and prices the whole amount at the employee's regular `hourly_rate`. 12 NYCRR §146-1.5 also sets 6h (two shifts) and 8h (three shifts) floors and pays the **unpaid balance at the basic minimum rate**, not the regular rate; attendance pay must not be double-counted by payroll.
+- **Acceptance tests:** single/two/three-shift floors; short fixed vs irregular shift; report with no work; partial attendance; regular vs overtime attendance rate; missing rate fails closed; no tip-credit assumption introduced; replay yields one stable premium obligation identity (idempotent).
+
+### CS-021b — NYC-FWW-CHANGE-PREMIUM tiered schedule-change premium matrix
+- **Feature:** [F19](./FEATURES.md)/[F28](./FEATURES.md) · **Priority:** P1 · **Size:** M · **Status:** Open · **Owner area:** Labor Compliance (engine) + n8n/Scheduler (schedule-change events)
+- **Dependency:** a typed original-vs-changed schedule record with publication timestamps, coverage/initiator evidence, and employer-category (covered fast-food) — none of which the current `Proposal`/workbook carry. The rule currently uses `metric=premium_amount` which the engine refuses to score (fail-closed, correct).
+- **Reproduction:** `_judge_rule` raises `ComplianceConfigError` for `premium_amount`; the `$10–$75` tiers are an unstructured `value_text`.
+- **Acceptance tests:** exact 14-day / 7-day / 24-hour notice boundaries (DST-spanning notice); increase vs decrease vs no-net-change; multiple changes; already-compensated change; wrong employer category; unknown applicability fails closed; employee request/consent kept separate from payment; stable change identity across retries.
+
+### CS-021c — FED-MINOR-1415-OCCUPATION typed duty/equipment evidence
+- **Feature:** [F19](./FEATURES.md)/[F24](./FEATURES.md) · **Priority:** P1 · **Size:** S · **Status:** Open · **Owner area:** Labor Compliance (engine) + Roster (F24 duty fields)
+- **Dependency:** typed duties/equipment per assignment (roster carries role **titles** only). Authoritative classification of espresso/coffee equipment under 29 CFR §570.33(e) vs §570.34(i) ("coffee grinders, automatic coffee machines" are permitted; "food grinders" are prohibited) — see [US DOL restaurant child-labor fact sheet 2A](https://www.dol.gov/agencies/whd/fact-sheets/2a-child-labor-restaurants).
+- **Reproduction:** `_role_eligibility` decides on the role title via a conservative `Register`-only allow-list; it cannot distinguish a cashier-only shift from a mixed cashier/prep shift, and the Barista=barred rationale rests on a contested espresso reading.
+- **Acceptance tests:** ages 13/14/15/16; cashiering-only vs mixed cashier/prep; permitted device vs prohibited equipment; unknown equipment fails closed; a shift assigned to multiple stations; expanding eligibility requires actual duty evidence, never a title alone.
+
+### CS-021d — NYC-FPC-COVERAGE supervising cert-holder over operating intervals
+- **Feature:** [F19](./FEATURES.md)/[F26](./FEATURES.md) · **Priority:** P1 · **Size:** M · **Status:** In progress · **Owner area:** Labor Compliance + Scheduler (interval assignments) + CS-022 reconciliation
+- **Candidate:** Separate operations imports support planned checks and assessments of attested actual supervision. Actual reports include rule bounds, review digests and anonymous interval counts. Publication rechecks corrections after waiting for the evidence lock. The release gate requires the canonical LAW row and an exact supervision rule that applies in the tenant jurisdiction. Production intake still requires approval of the trusted operational source and historical bounds before canonical activation.
+- **Dependency:** typed actual opening/closing intervals, per-interval assignments and absences, and a **supervising** certificate-holder flag (distinct from any cert flag). CS-022 effective-date reconciliation must use sourced bounds, not backdating the rule to erase the finding.
+- **Reproduction:** `certified_staff_on_site >= 1` checks only that the evaluated crew contains ≥1 cert-holder — not the supervisor role, not continuous open-hours coverage. `effective_from = 2026-01-01` leaves the earlier portion of the unbounded `COV-FPC` validity uncovered (the CS-022 finding).
+- **Acceptance tests:** station title or cert flag alone insufficient; supervisor hand-off; one-second gap fails; breaks/absence; end-exclusive boundaries; closed days; half-hour close; unknown credentials fail closed; soft-deleted/cross-tenant excluded; canonical CS-022 passes **only** for supported intervals.
+
+### CS-021e — NY-SPREAD-10H workday grouping, scoped floor, premium identity
+- **Feature:** [F10](./FEATURES.md)/[F19](./FEATURES.md) · **Priority:** P1 · **Size:** M · **Status:** Open · **Owner area:** Labor Compliance (engine + snapshot loading)
+- **Dependency:** a defined applicable workday with authoritative spans grouped by employee and workday; basic-minimum-rate selection by jurisdiction/establishment/effective date instead of `max()` of every stored `rate>=` floor; a downstream one-premium-per-workday obligation identity.
+- **Reproduction:** `_read_snapshot` sets `wage_floor = max(...)` of every `rate>=` rule (no date/jurisdiction scope), and spread is not grouped and deduplicated by workday. Tests now cover the exact elapsed-time threshold and DST in both directions.
+- **Acceptance tests:** exactly 10h vs one second over; split shifts incl. unpaid gaps; fall/spring DST; midnight/week boundary; stale/future/foreign rate rows ignored; ambiguous/missing floor fails closed; duplicate evaluation idempotent; employee serving two sites.
+
+### CS-021f — NY-MEAL-EARLY-LATE-START confirm §162(4) midway latitude
+- **Feature:** [F19](./FEATURES.md) · **Priority:** P1 · **Size:** S · **Status:** Open · **Owner area:** Labor Compliance (evidence)
+- **Dependency:** a supported interpretation of midway placement and exception evidence. The [NY DOL LS443 guidance](https://forms.labor.ny.gov/WP/LS443.pdf) restates the placement requirement without a numeric tolerance and describes shorter-period and single-worker cases. Engine handling is already DST-safe, exact-second, clipped to shift, and covers the midpoint strictly.
+- **Reproduction:** the engine requires one break to cover the exact midpoint; without sourced latitude this is a **bounded, stricter-than-required interpretation**, so the row stays `VERIFY` (promotion would rest on an unsourced interpretation of an ambiguous edge).
+- **Acceptance tests:** exactly 6h and 1s over; 13:00/06:00 start boundaries; next-day and DST transitions; multiple fragments; adjacent noon/evening obligations; out-of-shift breaks; once LS443 latitude is sourced, a break within the sourced tolerance passes and outside it fails.
+
+### CS-021g — NYC-FWW-CLOPEN price the $100 clopening premium
+- **Feature:** [F10](./FEATURES.md)/[F19](./FEATURES.md) · **Priority:** P1 · **Size:** M · **Status:** Open · **Owner area:** Labor Compliance (engine) + Payroll (obligation identity)
+- **Dependency:** a stable clopening-pair identity and pair-worked evidence (which qualifying two-day pair was actually worked), and a priced `$100`-per-instance obligation outcome. Round 3 already made consent unable to WAIVE the rule (canonical `waivable_by_consent=FALSE` + engine `NON_WAIVABLE_BY_CONSENT_RULES`), but the premium itself is unmodeled — so there is as yet **no priced premium** for consent to remove.
+- **Reproduction:** `rest_hours_between_shifts >= 11` returns PASS/FAIL only; the §20-1231 `$100` per-instance premium (owed regardless of consent) is not emitted as a PREMIUM.
+- **Acceptance tests:** exactly 11h; same-day pairs excluded; prior shift spanning midnight; DST; written request/consent present/absent (never removes pay); scheduled vs actually-worked context; repeated evaluation idempotent; refusal to infer that the premium was paid without evidence.
+
+### CS-021h — NYC-ESSTA-NO-REPLACE trusted runtime protected-leave producer
+- **Feature:** [F14](./FEATURES.md)/[F19](./FEATURES.md) · **Priority:** P1 · **Size:** M · **Status:** Open · **Owner area:** Staff-comms / call-out workflow (producer) + Labor Compliance (contract)
+- **Dependency:** a runtime path that derives `Proposal.protected_leave` (and `requires_employee_to_find_cover`) from **canonical leave/call-out records**, not from attacker-controllable request input — the AGENTS trust-boundary rule forbids request-selected authority. The engine contract and fail-closed behavior are already done; only the trusted producer + its integration regression are missing.
+- **Reproduction:** `grep -rn "protected_leave" --include=*.py` shows the field is set only in tests; no production caller supplies it, so the safe/prenatal-leave protection never fires at runtime. (The legacy `call_out_reason=="sick"` path also has no production producer deriving a trusted sick flag.)
+- **Acceptance tests (incl. an integration regression):** the call-out/leave producer sets `protected_leave` from a canonical leave record; a spoofed request value cannot set it; required-cover on a canonical protected leave FAILs end to end; an ordinary change PASSes; unknown/contradictory canonical facts fail closed; the leave cause never appears in outputs, logs, prompts or fixtures. **Promotion of `NYC-ESSTA-NO-REPLACE` to `VERIFIED` is gated on this story.**
 
 ### CS-022 — Coverage↔Law reconciliation CI check
 - **Feature:** [F26](./FEATURES.md) · **Priority:** P1 · **Size:** XS
-- **Status:** Blocked on CS-021 · standalone check and synthetic tests available
+- **Status:** In progress · canonical gate green on fresh and upgraded disposable databases
 - **Developer:** Unassigned · **Started:** — · **Duration:** ~0.5d (est.)
 - **Description:** Automated guard that the assumption-vs-law boundary stays clean (companion to CS-013c).
 - **Detailed specifications:**
   - CI/pre-commit test: any `Coverage_Rules` row marked `LAW` whose legal rule isn't `VERIFIED` fails (depends on CS-021).
   - Flag effective-date conflicts between a coverage constraint and its legal rule.
-  - Required CI activation awaits CS-021 and a passing canonical run. In `maven-demo`, `NYC-FPC-COVERAGE` is `VERIFY` and starts on 2026-01-01, leaving the earlier portion of the unbounded `COV-FPC` validity uncovered.
+  - The `maven-demo` candidate reconciles the approved exact NYC supervision rule with the coverage window beginning 2026-01-01 inclusive.
+  - The manual workflow applies migrations, loads the canonical seed, runs the F26 contract tests, and reports the canonical gate's actual exit code. See the [development and test plan](./docs/plans/CS-022-development-and-test-plan.md).
+  - Required CI activation awaits the combined regression run. The on-demand workflow remains the candidate gate.
 
 ---
 
@@ -1068,7 +1121,8 @@ prerequisites for others (F73 actuals feed F78 payroll and F80 MLOps; F72 availa
 
 ### CS-079 — Open-shift post + atomic claim with legality gate
 - **Feature:** [F75](./FEATURES.md) · **Priority:** P2 · **Size:** M
-- **Status:** Not started · **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Status:** In progress · **Developer:** Codex · **Duration:** ~3d (initial estimate)
+- **Delivered in candidate:** Manager and solver-origin vacancies, signed incremental overtime and supported same-workday spread quotes, audited price refresh, atomic awards, and in-app notifications for publication and recorded claim outcomes. The expiration runner handles overdue reservations in bounded, tenant-allowlisted batches independently of new claims. The deployment scheduler still needs to invoke it. Unsupported premium policies and F15 external delivery remain open.
 - **Description:** Post unfilled shifts; eligible staff claim them, legally.
 - **Detailed specifications:**
   - Managers/solver post **open shifts**; a claim is allowed only if the employee passes F10 legality + coverage for that specific shift, else refused with the citing rule.
@@ -2422,8 +2476,16 @@ closing regression evidence.
 | CS-018c | F14 | P2 | S | Not started |
 | CS-019 | F16 | P2 | M | Not started |
 | CS-020 | F15 | P2 | M | Not started |
-| CS-021 | F19 | P1 | M | Not started |
-| CS-022 | F26 | P1 | XS | Blocked on CS-021 — standalone check and synthetic tests available |
+| CS-021 | F19 | P1 | M | In progress — canonical workbook counts 23/7/1. Remaining operational evidence and rule work are tracked in CS-021a–h. |
+| CS-021a | F10/F19 | P1 | M | `NY-CALLIN-HOSP` — multi-shift 3/6/8h call-in floors + split attendance/basic-min rate. Needs report/attendance/shift-count contract. |
+| CS-021b | F19/F28 | P1 | M | `NYC-FWW-CHANGE-PREMIUM` — tiered schedule-change premium matrix. Needs typed schedule-change-event contract. |
+| CS-021c | F19/F24 | P1 | S | `FED-MINOR-1415-OCCUPATION` — typed duty/equipment evidence + espresso classification. Roster carries titles only. |
+| CS-021d | F19/F26 | P1 | M | In progress — supervising cert-holder over actual operating intervals + CS-022 effective-date reconciliation. |
+| CS-021e | F10/F19 | P1 | M | `NY-SPREAD-10H` — workday grouping, scoped basic-min floor, one-premium-per-workday identity. Needs DB workday model. |
+| CS-021f | F19 | P1 | S | `NY-MEAL-EARLY-LATE-START` — confirm §162(4) "midway" latitude from LS443 or keep labeled bounded interpretation. |
+| CS-021g | F10/F19 | P1 | M | `NYC-FWW-CLOPEN` — price the $100 clopening premium with a stable pair identity + pair-worked evidence. |
+| CS-021h | F14/F19 | P1 | M | `NYC-ESSTA-NO-REPLACE` — trusted runtime producer that derives `protected_leave` from canonical leave records (not request), + integration regression. Gates ESSTA promotion. |
+| CS-022 | F26 | P1 | XS | In progress — fresh and upgraded canonical gates passed locally. Required CI activation awaits combined validation. |
 | CS-023 | F27 | P2 | M | Not started |
 | CS-024 | F28 | P2 | S | Not started |
 | CS-025 | F17 | P3 | S | Not started |
@@ -2496,7 +2558,7 @@ closing regression evidence.
 | CS-076 | F73 | P1 | S | ✅ Done (2026-11-30) — no-show detection → F14 cover trigger (idempotent) |
 | CS-077 | F74 | P1 | M | Not started — schedule draft edit + live F10/F26 re-validation |
 | CS-078 | F74 | P1 | M | ✅ Done (2026-11-29) — schedule publish, immutable versions, and in-app notifications |
-| CS-079 | F75 | P2 | M | Not started — open-shift post + atomic claim with legality gate |
+| CS-079 | F75 | P2 | M | In progress — open-shift post + atomic claim with legality gate |
 | CS-080 | F75 | P2 | S | Not started — employee-initiated shift swap |
 | CS-081 | F76 | P2 | M | Not started — fairness objective terms + per-tenant weights |
 | CS-082 | F77 | P2 | S | ✅ Done (2026-11-30) — fail-closed credential validity and expiry tracking |

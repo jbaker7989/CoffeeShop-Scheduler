@@ -11,16 +11,26 @@ from datetime import UTC, date, datetime
 from threading import Lock
 from uuid import UUID
 
-from psycopg.errors import ExclusionViolation
+from psycopg.errors import DeadlockDetected, ExclusionViolation, SerializationFailure
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 from data_access.session import execute_statement, open_session_context
 
+from . import open_shift_claims
 from .availability import AvailabilityQuery, AvailabilityReplacement
 from .config import GATEWAY_DATABASE_URL
+from .open_shifts import (
+    OpenShiftCreate,
+    OpenShiftPost,
+    OpenShiftSolverPost,
+    create_open_shift,
+    list_open_shifts,
+    post_open_shift,
+    post_solver_vacancy,
+)
 from .schedule_edit import edit_assignment
-from .schedule_publish import preflight, publish, versions
+from .schedule_publish import PublicationError, preflight, publish, versions
 
 _STORE_COLUMNS = (
     "location_id",
@@ -109,8 +119,12 @@ class GatewayDatabase:
         return {"timezone": timezone, "shifts": shifts}
 
     @contextmanager
-    def _publication_session(self, role: str, tenant_id: str, *, employee_id: int | None = None):
+    def _publication_session(
+        self, role: str, tenant_id: str, *, employee_id: int | None = None, repeatable_read: bool = False,
+    ):
         with self._pool_for_request().connection() as conn, conn.transaction():
+            if repeatable_read:
+                execute_statement(conn, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             open_session_context(conn, role=role, tenant_id=tenant_id, employee_id=employee_id)
             yield conn
 
@@ -137,8 +151,65 @@ class GatewayDatabase:
                 RETURNING id, schedule_id, version, location_id, week_start, created_at, read_at
             """, (tenant_id, employee_id, notice_id)).fetchone()
 
+    def create_open_shift(self, tenant_id: str, actor: str, schedule_id: UUID, payload: OpenShiftCreate) -> dict:
+        with self._publication_session("app_rw", tenant_id) as conn:
+            return create_open_shift(conn, tenant_id, actor, schedule_id, payload)
+
+    def post_open_shift(self, tenant_id: str, actor: str, shift_id: UUID, payload: OpenShiftPost) -> dict:
+        with self._publication_session("app_rw", tenant_id) as conn:
+            return post_open_shift(conn, tenant_id, actor, shift_id, payload)
+
+    def post_solver_vacancy(self, tenant_id: str, actor: str, schedule_id: UUID, payload: OpenShiftSolverPost) -> dict:
+        return self._with_claim_retry(tenant_id, post_solver_vacancy, actor, schedule_id, payload)
+
+    def _with_claim_retry(self, tenant_id, operation, *args):
+        for attempt in range(2):
+            try:
+                with self._publication_session("app_rw", tenant_id) as conn:
+                    return operation(conn, tenant_id, *args)
+            except (DeadlockDetected, SerializationFailure):
+                if attempt:
+                    error = PublicationError(409, "The schedule changed during the request. Please retry.")
+                    error.detail["code"] = "stale_claim"
+                    raise error from None
+
+    def preview_open_shift(self, tenant_id, actor, employee, posting_id):
+        return self._with_claim_retry(tenant_id, open_shift_claims.preview, actor, employee, posting_id)
+
+    def claim_open_shift(self, tenant_id, actor, employee, posting_id, request_id, quote):
+        return self._with_claim_retry(tenant_id, open_shift_claims.claim, actor, employee, posting_id, request_id, quote)
+
+    def decide_open_shift(self, tenant_id, actor, claim_id, approve):
+        return self._with_claim_retry(tenant_id, open_shift_claims.decide, actor, claim_id, approve)
+
+    def review_open_shift_quote(self, tenant_id, actor, employee, claim_id, update=None):
+        return self._with_claim_retry(tenant_id, open_shift_claims.review_pending_quote, actor, employee, claim_id, update)
+
+    def fetch_own_open_shift_claims(self, tenant_id, actor, employee):
+        with self._publication_session("app_rw", tenant_id) as conn:
+            return open_shift_claims.own_claims(conn, actor, employee)
+
+    def fetch_own_open_shift_notices(self, tenant_id, actor, employee):
+        with self._publication_session("app_rw", tenant_id) as conn:
+            return open_shift_claims.outcome_notices(conn, actor, employee)
+
+    def mark_open_shift_notice_read(self, tenant_id, actor, employee, notice_id):
+        with self._publication_session("app_rw", tenant_id) as conn:
+            return open_shift_claims.read_outcome_notice(conn, actor, employee, notice_id)
+
+    def fetch_open_shift_claims(self, tenant_id, actor):
+        with self._publication_session("app_rw", tenant_id) as conn:
+            return open_shift_claims.manager_queue(conn, actor)
+
+    def withdraw_open_shift(self, tenant_id, actor, employee, claim_id):
+        return self._with_claim_retry(tenant_id, open_shift_claims.withdraw, actor, employee, claim_id)
+
+    def fetch_open_shifts(self, tenant_id: str, employee_id: int) -> list[dict]:
+        with self._publication_session("app_employee", tenant_id, employee_id=employee_id) as conn:
+            return list_open_shifts(conn)
+
     def check_schedule_publication(self, tenant_id: str, schedule_id: UUID) -> dict:
-        with self._publication_session("app_ro", tenant_id) as conn:
+        with self._publication_session("app_ro", tenant_id, repeatable_read=True) as conn:
             return preflight(conn, tenant_id, schedule_id)
 
     def publish_schedule(self, tenant_id: str, actor: str, schedule_id: UUID) -> dict:

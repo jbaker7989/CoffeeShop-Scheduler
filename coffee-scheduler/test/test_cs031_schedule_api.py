@@ -198,6 +198,24 @@ class ScheduleApi(unittest.TestCase):
                     (tenant_id, employee_id, role, dob, hourly_rate, is_enrolled, food_protection_cert)
                 VALUES (%s,%s,'Barista','1990-01-01',25,false,true)
                 """, (FIXTURE_TENANT, LOCATION))
+            # The verified NYC-FPC-COVERAGE rule binds across the persisted week, so persistence fails
+            # closed without reviewed planned supervision. Seed scoped synthetic reviewed evidence for
+            # the whole week: reviewed closures on the days with no shift, and an operating interval
+            # matching the DST shift's exact instant span with its assigned supervisor on duty. This
+            # keeps the runtime refusal intact everywhere it should fire while letting the DST and
+            # persistence assertions run.
+            from datetime import timedelta
+            from zoneinfo import ZoneInfo
+
+            from supervision_fixtures import seed_planned_coverage, seed_reviewed_closure
+            for offset in range(6):
+                seed_reviewed_closure(conn, tenant_id=FIXTURE_TENANT, location_id=LOCATION,
+                                      day=week + timedelta(days=offset))
+            seed_planned_coverage(
+                conn, tenant_id=FIXTURE_TENANT, location_id=LOCATION, day=date(2026, 3, 8),
+                zone=ZoneInfo("America/New_York"), supervisor_employee_id=LOCATION,
+                operating=(datetime(2026, 3, 8, 6, 30, tzinfo=UTC), datetime(2026, 3, 8, 7, 30, tzinfo=UTC)),
+            )
             shift = ScheduledShift(
                 employee_id=LOCATION, role="Barista", location_id=LOCATION, day=date(2026, 3, 8),
                 start_hour=Decimal("1.5"), end_hour=Decimal("3.5"), hours=Decimal(1),

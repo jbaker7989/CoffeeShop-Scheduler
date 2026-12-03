@@ -17,7 +17,7 @@ from opentelemetry.trace import SpanKind
 
 from otel.boundary import boundary_span
 
-_ROLES = frozenset({"app_ro", "app_rw", "secrets_rw", "app_employee"})
+_ROLES = frozenset({"app_ro", "app_rw", "secrets_rw", "app_employee", "supervision_ops"})
 
 
 class SessionContextError(RuntimeError):

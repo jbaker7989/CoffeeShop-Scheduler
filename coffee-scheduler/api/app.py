@@ -63,6 +63,8 @@ from .onboarding import (
     ProvisioningError,
     VerificationError,
 )
+from .open_shift_claims import ClaimDecision, ClaimQuoteUpdate, ClaimRequest
+from .open_shifts import OpenShiftCreate, OpenShiftPost, OpenShiftSolverPost
 from .routing import TenantResolver, TenantRoutingConfig, TenantRoutingMiddleware
 from .schedule_edit_request import AssignmentAdd, AssignmentSpan, parse_assignment_id, parse_revision
 from .time_off_request import TimeOffCreate, TimeOffDecision
@@ -693,6 +695,108 @@ def create_app(
         return edit_draft(
             schedule_id, response, principal, if_match,
             operation="remove", assignment=parse_assignment_id(assignment_id),
+        )
+
+    @app.post("/schedule/{schedule_id}/open-shifts")
+    def create_schedule_vacancy(
+        schedule_id: UUID, payload: OpenShiftCreate, principal: Principal = Depends(schedule_manager),
+    ) -> dict:
+        return publication_call(
+            publication_database().create_open_shift, principal.tenant_id, principal.user_id, schedule_id, payload,
+        )
+
+    @app.post("/schedule/{schedule_id}/solver-open-shifts")
+    def create_solver_vacancy(
+        schedule_id: UUID, payload: OpenShiftSolverPost, principal: Principal = Depends(schedule_manager),
+    ) -> dict:
+        return publication_call(
+            publication_database().post_solver_vacancy, principal.tenant_id, principal.user_id, schedule_id, payload,
+        )
+
+    @app.post("/schedule/shifts/{shift_id}/open-posting")
+    def create_open_shift(
+        shift_id: UUID, payload: OpenShiftPost, principal: Principal = Depends(schedule_manager),
+    ) -> dict:
+        return publication_call(
+            publication_database().post_open_shift, principal.tenant_id, principal.user_id, shift_id, payload,
+        )
+
+    @app.get("/me/open-shifts")
+    def employee_open_shifts(principal: Principal = Depends(employee_principal)) -> dict:
+        return {"open_shifts": publication_database().fetch_open_shifts(principal.tenant_id, principal.employee_id)}
+
+    @app.get("/me/open-shifts/{posting_id}/preview")
+    def preview_open_shift(posting_id: UUID, principal: Principal = Depends(employee_principal)) -> dict:
+        return publication_call(
+            publication_database().preview_open_shift,
+            principal.tenant_id, principal.user_id, principal.employee_id, posting_id,
+        )
+
+    @app.post("/me/open-shifts/{posting_id}/claim")
+    def claim_open_shift(
+        posting_id: UUID, payload: ClaimRequest, principal: Principal = Depends(employee_principal),
+    ) -> dict:
+        return publication_call(
+            publication_database().claim_open_shift, principal.tenant_id, principal.user_id, principal.employee_id,
+            posting_id, payload.request_id, payload.quote,
+        )
+
+    @app.get("/schedule/open-shift-claims")
+    def list_open_shift_claims(principal: Principal = Depends(schedule_manager)) -> dict:
+        return {"claims": publication_call(
+            publication_database().fetch_open_shift_claims, principal.tenant_id, principal.user_id,
+        )}
+
+    @app.get("/me/open-shift-claims")
+    def list_own_open_shift_claims(principal: Principal = Depends(employee_principal)) -> dict:
+        return {"claims": publication_call(
+            publication_database().fetch_own_open_shift_claims, principal.tenant_id,
+            principal.user_id, principal.employee_id,
+        )}
+
+    @app.get("/me/open-shift-notifications")
+    def list_open_shift_notices(principal: Principal = Depends(employee_principal)) -> dict:
+        return {"notifications": publication_call(
+            publication_database().fetch_own_open_shift_notices, principal.tenant_id,
+            principal.user_id, principal.employee_id,
+        )}
+
+    @app.post("/me/open-shift-notifications/{notice_id}/read")
+    def read_open_shift_notice(notice_id: UUID, principal: Principal = Depends(employee_principal)) -> dict:
+        return publication_call(
+            publication_database().mark_open_shift_notice_read, principal.tenant_id,
+            principal.user_id, principal.employee_id, notice_id,
+        )
+
+    @app.get("/me/open-shift-claims/{claim_id}/quote")
+    def preview_pending_claim_quote(claim_id: UUID, principal: Principal = Depends(employee_principal)) -> dict:
+        return publication_call(
+            publication_database().review_open_shift_quote, principal.tenant_id,
+            principal.user_id, principal.employee_id, claim_id,
+        )
+
+    @app.patch("/me/open-shift-claims/{claim_id}/quote")
+    def accept_pending_claim_quote(
+        claim_id: UUID, payload: ClaimQuoteUpdate, principal: Principal = Depends(employee_principal),
+    ) -> dict:
+        return publication_call(
+            publication_database().review_open_shift_quote, principal.tenant_id,
+            principal.user_id, principal.employee_id, claim_id, payload,
+        )
+
+    @app.delete("/me/open-shift-claims/{claim_id}")
+    def withdraw_open_shift_claim(claim_id: UUID, principal: Principal = Depends(employee_principal)) -> dict:
+        return publication_call(
+            publication_database().withdraw_open_shift, principal.tenant_id, principal.user_id,
+            principal.employee_id, claim_id,
+        )
+
+    @app.post("/schedule/open-shift-claims/{claim_id}/decision")
+    def decide_open_shift(
+        claim_id: UUID, payload: ClaimDecision, principal: Principal = Depends(schedule_manager),
+    ) -> dict:
+        return publication_call(
+            publication_database().decide_open_shift, principal.tenant_id, principal.user_id, claim_id, payload.approve,
         )
 
     @app.get("/schedule/{schedule_id}/publish-check")

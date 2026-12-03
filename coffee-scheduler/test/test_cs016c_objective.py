@@ -235,6 +235,11 @@ class DatabaseObjectiveTests(unittest.TestCase):
                 rows = build_inference_rows(conn, window=target, history_feature_version=version)
                 forecasts = predict(conn, version, target_window=target, rows=rows)
                 self.assertEqual(persist_forecasts(conn, forecasts), len(forecasts.records))
+                # The verified NYC-FPC-COVERAGE rule binds on this forward day; seed scoped synthetic
+                # reviewed planned supervision so the objective builds on the eligible path.
+                from supervision_fixtures import seed_all_stores
+                seed_all_stores(conn, tenant_id="00000000-0000-0000-0000-000000000001",
+                                days=[target[0]], zone=ZoneInfo("America/New_York"))
                 inputs = assemble_solver_inputs(conn, target_window=target, model_version=version)
                 self.assertGreater(len(inputs.demand.records), 0)
 

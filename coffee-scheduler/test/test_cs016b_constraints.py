@@ -301,6 +301,11 @@ class LegalityPartitionDatabaseTests(unittest.TestCase):
                       window=(date(2023, 1, 1), date(2023, 6, 2)))
                 rows = build_inference_rows(conn, window=target, history_feature_version=version)
                 persist_forecasts(conn, predict(conn, version, target_window=target, rows=rows))
+                # The verified NYC-FPC-COVERAGE rule binds on this forward day; seed scoped synthetic
+                # reviewed planned supervision so the crew-partition check runs on the eligible path.
+                from supervision_fixtures import seed_all_stores
+                seed_all_stores(conn, tenant_id="00000000-0000-0000-0000-000000000001",
+                                days=[target[0]], zone=ZoneInfo("America/New_York"))
                 inputs = assemble_solver_inputs(conn, target_window=target, model_version=version)
 
                 model = build_model(inputs, legality=legality_from_compliance(DSN, inputs, tenant_id="00000000-0000-0000-0000-000000000001"))

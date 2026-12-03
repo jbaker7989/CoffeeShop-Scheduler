@@ -216,6 +216,16 @@ class EvidenceDatabase(unittest.TestCase):
                 logged = self.insert_shift(conn, FIXTURE_TENANT, with_log=True)
                 pending = self.insert_shift(conn, FIXTURE_TENANT, with_log=False,
                                             week="2026-03-09", shift_day="2026-03-10")
+                # The verified NYC-FPC-COVERAGE rule binds on the pending shift's date, so the live
+                # judge path needs reviewed planned supervision to fall back to evidence instead of
+                # failing closed. Seed scoped synthetic coverage for the pending shift's store-day.
+                from datetime import date as _date
+                from zoneinfo import ZoneInfo as _ZoneInfo
+
+                from supervision_fixtures import seed_planned_coverage
+                seed_planned_coverage(conn, tenant_id=FIXTURE_TENANT, location_id=193017,
+                                      day=_date(2026, 3, 10), zone=_ZoneInfo("America/New_York"),
+                                      window=(0, 23), supervisor_employee_id=193017)
                 hidden = self.insert_shift(conn, foreign, with_log=True)
                 with conn.transaction(force_rollback=True):
                     open_session_context(conn, role="app_ro", tenant_id=FIXTURE_TENANT)

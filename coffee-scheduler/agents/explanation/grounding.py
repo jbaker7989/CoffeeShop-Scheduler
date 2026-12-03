@@ -4,8 +4,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from compliance import engine
+from compliance import engine, site_supervision
 from contracts.forecast import VersionMismatchError, load_vocabulary
 from data_access.session import open_session_context
 
@@ -108,6 +109,27 @@ def _judge_shift(conn, tenant: str, shift: UUID, row: tuple) -> frozenset[RuleFa
         for employee_id, _, peer_location, peer_start, peer_end, certified in roster
         if peer_location == location and peer_start <= start and end <= peer_end
     }
+    # Thread reviewed planned supervision so the verified site-coverage rule evaluates instead of
+    # failing closed on every NYC shift. Absent or incomplete evidence leaves `supervision` None,
+    # which keeps judge()'s fail-closed refusal (an unavailable fact, never a silent pass).
+    supervision = None
+    zone_row = conn.execute("SELECT timezone FROM tenants WHERE id = %s", (tenant,)).fetchone()
+    if zone_row and zone_row[0]:
+        try:
+            zone = ZoneInfo(zone_row[0])
+        except (ValueError, ZoneInfoNotFoundError):
+            zone = None
+        if zone is not None:
+            # Count reviewed on-duty time only where this schedule's actual roster assigns the
+            # supervisor to the same store, matching the publication preflight intersection.
+            roster_rows = [
+                {"employee_id": peer_employee, "location_id": peer_location,
+                 "start_at": peer_start, "end_at": peer_end}
+                for peer_employee, _peer_id, peer_location, peer_start, peer_end, _cert in roster
+            ]
+            supervision = site_supervision.planned_supervision(
+                conn, tenant, location, start.astimezone(zone).date(), zone, roster_rows,
+            )
     facts = set()
     for employee_id, _ in assignments:
         proposal = engine.Proposal(
@@ -122,7 +144,7 @@ def _judge_shift(conn, tenant: str, shift: UUID, row: tuple) -> frozenset[RuleFa
         )
         try:
             snapshot = engine.load_scoped_snapshot(conn, proposal)
-            evaluation = engine.judge(snapshot, proposal)
+            evaluation = engine.judge(snapshot, proposal, supervision=supervision)
         except engine.ComplianceError:
             # An incomplete or unsupported snapshot cannot yield a trustworthy live verdict.
             return frozenset()

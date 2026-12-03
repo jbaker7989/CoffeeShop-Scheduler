@@ -1,6 +1,7 @@
 """Atomic publication and live compliance checks for a stored draft."""
 
 from collections import Counter, defaultdict
+from dataclasses import replace
 from datetime import UTC, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -8,7 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from compliance import engine
+from compliance import engine, site_supervision
 from data_access.session import execute_statement
 
 
@@ -21,7 +22,7 @@ class PublicationError(Exception):
 
 def check_assignments(
     conn, tenant_id, schedule_id, week, location, posted_on, rows, other_shifts=None, *,
-    changed_assignment=None, only_changed=False,
+    changed_assignment=None, only_changed=False, premiums=None, require_verified=False, site_checked=False,
 ):
     """Use the solver adapter's canonical judge with the actual week and crew."""
     by_employee = defaultdict(list)
@@ -78,13 +79,23 @@ def check_assignments(
             )
             try:
                 if employee not in snapshots:
-                    snapshots[employee] = engine.load_scoped_snapshot(conn, proposal)
+                    loaded = engine.load_scoped_snapshot(conn, proposal)
+                    if site_checked:
+                        loaded = replace(loaded, rules=tuple(
+                            rule for rule in loaded.rules
+                            if (rule.rule_id, rule.metric) != (site_supervision.RULE_ID, site_supervision.METRIC)
+                        ))
+                    snapshots[employee] = loaded
                 snapshot = snapshots[employee]
                 day = start.astimezone(ZoneInfo(snapshot.timezone)).date()
                 if not week <= day < week + timedelta(days=7):
                     issues.append(_issue(row, "schedule_week", "Shift starts outside the schedule week."))
                     continue
                 result = engine.evaluate(proposal, snapshot=snapshot)
+                if require_verified and not result.claims_legal_accuracy:
+                    issues.append(_issue(row, "legality", "Applicable compliance evidence is unverified."))
+                if changed and premiums is not None:
+                    premiums.extend(engine.incremental_claim_premiums(snapshot, proposal, result))
                 failures = (
                     [rule for rule in result.binding if rule.result == "FAIL"]
                     if changed_assignment is not None else result.hard_failures
@@ -167,7 +178,8 @@ def _check(conn, tenant_id, target, rows, now, **options):
         "SELECT timezone FROM tenants WHERE id = app_current_tenant()",
     ).fetchone()
     try:
-        posted_on = now.astimezone(ZoneInfo(timezone[0])).date()
+        zone = ZoneInfo(timezone[0])
+        posted_on = now.astimezone(zone).date()
     except (TypeError, ValueError, ZoneInfoNotFoundError):
         raise PublicationError(409, "The tenant timezone is unavailable.") from None
     other_shifts = defaultdict(list)
@@ -186,6 +198,11 @@ def _check(conn, tenant_id, target, rows, now, **options):
         if start is None or end is None or end.astimezone(UTC) <= start.astimezone(UTC):
             raise PublicationError(409, "An employee has an invalid shift in another published store schedule.")
         other_shifts[employee].append(engine.ShiftSpan(start.astimezone(UTC), end.astimezone(UTC)))
+    site_issues = site_supervision.issues_for_week(
+        conn, tenant_id, target["location_id"], target["week_start"], zone, rows,
+    )
+    if site_issues:
+        return site_issues
     return check_assignments(
         conn,
         tenant_id,
@@ -195,6 +212,7 @@ def _check(conn, tenant_id, target, rows, now, **options):
         posted_on,
         rows,
         other_shifts,
+        site_checked=True,
         **options,
     )
 
@@ -210,7 +228,7 @@ def preflight(conn, tenant_id: str, schedule_id: UUID) -> dict:
         _assignments(conn, schedule_id),
         execute_statement(
             conn,
-            "SELECT clock_timestamp()",
+            "SELECT transaction_timestamp()",
         ).fetchone()[0],
     )
     return {"can_publish": not issues, "issues": issues}
@@ -269,6 +287,7 @@ def lock_store_week(conn, tenant_id, target):
     # Same lock key as the solver persistence path, including the first publication.
     key = f"schedule:{tenant_id}:{target['location_id']}:{target['week_start'].isoformat()}"
     execute_statement(conn, "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (key,))
+    execute_statement(conn, "SELECT public.lock_schedule_evidence(%s)", (tenant_id,))
 
 
 def publish(conn, tenant_id: str, actor: str, schedule_id: UUID) -> dict:
@@ -311,7 +330,6 @@ def publish(conn, tenant_id: str, actor: str, schedule_id: UUID) -> dict:
         _audit(conn, live[0], actor, False)
         return {**same, "changed": False}
 
-    diff = assignment_diff(baseline, current_snapshot) if version > 1 else None
     execute_statement(
         conn,
         """
@@ -320,6 +338,22 @@ def publish(conn, tenant_id: str, actor: str, schedule_id: UUID) -> dict:
     """,
         (target["location_id"], target["week_start"]),
     )
+    write_publication(conn, target, actor, now, version, baseline, current_snapshot)
+    _audit(conn, schedule_id, actor, True)
+    return {
+        **target,
+        "status": "published",
+        "version": version,
+        "published_at": now,
+        "published_by": actor,
+        "changed": True,
+    }
+
+
+def write_publication(conn, target, actor, now, version, baseline, current_snapshot):
+    """Write an already-validated schedule revision and its durable employee notifications."""
+    schedule_id = target["schedule_id"]
+    diff = assignment_diff(baseline, current_snapshot) if version > 1 else None
     execute_statement(
         conn,
         """
@@ -352,16 +386,6 @@ def publish(conn, tenant_id: str, actor: str, schedule_id: UUID) -> dict:
             sorted({row["employee_id"] for row in baseline + current_snapshot}),
         ),
     )
-    _audit(conn, schedule_id, actor, True)
-    return {
-        **target,
-        "status": "published",
-        "version": version,
-        "published_at": now,
-        "published_by": actor,
-        "changed": True,
-    }
-
 
 def versions(conn, schedule_id: UUID, *, version: int | None = None, limit: int | None = None) -> list[dict]:
     target = _target(conn, schedule_id)

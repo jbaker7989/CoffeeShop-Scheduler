@@ -2,25 +2,17 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import UTC, date, datetime, time, timedelta
-from decimal import Decimal
+from dataclasses import replace
+from datetime import date, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from compliance import engine
+from compliance import engine, site_supervision
 from data_access.session import execute_statement, open_session_context
 from data_access.soft_delete import soft_delete
 
 from .runner import ScheduleOutput
-
-
-def _utc_at(day: date, hour: Decimal, zone: ZoneInfo) -> datetime:
-    local = datetime.combine(day, time()) + timedelta(microseconds=int(hour * 3_600_000_000))
-    # In a fall-back fold, use the first occurrence. Reject a wall time skipped by a spring-forward.
-    instant = local.replace(tzinfo=zone, fold=0).astimezone(UTC)
-    if instant.astimezone(zone).replace(tzinfo=None) != local:
-        raise ValueError(f"{local} does not exist in {zone.key}")
-    return instant
+from .shifts import shift_instant
 
 
 def persist_schedule(
@@ -42,6 +34,7 @@ def persist_schedule(
         # A stable lock also serializes the first insert when there is no prior row to lock.
         key = f"schedule:{tenant_id}:{location_id}:{week_start.isoformat()}"
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (key,))
+        execute_statement(conn, "SELECT public.lock_schedule_evidence(%s)", (tenant_id,))
         row = conn.execute("SELECT timezone FROM tenants").fetchone()
         if row is None:
             raise ValueError("tenant timezone is unavailable")
@@ -55,12 +48,19 @@ def persist_schedule(
         for shift in output.shifts:
             if not week_start <= shift.day < week_end:
                 continue
-            start = _utc_at(shift.day, shift.start_hour, zone)
-            end = _utc_at(shift.day, shift.end_hour, zone)
+            start = shift_instant(shift.day, shift.start_hour, zone)
+            end = shift_instant(shift.day, shift.end_hour, zone)
             if end <= start:
                 raise ValueError("shift end must be after shift start")
             spans[shift.employee_id].append(engine.ShiftSpan(start, end))
             shifts.append((shift, start, end))
+
+        issues = site_supervision.issues_for_week(conn, tenant_id, location_id, week_start, zone, [
+            {"employee_id": shift.employee_id, "location_id": shift.location_id, "start_at": start, "end_at": end}
+            for shift, start, end in shifts if shift.location_id == location_id
+        ])
+        if issues:
+            raise engine.ComplianceUnavailable(f"{site_supervision.RULE_ID}: {issues[0]['reason']}")
 
         prior_ids = [
             row[0] for row in execute_statement(
@@ -105,7 +105,11 @@ def persist_schedule(
                 crew_complete=True, shift_id=str(shift_id), schedule_id=str(schedule_id),
             )
             if shift.employee_id not in snapshots:
-                snapshots[shift.employee_id] = engine.load_scoped_snapshot(conn, proposal)
+                snapshot = engine.load_scoped_snapshot(conn, proposal)
+                snapshots[shift.employee_id] = replace(snapshot, rules=tuple(
+                    rule for rule in snapshot.rules
+                    if (rule.rule_id, rule.metric) != (site_supervision.RULE_ID, site_supervision.METRIC)
+                ))
             engine.evaluate(proposal, snapshot=snapshots[shift.employee_id], persist=True, log=None, conn=conn)
         # Releasing a savepoint preserves SET LOCAL values until the outer transaction ends.
         conn.execute(

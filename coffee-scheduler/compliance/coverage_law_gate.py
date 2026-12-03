@@ -9,7 +9,8 @@ from datetime import date
 from typing import TYPE_CHECKING, TextIO
 from uuid import UUID
 
-from .coverage_law import CoverageRule, DateRange, LaborRule, reconcile
+from .coverage_law import CoverageRule, DateRange, LaborRule, is_law_coverage, reconcile
+from .supervision import LEGACY_COVERAGE_RULE
 
 if TYPE_CHECKING:
     from psycopg.types.range import Range
@@ -53,15 +54,23 @@ def load_tenant_rules(conn, tenant_id: str, tenant_slug: str) -> tuple[list[Cove
         )
     ]
     labor = [
-        LaborRule(str(owner), rule_id, _date_range(validity), enforcement, status, verified_on, citation, url)
-        for owner, rule_id, validity, enforcement, status, verified_on, citation, url in execute_statement(
+        LaborRule(str(owner), rule_id, _date_range(validity), enforcement, status, verified_on, citation, url,
+                  metric, operator, unit, minimum, applicable)
+        for owner, rule_id, validity, enforcement, status, verified_on, citation, url, metric, operator, unit, minimum,
+        applicable in execute_statement(
             conn,
-            """SELECT tenant_id, rule_id, validity, enforcement, verification_status, verified_on,
-                      source_citation, source_url
-               FROM labor_rules WHERE tenant_id = %s AND deleted_at IS NULL""", (tenant_id,),
+            """SELECT r.tenant_id, r.rule_id, r.validity, r.enforcement, r.verification_status, r.verified_on,
+                      r.source_citation, r.source_url, r.metric, r.operator, r.unit, r.value_num,
+                      COALESCE(r.jurisdiction = ANY(string_to_array(t.jurisdiction, '+')), false)
+               FROM labor_rules r JOIN tenants t ON t.id = r.tenant_id
+               WHERE r.tenant_id = %s AND r.deleted_at IS NULL""", (tenant_id,),
         )
     ]
     _require_seed(coverage, labor)
+    if tenant_slug == "maven-demo" and not any(
+        row.rule_id == LEGACY_COVERAGE_RULE and is_law_coverage(row) for row in coverage
+    ):
+        raise GateSetupError("canonical coverage inventory lacks its food-protection LAW row")
     return coverage, labor
 
 

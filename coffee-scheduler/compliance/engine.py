@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
+
+from .supervision import Supervision
 
 AGENT = "labor-compliance-agent"
 FEDERAL = "US-FED"
@@ -45,6 +47,16 @@ ROLES = frozenset({"Barista", "Register", "Shift lead"})
 WEEKLY_METRICS = frozenset({
     "hours_per_week", "hours_per_day", "days_per_week", "span_hours", "rest_hours_between_shifts",
 })
+# Specific statutory rules a generic consent waiver may NEVER suppress, so the protection is invariant
+# to a stale `waivable_by_consent=TRUE` field on an un-upgraded row. NYC Admin Code 20-1231 owes the
+# clopening pay regardless of written consent, so consent cannot flip its rest-rule FAIL to a "waived"
+# PASS. Scoped by rule_id, NOT by metric: a company rest-hours *policy* rule may still be consent-
+# waivable, so only the statutory clopening rule is listed here.
+# Future verified profiles must supply supervision evidence. The seeded workbook still uses the
+# legacy crew-headcount metric, whose supported vocabulary is pinned independently.
+SUPERVISION_VOCABULARY = ("supervising_certified_staff_on_site", ">=", "HEADCOUNT")
+EVALUABLE_VOCABULARY = SUPPORTED | {SUPERVISION_VOCABULARY}
+NON_WAIVABLE_BY_CONSENT_RULES = frozenset({"NYC-FWW-CLOPEN"})
 LAW_ID = re.compile(r"\b[A-Z]{2,}(?:-[A-Z0-9]+)+\b")
 FLAG = re.compile(r"^([A-Za-z_]+)=(TRUE|FALSE)$", re.I)
 CLOCK = re.compile(r"(\d{1,2}:\d{2})")
@@ -112,6 +124,12 @@ class Proposal:
     shift_id: str | None = None
     schedule_id: str | None = None
     employer_id: str | None = None
+    # Typed protected-leave applicability from the owning call-out/leave workflow (NYC ESSTA covers
+    # safe AND sick AND prenatal leave). True = this absence is protected leave; False = ordinary
+    # (non-protected) change; None = unknown. Kept free of the sensitive cause on purpose — the engine
+    # never needs, stores, or emits why the leave is protected, only that it is. Appended LAST so legacy
+    # positional Proposal callers (e.g. labor_compliance/service.py) cannot shift into it.
+    protected_leave: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -233,13 +251,13 @@ def vocab_key(metric, operator, unit) -> tuple[str, str, str]:
 
 def evaluate(proposal: Proposal, *, snapshot: Snapshot | None = None, persist: bool = False,
              clock: datetime | None = None, dsn: str | None = None, log: MemoryLog | None = None,
-             conn=None) -> Evaluation:
+             conn=None, supervision: Supervision | None = None) -> Evaluation:
     if proposal.breaks is None:
         raise ComplianceConfigError("breaks is required; pass [] when no break is scheduled")
     _validate_proposal_times(proposal)
     if snapshot is None:
         snapshot = load_snapshot(proposal, dsn=dsn) if conn is None else load_scoped_snapshot(conn, proposal)
-    evaluation = judge(snapshot, proposal)
+    evaluation = judge(snapshot, proposal, supervision=supervision)
     if persist:
         when = clock or datetime.now(ZoneInfo("UTC"))
         if conn is not None:
@@ -271,7 +289,9 @@ def reconcile_coverage(rules, coverage_rows) -> None:
                 )
 
 
-def judge(snapshot: Snapshot, proposal: Proposal) -> Evaluation:
+def judge(
+    snapshot: Snapshot, proposal: Proposal, *, supervision: Supervision | None = None,
+) -> Evaluation:
     if not snapshot.timezone or not snapshot.rules:
         raise ComplianceUnavailable("no timezone or no rules; refusing to treat the shift as legal")
     # Vocabulary must be understood before person-specific filters can hide a
@@ -281,7 +301,7 @@ def judge(snapshot: Snapshot, proposal: Proposal) -> Evaluation:
         rule.rule_id for rule in snapshot.rules
         if _in_force(rule, shift_day)
         and _jurisdiction_ok(rule, snapshot.jurisdictions)
-        and vocab_key(rule.metric, rule.operator, rule.unit) not in SUPPORTED
+        and vocab_key(rule.metric, rule.operator, rule.unit) not in EVALUABLE_VOCABULARY
     ]
     if unknown:
         raise ComplianceConfigError(f"unsupported rule vocabulary: {unknown}")
@@ -316,15 +336,150 @@ def judge(snapshot: Snapshot, proposal: Proposal) -> Evaluation:
     results = []
     for rule in sorted(applicable, key=lambda item: (item.rule_id, item.effective_from)):
         waiver = _waiver(rule, snapshot.waivers, proposal.employee_id, shift_day)
-        if waiver and rule.waivable_by_consent:
+        if (
+            waiver and rule.waivable_by_consent
+            and rule.rule_id not in NON_WAIVABLE_BY_CONSENT_RULES
+            and rule.metric != SUPERVISION_VOCABULARY[0]
+        ):
             results.append(_result(rule, "PASS", None, f"{rule.rule_id} waived by {waiver.waiver_id}", waiver.waiver_id))
             continue
-        results.append(_judge_rule(rule, snapshot, proposal, zone, shift_day))
+        results.append(_judge_rule(rule, snapshot, proposal, zone, shift_day, supervision))
     return Evaluation(
         results=tuple(results),
         binding=tuple(_binding(results)),
         claims_legal_accuracy=bool(results) and all(row.verification_status == "VERIFIED" for row in results),
     )
+
+
+def incremental_claim_premiums(
+    snapshot: Snapshot, proposal: Proposal, evaluation: Evaluation,
+) -> tuple[tuple[str, str], ...]:
+    """Price the net increase in supported, verified obligations from adding one shift."""
+    proposed, *prior = _shifts(proposal)
+    weekly_key = ("hours_per_week", "TRIGGER_WHEN_GT", "MULTIPLIER")
+    weekly_policy = tuple(rule for rule in snapshot.rules
+                          if vocab_key(rule.metric, rule.operator, rule.unit) == weekly_key)
+    weekly = [result for result in evaluation.results if result.metric == weekly_key[0]
+              and any(rule.rule_id == result.rule_id for rule in weekly_policy)]
+    if len(weekly) > 1:
+        raise ComplianceUnavailable("Overlapping overtime policies need premium reconciliation.")
+    existing_cost = Decimal(0)
+    if weekly and prior:
+        current, = weekly
+        zone = ZoneInfo(snapshot.timezone)
+        ordered = sorted(prior, key=lambda span: _utc(span.start))
+        if any(_utc(left.end) > _utc(right.start) for left, right in zip(ordered, ordered[1:], strict=False)):
+            raise ComplianceUnavailable("Overlapping published shifts need premium reconciliation.")
+        for span in prior:
+            # Anchor the pre-change week to a real scheduled shift. Its applicable overtime
+            # rule must match the proposed shift's policy before we deduct a prior obligation.
+            baseline = replace(proposal, start_at=span.start, end_at=span.end, shift_id=span.shift_id,
+                               week_shifts=prior, schedule_change=False, breaks=[])
+            comparison = judge(replace(snapshot, rules=weekly_policy), baseline).results
+            if len(comparison) != 1:
+                raise ComplianceUnavailable("The overtime policy changed within the workweek.")
+            previous, = comparison
+            if (previous.rule_id, previous.bound, previous.waived_by, previous.verification_status) != (
+                current.rule_id, current.bound, current.waived_by, "VERIFIED",
+            ):
+                raise ComplianceUnavailable("The overtime policy changed within the workweek.")
+            day = span.start.astimezone(zone).date()
+            proposed_day = proposal.start_at.astimezone(zone).date()
+            if not any(rule.rule_id == current.rule_id and _in_force(rule, day) and _in_force(rule, proposed_day)
+                       for rule in weekly_policy):
+                raise ComplianceUnavailable("The overtime rule version changed within the workweek.")
+            existing_cost = previous.premium_cost_usd or Decimal(0)
+    span_cost = _prior_workday_premium(snapshot, proposal, evaluation, proposed, prior)
+    premiums = []
+    for result in evaluation.binding:
+        if result.result != "PREMIUM":
+            continue
+        amount = result.premium_cost_usd
+        if amount is None or not amount.is_finite() or amount < 0 or result.verification_status != "VERIFIED":
+            raise ComplianceUnavailable("The premium cannot be calculated from verified rules.")
+        if result.metric == weekly_key[0]:
+            amount -= existing_cost
+        elif result.metric == "span_hours":
+            amount -= span_cost
+        if amount < 0:
+            raise ComplianceUnavailable("The prior premium exceeds the proposed premium.")
+        if amount:
+            premiums.append((result.rule_id, str(amount)))
+    return tuple(sorted(premiums))
+
+
+def _prior_workday_premium(
+    snapshot: Snapshot, proposal: Proposal, evaluation: Evaluation, proposed: ShiftSpan, prior: list[ShiftSpan],
+) -> Decimal:
+    span_key = ("span_hours", "TRIGGER_WHEN_GT", "HOURS")
+    policy = tuple(rule for rule in snapshot.rules
+                   if vocab_key(rule.metric, rule.operator, rule.unit) == span_key
+                   and _jurisdiction_ok(rule, snapshot.jurisdictions))
+    zone = ZoneInfo(snapshot.timezone)
+    day = proposed.start.astimezone(zone).date()
+    end_day = proposed.end.astimezone(zone).date()
+    if end_day > day and any(
+        rule.effective_from <= end_day and (rule.effective_to is None or rule.effective_to > day)
+        for rule in policy
+    ):
+        raise ComplianceUnavailable("The workday premium cannot be reconciled across multiple workdays.")
+
+    applicable = [row for row in evaluation.results if row.metric == span_key[0]]
+    if not applicable:
+        return Decimal(0)
+    if len(applicable) != 1:
+        raise ComplianceUnavailable("The workday premium policy is ambiguous.")
+    current, = applicable
+    if current.verification_status != "VERIFIED":
+        raise ComplianceUnavailable("The premium cannot be calculated from verified rules.")
+
+    workday = [span for span in prior if _spans_day(span, zone, day)]
+    ordered = sorted([proposed, *workday], key=lambda span: _utc(span.start))
+    # F10 anchors policy to the shift's start date. A span across dates can affect
+    # multiple workdays, whose existing obligations cannot be inferred from this quote.
+    if any(span.start.astimezone(zone).date() != day or span.end.astimezone(zone).date() != day
+           for span in ordered):
+        raise ComplianceUnavailable("The workday premium cannot be reconciled across multiple workdays.")
+    if any(_utc(left.end) > _utc(right.start) for left, right in zip(ordered, ordered[1:], strict=False)):
+        raise ComplianceUnavailable("Overlapping published shifts need premium reconciliation.")
+    if current.result == "PASS":
+        return Decimal(0)
+    if current.result != "PREMIUM":
+        raise ComplianceUnavailable("The workday premium policy cannot be priced.")
+    versions = [rule for rule in policy if rule.rule_id == current.rule_id and _in_force(rule, day)]
+    if len(versions) != 1 or " ".join(_norm(versions[0].consequence).split()) != (
+        "add 1 hr pay at basic minimum wage"
+    ):
+        raise ComplianceUnavailable("The spread premium terms do not match the modeled one-hour obligation.")
+
+    # F10's snapshot floor is an unscoped maximum. Deduct a prior obligation only
+    # when the same price is supported by the applicable, verified rate rules.
+    floors = [row for row in evaluation.results if row.metric == "rate" and row.bound is not None]
+    if (not floors or len({row.rule_id for row in floors}) != len(floors)
+            or any(row.verification_status != "VERIFIED" or row.enforcement != "HARD"
+                   or not row.bound.is_finite() or row.bound <= 0 for row in floors)
+            or max(row.bound for row in floors) != snapshot.wage_floor):
+        raise ComplianceUnavailable("The premium requires a verified workday wage floor.")
+    if not workday:
+        return Decimal(0)
+
+    anchor = workday[0]
+    baseline = replace(proposal, start_at=anchor.start, end_at=anchor.end, shift_id=anchor.shift_id,
+                       week_shifts=workday, schedule_change=False, breaks=[])
+    comparison = judge(replace(snapshot, rules=policy), baseline).results
+    if len(comparison) != 1:
+        raise ComplianceUnavailable("The prior workday premium policy is ambiguous.")
+    previous, = comparison
+    if (previous.rule_id, previous.bound, previous.waived_by, previous.verification_status) != (
+        current.rule_id, current.bound, current.waived_by, "VERIFIED",
+    ):
+        raise ComplianceUnavailable("The workday premium policy changed.")
+    if previous.result == "PASS":
+        return Decimal(0)
+    amount = previous.premium_cost_usd
+    if previous.result != "PREMIUM" or amount is None or not amount.is_finite() or amount < 0:
+        raise ComplianceUnavailable("The prior workday premium cannot be priced.")
+    return amount
 
 
 def load_snapshot(proposal: Proposal, *, dsn: str | None = None) -> Snapshot:
@@ -515,7 +670,7 @@ def _validate_span_times(start, end, label) -> None:
         raise ComplianceConfigError(f"{label}.end must be after {label}.start")
 
 
-def _judge_rule(rule, snapshot, proposal, zone, shift_day) -> RuleResult:
+def _judge_rule(rule, snapshot, proposal, zone, shift_day, supervision: Supervision | None) -> RuleResult:
     key = vocab_key(rule.metric, rule.operator, rule.unit)
     if key == ("role_eligibility", "", "ROLE"):
         return _role_eligibility(rule, proposal)
@@ -527,9 +682,39 @@ def _judge_rule(rule, snapshot, proposal, zone, shift_day) -> RuleResult:
         cost = _money(paid * snapshot.employee.hourly_rate)
         return _result(rule, "PREMIUM", cost, f"{rule.rule_id} call-in pay {paid}h x rate", None, rule.value_num)
     if key == ("process", "", "PROCESS"):
+        # Employer may not require the employee to find cover as a condition of protected leave.
+        # When cover IS required (the enforcement hazard), the applicability facts must be known and
+        # consistent or we fail closed — we never silently skip the protection. A voluntary swap
+        # (cover not required) is not a violation. The reason text is category-neutral: no cause.
+        ctx = _essta_context(proposal)
         if proposal.requires_employee_to_find_cover:
-            return _result(rule, "FAIL", None, f"{rule.rule_id} sick employee cannot be required to find cover", None)
+            if ctx == "contradictory":
+                raise ComplianceConfigError(
+                    f"{rule.rule_id} contradictory leave facts: protected_leave is False but the call-out "
+                    f"reason is a protected category; refusing to decide"
+                )
+            if ctx == "unknown":
+                raise ComplianceUnavailable(
+                    f"{rule.rule_id} cannot confirm protected-leave applicability while cover is required; "
+                    f"refusing to skip the protection"
+                )
+            if ctx == "protected":
+                return _result(rule, "FAIL", None, f"{rule.rule_id} employee on protected leave cannot be required to find cover", None)
+            return _result(rule, "PASS", None, f"{rule.rule_id} ordinary non-protected change; finding cover may be required", None)
         return _result(rule, "PASS", None, f"{rule.rule_id} cover search stays with the agent", None)
+    if key == SUPERVISION_VOCABULARY:
+        if supervision is None or not supervision.covers(
+            proposal.tenant_id, proposal.location_id, proposal.start_at, proposal.end_at,
+        ):
+            raise ComplianceUnavailable(f"{rule.rule_id} requires scoped supervisor and operating evidence")
+        minimum = rule.value_num
+        if minimum is None or not minimum.is_finite() or minimum <= 0 or minimum != minimum.to_integral_value():
+            raise ComplianceConfigError(f"{rule.rule_id} requires a positive integer supervisor count")
+        gap = supervision.first_gap(int(minimum))
+        if gap is not None:
+            reason = f"{rule.rule_id} supervisor coverage gap [{gap.start.isoformat()}, {gap.end.isoformat()})"
+            return _result(rule, "FAIL", None, reason, None, minimum)
+        return _result(rule, "PASS", None, f"{rule.rule_id} supervisor coverage is continuous", None, minimum)
     if key == ("certified_staff_on_site", ">=", "HEADCOUNT"):
         holders = [member for member in proposal.crew or [] if member.food_protection_cert]
         ok = len(holders) >= rule.value_num
@@ -600,13 +785,16 @@ def _meal(rule, proposal, zone) -> RuleResult:
     end = proposal.end_at.astimezone(zone)
     text = _norm(rule.value_text)
     consequence = _norm(rule.consequence)
-    length = _hours(proposal.start_at, proposal.end_at)
+    # Exact elapsed hours for the ">6 hours" trigger: _hours rounds to 0.01h, which could let a
+    # shift one second past six hours round down to 6.00 and miss the meal requirement. The trigger
+    # must read "more than six hours" literally (CS-021 audit).
+    length = _elapsed_hours(proposal.start_at, proposal.end_at)
     if text.startswith("start "):
         window = _clock_span(text)
         triggered = (length > 6 if ">6" in consequence else True) and _in_wrap(start.time(), window)
         if not triggered:
             return _result(rule, "PASS", None, f"{rule.rule_id} meal condition not met", None, rule.value_num)
-        ok = _midway_break(proposal, zone, rule.value_num) if "midway" in consequence else _break_minutes(proposal) >= rule.value_num
+        ok = _midway_break(proposal, rule.value_num) if "midway" in consequence else _break_minutes(proposal) >= rule.value_num
         return _result(rule, "PASS" if ok else "FAIL", None, f"{rule.rule_id} break_minutes bound >= {rule.value_num}", None, rule.value_num)
     window = _clock_span(text)
     before = re.search(r"before (\d{1,2}:\d{2}) to after (\d{1,2}:\d{2})", consequence)
@@ -619,9 +807,9 @@ def _meal(rule, proposal, zone) -> RuleResult:
         triggered = _spans(start, end, window) and (length > 6 if ">6" in consequence else True)
     if not triggered:
         return _result(rule, "PASS", None, f"{rule.rule_id} meal condition not met", None, rule.value_num)
-    inside = _break_minutes_inside(proposal, zone, window)
+    inside = _longest_break_in_window(proposal, zone, window)
     ok = inside >= rule.value_num
-    return _result(rule, "PASS" if ok else "FAIL", None, f"{rule.rule_id} break inside window {inside} bound >= {rule.value_num}", None, rule.value_num)
+    return _result(rule, "PASS" if ok else "FAIL", None, f"{rule.rule_id} longest contiguous break inside window {inside} bound >= {rule.value_num}", None, rule.value_num)
 
 
 def _permitted_roles(rule) -> frozenset[str]:
@@ -735,10 +923,35 @@ def _trigger_ok(rule, proposal) -> bool:
     if key == ("hours_paid_min", ">=", "HOURS"):
         return proposal.sent_home
     if key == ("process", "", "PROCESS"):
-        return proposal.call_out_reason == "sick"
+        # Applicable when the employer requires finding cover (the hazard — then facts are checked and
+        # fail closed in the handler) OR the absence is clearly protected leave (then it PASSes). An
+        # ordinary schedule with no cover condition and no protected leave stays out of scope.
+        return bool(proposal.requires_employee_to_find_cover) or _essta_context(proposal) == "protected"
     if key == ("premium_amount", "", "USD"):
         return proposal.schedule_change
     return True
+
+
+def _essta_context(proposal) -> str:
+    """Classify NYC-ESSTA no-replacement applicability: protected / ordinary / unknown / contradictory.
+
+    `protected_leave` is the owning call-out/leave workflow's typed, cause-free signal (True protected,
+    False ordinary, None unknown). The legacy `call_out_reason == "sick"` path is preserved as a
+    protected signal. The sensitive cause is never inspected beyond the sick/safe category. Real
+    booleans are required: a non-bool `protected_leave` or `requires_employee_to_find_cover` is a
+    configuration error, not a truthy coercion.
+    """
+    if not isinstance(proposal.requires_employee_to_find_cover, bool):
+        raise ComplianceConfigError("requires_employee_to_find_cover must be a real bool")
+    pl = proposal.protected_leave
+    if pl is not None and not isinstance(pl, bool):
+        raise ComplianceConfigError("protected_leave must be a real bool or None")
+    legacy_protected = proposal.call_out_reason == "sick"  # legacy sick reason = protected leave
+    if pl is True:
+        return "protected"
+    if pl is False:
+        return "contradictory" if legacy_protected else "ordinary"
+    return "protected" if legacy_protected else "unknown"
 
 
 def _in_force(rule, day) -> bool:
@@ -855,6 +1068,21 @@ def _hours(start, end) -> Decimal:
     return (Decimal((end - start).total_seconds()) / Decimal(3600)).quantize(Decimal("0.01"))
 
 
+def _elapsed_hours(start, end) -> Decimal:
+    """Exact elapsed hours (no rounding), for boundary triggers like s162's "more than six hours".
+
+    Computed from UTC instants: subtracting two aware datetimes that share one ZoneInfo uses WALL time
+    (Python ignores the common tzinfo), so a fall-back day's 00:00->06:00 would read 6h instead of the
+    true 7h. Converting to UTC first yields real elapsed time across any DST transition (CS-021 audit).
+    """
+    return Decimal((_utc(end) - _utc(start)).total_seconds()) / Decimal(3600)
+
+
+def _utc(dt) -> datetime:
+    """The real instant, as a UTC datetime — the basis for every elapsed-time / clip / midpoint math."""
+    return dt.astimezone(UTC)
+
+
 def _money(amount) -> Decimal:
     return Decimal(amount).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
@@ -911,18 +1139,17 @@ def _week_dates(proposal, zone) -> set[date]:
     return dates
 
 
+def _spans_day(span: ShiftSpan, zone: ZoneInfo, day: date) -> bool:
+    return span.start.astimezone(zone).date() <= day <= span.end.astimezone(zone).date()
+
+
 def _span_hours(proposal, zone, day) -> Decimal:
-    overlapping = []
-    for span in _shifts(proposal):
-        start = span.start.astimezone(zone)
-        end = span.end.astimezone(zone)
-        if start.date() == day or end.date() == day or start.date() < day < end.date():
-            overlapping.append((start, end))
+    overlapping = [(_utc(span.start), _utc(span.end)) for span in _shifts(proposal) if _spans_day(span, zone, day)]
     if not overlapping:
         return Decimal(0)
     earliest = min(item[0] for item in overlapping)
     latest = max(item[1] for item in overlapping)
-    return _hours(earliest, latest)
+    return _elapsed_hours(earliest, latest)
 
 
 def _rest_gap(proposal, zone) -> Decimal:
@@ -945,27 +1172,53 @@ def _break_minutes(proposal) -> Decimal:
     return _break_hours(proposal) * 60
 
 
-def _midway_break(proposal, zone, required) -> bool:
-    start = proposal.start_at.astimezone(zone)
-    end = proposal.end_at.astimezone(zone)
-    mid = start + (end - start) / 2
-    return any(
-        item.start.astimezone(zone) <= mid <= item.end.astimezone(zone)
-        and _hours(item.start, item.end) * 60 >= required
-        for item in proposal.breaks
-    )
+def _midway_break(proposal, required) -> bool:
+    """A single break of at least `required` minutes that covers the shift's temporal midpoint.
 
-
-def _break_minutes_inside(proposal, zone, window) -> Decimal:
-    total = Decimal(0)
+    CS-021 hardening: duration is exact elapsed time (seconds included) clipped to the shift span,
+    so a break that runs past clock-out earns no credit for the overflow and a break entirely
+    outside the shift cannot pass; the midpoint test uses the same clipped interval. s162(4)'s
+    "at a time midway" is read strictly as covering the midpoint — this engine does not widen it
+    to "near" the midpoint, which is why NY-MEAL-EARLY-LATE-START stays VERIFY (that placement
+    latitude is an unsettled statutory edge, not ours to invent). All math is on UTC instants, so a
+    shift or break spanning a DST transition measures real elapsed time, not wall time (CS-021 audit).
+    """
+    shift_start = _utc(proposal.start_at)
+    shift_end = _utc(proposal.end_at)
+    mid = shift_start + (shift_end - shift_start) / 2
     for item in proposal.breaks:
-        start = item.start.astimezone(zone)
-        end = item.end.astimezone(zone)
-        begin = max(_minutes(start.time()), window[0])
-        finish = min(_minutes(end.time()) + (1440 if end.date() > start.date() else 0), window[1])
-        if finish > begin:
-            total += (Decimal(finish - begin) / Decimal(60))
-    return total
+        lo = max(_utc(item.start), shift_start)
+        hi = min(_utc(item.end), shift_end)
+        if lo <= mid <= hi and Decimal((hi - lo).total_seconds()) / Decimal(60) >= required:
+            return True
+    return False
+
+
+def _longest_break_in_window(proposal, zone, window) -> Decimal:
+    """Longest SINGLE contiguous break overlapping the clock `window`, in exact minutes.
+
+    s162(2)/(3) require one meal period of a minimum length, not a sum of scraps: two 10-minute
+    breaks are not a 20-minute meal, so this returns the maximum of the per-break clipped durations,
+    never their total. Each break is clipped to the intersection of (the window on the shift's local
+    start date) and (the proposal's own shift span), so overlapping or duplicated break rows cannot
+    inflate the result, a break on another local date (an overnight fold) contributes nothing, and a
+    break reaching outside the shift earns no credit for the overflow. The configured clock window is
+    materialized in LOCAL time (17:00-19:00 is a wall-clock window) and then every interval is reduced
+    to UTC instants, so clipping and duration are real elapsed time across a DST transition and a
+    19-minute-59-second break cannot round up to 20 minutes (CS-021 audit).
+    """
+    local_midnight = proposal.start_at.astimezone(zone).replace(hour=0, minute=0, second=0, microsecond=0)
+    win_start = _utc(local_midnight + timedelta(minutes=window[0]))
+    win_end = _utc(local_midnight + timedelta(minutes=window[1]))
+    shift_start = _utc(proposal.start_at)
+    shift_end = _utc(proposal.end_at)
+    best = Decimal(0)
+    for item in proposal.breaks:
+        lo = max(_utc(item.start), win_start, shift_start)
+        hi = min(_utc(item.end), win_end, shift_end)
+        if hi > lo:
+            best = max(best, Decimal((hi - lo).total_seconds()) / Decimal(60))
+    return best
 
 
 def _day_bounds(proposal, zone, day):

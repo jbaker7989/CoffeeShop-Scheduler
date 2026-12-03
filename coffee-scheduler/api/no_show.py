@@ -35,6 +35,8 @@ def evaluate(conn, now: datetime, grace_minutes: int = DEFAULT_GRACE_MINUTES) ->
     if type(grace_minutes) is not int or not 0 <= grace_minutes <= MAX_GRACE_MINUTES:
         raise ValueError("grace_minutes must be a nonnegative integer within the PostgreSQL integer range")
 
+    zone = _timezone(conn, employee=False)
+
     # An open request establishes that no clock-in was visible at detection.
     # Checking again also catches a backdated punch or a punch committed during a concurrent evaluation.
     counts, = _query(conn, f"""
@@ -51,12 +53,18 @@ def evaluate(conn, now: datetime, grace_minutes: int = DEFAULT_GRACE_MINUTES) ->
             FROM ({PUBLISHED_ASSIGNMENTS}) a
             WHERE a.start_at < %(now)s - make_interval(mins => %(grace)s)
               AND NOT {_CLOCK_IN_EXISTS}
+              AND NOT EXISTS (
+                  SELECT 1 FROM public.time_off_requests leave
+                  WHERE leave.tenant_id = a.tenant_id AND leave.employee_id = a.employee_id
+                    AND leave.status = 'approved' AND leave.decided_at <= %(now)s
+                    AND (a.start_at AT TIME ZONE %(zone)s)::date BETWEEN leave.start_date AND leave.end_date
+              )
             ORDER BY a.shift_id, a.employee_id
             ON CONFLICT (tenant_id, shift_id, employee_id) WHERE status <> 'cancelled' DO NOTHING
             RETURNING 1
         )
         SELECT (SELECT count(*) FROM detected) AS detected, (SELECT count(*) FROM resolved) AS resolved
-    """, {"now": now, "grace": grace_minutes})
+    """, {"now": now, "grace": grace_minutes, "zone": zone.key})
     return counts
 
 

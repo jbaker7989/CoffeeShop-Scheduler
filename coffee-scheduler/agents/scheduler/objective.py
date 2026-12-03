@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
+from datetime import date
+from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -24,6 +25,7 @@ from agents.scheduler.coverage_policy import (
     utilisation_target,
 )
 from agents.scheduler.inputs import CostTargetInput, SolverInputs
+from compliance.engine import ROLE_VOCABULARY
 from contracts.forecast import CANONICAL_TZ
 
 _CENTS = Decimal("100")
@@ -67,6 +69,7 @@ class ObjectiveTerms:
     labour_pct_breach_slack: dict[int, cp_model.IntVar]
     guaranteed_hours_slack: dict[tuple[int, tuple[int, int]], cp_model.IntVar]
     omitted: tuple[str, ...]
+    vacancy_demand: dict[tuple[int, date, int], tuple[tuple[str, int], ...]]
 
 
 def _integer(value: object, *, description: str, minimum: int = 0) -> int:
@@ -151,6 +154,8 @@ def build_objective(
 
     understaffing_slack: dict[tuple[int, object, int], cp_model.IntVar] = {}
     understaffing_parts: list[Any] = []
+    vacancy_demand = {}
+    prep_roles = {standard.product_category: standard.prep_role for standard in inputs.throughput}
     for store in sorted(inputs.stores, key=lambda item: item.location_id):
         penalty = _integer(targets[store.location_id].understaffing_penalty_weight,
                            description=f"cost_targets store {store.location_id}")
@@ -168,11 +173,25 @@ def build_objective(
                 ]
                 closing = store.partial_close_hours.get(day.weekday(), Decimal(window.close_hour))
                 available_hours = min(Decimal(1), closing - hour)
-                required_hours = required_labour_hours(
-                    _records_here(inputs, store.location_id, day, hour), inputs.throughput,
-                    utilisation_target=utilisation,
-                )
+                records = _records_here(inputs, store.location_id, day, hour)
+                required_hours = required_labour_hours(records, inputs.throughput, utilisation_target=utilisation)
                 needed = int((required_hours / available_hours).to_integral_value(rounding=ROUND_CEILING))
+                positive = [record for record in records if record.p70 > 0]
+                roles = {prep_roles.get(record.product_category) for record in positive}
+                if roles and roles <= ROLE_VOCABULARY:
+                    capacity = min(store.stations, store.max_staff_on_floor)
+                    if len(roles) == 1:
+                        role, = roles
+                        vacancy_demand[store.location_id, day, hour] = ((role, min(needed, capacity)),)
+                    else:
+                        # Combining or rounding fractions from distinct roles would invent a role-specific position.
+                        vacancy_demand[store.location_id, day, hour] = tuple(
+                            (role, int((required_labour_hours(
+                                (record for record in positive if prep_roles[record.product_category] == role),
+                                inputs.throughput, utilisation_target=utilisation,
+                            ) / available_hours).to_integral_value(rounding=ROUND_FLOOR)))
+                            for role in sorted(roles)
+                        )
                 slack = model.model.NewIntVar(0, max(needed, len(vars_here)), f"understaff_s{store.location_id}_{day}_{hour}")
                 model.model.Add(slack >= needed - sum(vars_here))
                 understaffing_slack[(store.location_id, day, hour)] = slack
@@ -281,7 +300,7 @@ def build_objective(
         sum(labour_parts), sum(understaffing_parts), sum(overtime_parts), sum(premium_parts), sum(labour_pct_parts),
         sum(guaranteed_hours_parts), weights, understaffing_slack, overtime_slack, overtime_budget_slack,
         labour_pct_breach_slack, guaranteed_hours_slack,
-        tuple(omitted),
+        tuple(omitted), vacancy_demand,
     )
     model.model.Minimize(
         weights.labour_cost * terms.labour_cost

@@ -26,12 +26,21 @@ registerHooks({
   },
 });
 
-const { readSchedule, scheduleCacheKey, currentScheduleWeek } = await import(
+const { readSchedule, resolveScheduleWeek, scheduleCacheKey, currentScheduleWeek } = await import(
   "../app/(employee)/me/schedule/schedule-api.ts"
 );
 const { ScheduleWeek } = await import("../app/(employee)/me/schedule/schedule-week.tsx");
 
 const week = "2027-01-04";
+// spec: F75.ac4 — a newly awarded shift opens its published week from the claim.
+test("opens the requested Monday and falls back safely for malformed weeks", () => {
+  const now = new Date("2027-01-04T01:00:00Z");
+  assert.equal(resolveScheduleWeek("2027-01-18", "America/New_York", now), "2027-01-18");
+  for (const invalid of [undefined, ["2027-01-18"], "2027-01-19", "2027-02-29", "2027-14-01"]) {
+    assert.equal(resolveScheduleWeek(invalid, "America/New_York", now), "2026-12-28");
+  }
+});
+
 const identity = { tenantId: "tenant-a", employeeId: 11 };
 const payload = {
   tenant_id: identity.tenantId,

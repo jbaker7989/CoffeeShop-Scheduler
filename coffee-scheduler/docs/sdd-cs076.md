@@ -15,6 +15,7 @@ durable cover request for that assignment. A later clock-in resolves it and leav
   the resolved request, and Attendance shows its resolution.
 - **F73.ac13** Detection and late resolution write tenant-scoped audit records atomically. Migration
   `0035` rolls back cleanly, and tenant RLS and manager authorization protect the requests.
+- **F73.ac14** No-show evaluation suppresses a cover request when the shift begins on a local day with approved leave decided by the evaluation instant.
 
 ## Evaluation and scheduling
 

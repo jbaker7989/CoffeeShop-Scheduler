@@ -78,7 +78,8 @@ def _restore_show_deleted_setting(conn, previous) -> None:
 
 
 @contextmanager
-def _show_deleted_for_operation(conn):
+def show_deleted_for_operation(conn):
+    """Expose archived rows for one operation while preserving tenant RLS."""
     # A savepoint restores the setting on error, even when PostgreSQL rejects the statement.
     with conn.transaction():
         previous = _save_and_enable_show_deleted(conn)
@@ -108,7 +109,7 @@ def soft_delete(conn, table: str, *, tenant_id, where, actor_id) -> int:
 def restore(conn, table: str, *, tenant_id, where) -> int:
     """Restore matching deleted rows using a visibility override scoped to this operation."""
     predicate, predicate_params = _predicate(where)
-    with _show_deleted_for_operation(conn):
+    with show_deleted_for_operation(conn):
         result = conn.execute(
             f"UPDATE {_table(table)} SET deleted_at = NULL, deleted_by = NULL "
             f"WHERE tenant_id = %s AND ({predicate}) AND deleted_at IS NOT NULL",
@@ -120,7 +121,7 @@ def restore(conn, table: str, *, tenant_id, where) -> int:
 def list_including_deleted(conn, table: str, *, tenant_id, where="TRUE") -> list[tuple]:
     """Read a Tier-A table including deleted rows using an operation-local override."""
     predicate, predicate_params = _predicate(where)
-    with _show_deleted_for_operation(conn):
+    with show_deleted_for_operation(conn):
         return conn.execute(
             f"SELECT * FROM {_table(table)} WHERE tenant_id = %s AND ({predicate})",
             _params((tenant_id,), predicate_params),

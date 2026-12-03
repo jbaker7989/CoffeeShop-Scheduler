@@ -10,8 +10,9 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from compliance import site_supervision
 from contracts.forecast import (
     CANONICAL_TZ,
     CONTRACT_VERSION,
@@ -197,6 +198,8 @@ class SolverInputs:
     allowed_categories: frozenset[str]
     allowed_locations: frozenset[int]
     demand_gaps: frozenset[tuple[int, str, datetime]]
+    supervision_requirements: tuple[site_supervision.Requirement, ...] = ()
+    supervision_timezone: ZoneInfo | None = None
 
 
 def _value(row: Mapping[str, Any], name: str) -> Any:
@@ -534,6 +537,29 @@ def load_demand(conn, *, target_window, model_version: str) -> ForecastSet:
     return fs
 
 
+def _load_supervision(conn, stores, target_window):
+    first_day, last_day = target_window
+    end_day = last_day + timedelta(days=1)
+    rules = site_supervision.active_rules(conn, first_day, end_day)
+    if not rules:
+        return (), None
+    local_zone = execute_statement(conn, "SELECT timezone FROM tenants WHERE id = app_current_tenant()").fetchone()
+    try:
+        zone = ZoneInfo(local_zone[0]) if local_zone else None
+    except (TypeError, ValueError, ZoneInfoNotFoundError):
+        zone = None
+    if zone is None:
+        raise MissingInputError(f"{site_supervision.RULE_ID}: the tenant timezone is unavailable.")
+    requirements = []
+    for store in stores:
+        for item in site_supervision.reviewed_days(conn, store.location_id, first_day, end_day, zone, rules):
+            if isinstance(item, site_supervision.EvidenceUnavailable):
+                raise MissingInputError(f"store {store.location_id}: {item}") from None
+            _bounds, requirement = item
+            requirements.append(requirement)
+    return tuple(requirements), zone
+
+
 def assemble_solver_inputs(
     conn, *, target_window, model_version, taxonomy_version=PINNED_TAXONOMY_VERSION,
     forecast: ForecastSet | None = None,
@@ -614,6 +640,7 @@ def assemble_solver_inputs(
     gaps = missing_keys(demand, expected)
     if forecast is not None and gaps:
         raise MissingInputError("received forecast does not cover all open store-hour/category cells")
+    supervision, zone = _load_supervision(conn, stores, target_window)
     return SolverInputs(
         stores,
         stations,
@@ -631,6 +658,8 @@ def assemble_solver_inputs(
         categories,
         locations,
         gaps,
+        supervision,
+        zone,
     )
 
 

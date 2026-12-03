@@ -2,14 +2,14 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { requireArea } from "../auth-session";
 import { LogoutButton } from "../logout-button";
-import { readNotices } from "./me/notifications/read-notices";
+import { readClaimNotices, readNotices } from "./me/notifications/read-notices";
 
 export const instant = false;
 
 export default async function EmployeeLayout({ children }: { children: ReactNode }) {
   await requireArea("employee");
-  const notices = await readNotices();
-  const unread = notices?.filter((notice) => notice.read_at === null).length ?? 0;
+  const [notices, claims] = await Promise.all([readNotices(), readClaimNotices()]);
+  const unread = [...notices ?? [], ...claims ?? []].filter((notice) => notice.read_at === null).length;
 
   return (
     <div className="min-h-screen bg-[#f7f5f0] text-[#1f271f]">
@@ -20,6 +20,7 @@ export default async function EmployeeLayout({ children }: { children: ReactNode
         </div>
         <nav aria-label="Employee" className="mx-auto flex max-w-2xl flex-wrap gap-x-5 gap-y-2 px-5 pb-3 text-sm">
           <Link className="underline" href="/me/schedule">Schedule</Link>
+          <Link className="underline" href="/me/open-shifts">Open shifts</Link>
           <Link className="underline" href="/me/notifications">
             Notifications{unread > 0 && <span className="ml-1 rounded-full bg-[#284b2e] px-2 py-0.5 text-xs text-white">
               {unread}<span className="sr-only"> unread</span>
@@ -27,6 +28,7 @@ export default async function EmployeeLayout({ children }: { children: ReactNode
           </Link>
           <Link className="underline" href="/clock">Time clock</Link>
           <Link className="underline" href="/timesheet">Timesheet</Link>
+          <Link className="underline" href="/me/time-off">Time off</Link>
           <Link className="underline" href="/availability">Availability</Link>
           <Link className="underline" href="/me/credentials">Credentials</Link>
           <Link className="underline" href="/me">Profile</Link>

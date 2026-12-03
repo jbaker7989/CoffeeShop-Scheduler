@@ -3,6 +3,7 @@ import sys
 import unittest
 from dataclasses import replace
 from datetime import date, datetime
+from decimal import Decimal
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -30,6 +31,22 @@ class CoverageLawTests(unittest.TestCase):
 
     def conditions(self, coverage=COVERAGE, rules=(LEGAL,)):
         return [finding.condition for finding in self.findings(coverage, rules)]
+
+    # spec: F26.ac9 — a verification flag cannot promote the hourly certificate proxy.
+    def test_food_protection_link_requires_runtime_compatible_supervision(self):
+        coverage = replace(COVERAGE, rule_id="COV-FPC", description="NYC-FPC-COVERAGE")
+        legacy = replace(LEGAL, rule_id="NYC-FPC-COVERAGE", metric="certified_staff_on_site",
+                         operator=">=", unit="HEADCOUNT", minimum=Decimal(1))
+        self.assertEqual(self.conditions(coverage, (legacy,)), ["supervision_rule_incompatible"])
+        exact = replace(legacy, metric="supervising_certified_staff_on_site")
+        self.assertEqual(self.conditions(coverage, (exact,)), [])
+        for bad in (replace(exact, minimum=Decimal("NaN")), replace(exact, minimum=Decimal("1.5")),
+                    replace(exact, minimum=Decimal(2) ** 31), replace(exact, operator="<="),
+                    replace(exact, unit="HOURS"), replace(exact, enforcement="PROCESS"),
+                    replace(exact, applies_to_tenant=False)):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.conditions(coverage, (bad,)), ["supervision_rule_incompatible"])
+        self.assertEqual(self.conditions(replace(coverage, description="TEST-CERT")), ["supervision_citation_missing"])
 
     # spec: F26.ac1 — only a whole-word LAW marker in the three runtime fields counts.
     def test_law_markers_and_non_law_assumptions(self):

@@ -82,3 +82,17 @@ test("notifications render the published week and allow only unread entries to b
   assert.match(markup, /Schedule version 1 published/);
   assert.equal(markup.match(/Mark as read/g)?.length, 1);
 });
+
+// spec: F75.ac3 — a private claim outcome appears chronologically alongside schedule notices.
+test("rejected claims appear in the inbox with a link to the claim history", () => {
+  const markup = renderToStaticMarkup(createElement(NotificationList, {
+    notices: [{
+      id: "schedule-notice", schedule_id: "schedule-a", location_id: 17, week_start: "2027-01-04",
+      created_at: "2027-01-01T12:00:00Z", version: 2, read_at: "2027-01-01T12:30:00Z",
+    }],
+    outcomes: [{ id: "claim-notice", outcome: "rejected", created_at: "2027-01-01T14:00:00Z", read_at: null }],
+    dismiss() {},
+  }));
+  assert.match(markup, /Open-shift claim rejected.*href="\/me\/open-shifts".*Schedule version 2 published/);
+  assert.equal(markup.match(/Mark as read/g)?.length, 1);
+});

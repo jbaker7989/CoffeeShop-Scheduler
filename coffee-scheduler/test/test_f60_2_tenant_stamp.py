@@ -15,7 +15,6 @@ ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / "coffee-scheduler" / "db" / "migrations" / "versions" / "0005_f60_tenant_stamp_verify.py"
 DB_DIR = ROOT / "coffee-scheduler" / "db"
 DSN = os.environ.get("DATABASE_URL", "postgresql://coffeeshop:coffeeshop@localhost:5432/coffeeshop")
-ALEMBIC_URL = "postgresql+psycopg://coffeeshop:coffeeshop@localhost:5432/coffeeshop"
 
 
 def _domain_tables():
@@ -71,11 +70,16 @@ class F60TenantStamp(unittest.TestCase):
                 raise psycopg.Rollback
 
     # spec: F60-2.ac4 — migration round-trips: downgrade -1 then upgrade head is clean (no-op downgrade).
+    # spec: F43.ac3 — verify rollback and re-upgrade on the configured disposable database.
     def test_migration_round_trips(self):
         import shutil
+
+        from sqlalchemy.engine import make_url
+
         if shutil.which("alembic") is None:
             self.skipTest("alembic CLI not on PATH")
-        env = {**os.environ, "DATABASE_URL": ALEMBIC_URL}
+        migration_url = make_url(DSN).set(drivername="postgresql+psycopg")
+        env = {**os.environ, "DATABASE_URL": migration_url.render_as_string(hide_password=False)}
 
         def alembic(*args):
             r = subprocess.run(["alembic", *args], cwd=DB_DIR, env=env, text=True, capture_output=True)

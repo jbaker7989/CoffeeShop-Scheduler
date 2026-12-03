@@ -61,8 +61,11 @@ class ExcelToPostgresSpecifications(unittest.TestCase):
         self.assertEqual(len(snapshot.tables["weather_daily"]), 543)
         self.assertEqual(len(snapshot.tables["weather_codes"]), 28)
 
-    # spec: F34.ac3 — coverage rules load with an unbounded (always-in-effect) validity,
-    # never NULL, so a fresh load matches migration 0002's backfill.
+    # spec: F34.ac3 — business-assumption coverage rules load with an unbounded (always-in-effect)
+    # validity, never NULL, so a fresh load matches migration 0002's backfill. The ONE approved
+    # exception (F26.ac11) is the maven-demo COV-FPC LAW reference, which carries the finite demo
+    # window [2026-01-01,). Every OTHER coverage row — including any other LAW reference — stays
+    # unbounded.
     def test_coverage_rules_carry_unbounded_validity(self):
         etl = load_etl()
         snapshot = etl.read_snapshot(DATA, include_pii=False)
@@ -71,9 +74,70 @@ class ExcelToPostgresSpecifications(unittest.TestCase):
         for row in coverage:
             validity = row.get("validity")
             self.assertIsNotNone(validity, f"{row.get('rule_id')} has no validity")
-            # unbounded both ends = always in effect
-            self.assertIsNone(validity.lower)
-            self.assertIsNone(validity.upper)
+            self.assertIsNone(validity.upper, f"{row.get('rule_id')} has a bounded upper")
+            if row.get("rule_id") == "COV-FPC":
+                # F26.ac11 canonical demo window: the approved COV-FPC row begins 2026-01-01.
+                self.assertEqual(validity.lower, date(2026, 1, 1))
+            else:
+                self.assertIsNone(validity.lower, f"{row.get('rule_id')} unexpectedly bounded below")
+
+    # spec: F26.ac11 — the finite demo window is scoped to the APPROVED row only. The exact COV-FPC
+    # row on maven-demo is bounded; a DIFFERENT coverage rule_id (even an unrelated LAW reference) and
+    # COV-FPC on any OTHER tenant stay unbounded.
+    def test_demo_window_is_scoped_to_the_exact_approved_tenant_and_row(self):
+        etl = load_etl()
+        # Approved: maven-demo + COV-FPC.
+        approved = etl.coverage_validity("COV-FPC", "maven-demo")
+        self.assertEqual(approved.lower, date(2026, 1, 1))
+        self.assertIsNone(approved.upper)
+        # Unrelated LAW coverage row (different rule_id) on maven-demo: unbounded.
+        other_law = etl.coverage_validity("COV-OTHER-LAW", "maven-demo")
+        self.assertIsNone(other_law.lower)
+        self.assertIsNone(other_law.upper)
+        # The exact COV-FPC row loaded for a DIFFERENT tenant: unbounded (approval is maven-demo only).
+        foreign = etl.coverage_validity("COV-FPC", "some-other-tenant")
+        self.assertIsNone(foreign.lower)
+        self.assertIsNone(foreign.upper)
+
+    # spec: F26.ac11 — loading the SAME canonical workbook for a different tenant slug leaves COV-FPC
+    # unbounded end-to-end (no demo window stamped by read_snapshot).
+    def test_foreign_tenant_snapshot_leaves_fpc_unbounded(self):
+        etl = load_etl()
+        other = etl.read_snapshot(DATA, include_pii=False, tenant_slug="some-other-tenant")
+        fpc = next(r for r in other.tables["coverage_rules"] if r["rule_id"] == "COV-FPC")
+        self.assertIsNone(fpc["validity"].lower)
+        self.assertIsNone(fpc["validity"].upper)
+
+    # spec: F26.ac11 — the demo-approved NYC-FPC-COVERAGE verification is NOT imported for a non-demo
+    # tenant: the default row is stripped to VERIFY (no verified_on / source_url) while its encoding stays,
+    # so a new tenant is never implicitly marked verified by loading the default workbook. maven-demo keeps
+    # the approval.
+    def test_non_demo_tenant_does_not_inherit_fpc_verification(self):
+        etl = load_etl()
+        demo = next(r for r in etl.read_snapshot(DATA, include_pii=False, tenant_slug="maven-demo")
+                    .tables["labor_rules"] if r["rule_id"] == "NYC-FPC-COVERAGE")
+        self.assertEqual(demo["verification_status"], "VERIFIED")
+        self.assertIsNotNone(demo["verified_on"])
+        other = next(r for r in etl.read_snapshot(DATA, include_pii=False, tenant_slug="acme-coffee")
+                     .tables["labor_rules"] if r["rule_id"] == "NYC-FPC-COVERAGE")
+        self.assertEqual(other["verification_status"], "VERIFY")
+        self.assertIsNone(other["verified_on"])
+        self.assertIsNone(other["source_url"])
+        # The legal encoding (metric + citation) is retained; only the demo approval is stripped.
+        self.assertEqual(other["metric"], "supervising_certified_staff_on_site")
+        self.assertIn("§81.15(a)", other["source_citation"])
+
+    # spec: F26.ac11 — stripping is scoped to the EXACT default demo-approved signature: an independently
+    # verified customer row (different evidence) loaded for a non-demo tenant is left untouched.
+    def test_non_demo_independent_customer_verification_is_preserved(self):
+        etl = load_etl()
+        base = next(r for r in etl.read_snapshot(DATA, include_pii=False, tenant_slug="acme-coffee")
+                    .tables["labor_rules"] if r["rule_id"] == "NYC-FPC-COVERAGE")
+        customer = dict(base, verification_status="VERIFIED", verified_on=date(2027, 1, 1),
+                        source_url="https://acme.example/own-food-protection-cert")
+        etl.neutralize_non_demo_fpc([customer], "acme-coffee")
+        self.assertEqual(customer["verification_status"], "VERIFIED")
+        self.assertEqual(customer["source_url"], "https://acme.example/own-food-protection-cert")
 
     # spec: F44.ac2
     # spec: F77.ac6

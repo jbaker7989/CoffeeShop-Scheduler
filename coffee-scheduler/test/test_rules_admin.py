@@ -168,8 +168,12 @@ class RulesAdminTests(unittest.TestCase):
 
     # spec: BUG-015 / F34.ac3
     def test_effective_date_gap_is_reported(self):
+        # Since the canonical activation, NYC-FPC-COVERAGE is VERIFIED and COV-FPC is the verified
+        # demo-window mapping, so the canonical rows reconcile cleanly. Inject rollback-scoped
+        # synthetic invalid data — a coverage window that outruns the verified legal version — to
+        # exercise the gap detection without expecting a permanent gap on the canonical seed.
         old = rules_admin.get_rule(self.conn, "NYC-FPC-COVERAGE", tenant_id=TENANT)
-        self.conn.execute("UPDATE coverage_rules SET validity = daterange(%s, %s, '[)') WHERE rule_id = 'COV-FPC'", (date(2026, 1, 1), date(2026, 2, 1)))
+        self.conn.execute("UPDATE coverage_rules SET validity = daterange(%s, %s, '[)') WHERE rule_id = 'COV-FPC'", (date(2026, 1, 1), date(2027, 1, 1)))
         with self.assertRaises(rules_admin.ReconciliationError) as caught:
             rules_admin.patch_rule(self.conn, "NYC-FPC-COVERAGE", {"effective_to": date(2026, 3, 1)}, if_match=old["etag"], principal=self.principal)
         self.assertIn("effective_date_gap", str(caught.exception))

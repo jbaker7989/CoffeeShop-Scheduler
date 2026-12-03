@@ -11,6 +11,15 @@ from agents.scheduler.inputs import ShiftRuleInput, SolverInputs
 from contracts.forecast import CANONICAL_TZ
 
 
+def shift_instant(day: date, hour: Decimal, zone: ZoneInfo) -> datetime:
+    """Convert solver wall hours to actual elapsed instants with a stable fall-back fold."""
+    local = datetime.combine(day, time()) + timedelta(microseconds=int(hour * 3_600_000_000))
+    instant = local.replace(tzinfo=zone, fold=0).astimezone(UTC)
+    if instant.astimezone(zone).replace(tzinfo=None) != local:
+        raise ValueError(f"{local} does not exist in {zone.key}")
+    return instant
+
+
 class SolverModelError(Exception):
     """Raised when scheduler model inputs cannot safely be encoded."""
 

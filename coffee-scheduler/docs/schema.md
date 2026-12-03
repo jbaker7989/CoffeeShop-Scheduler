@@ -61,6 +61,7 @@ A partitioned table's primary key **must include the partition key**, so those P
 | `app_rw` | `SELECT/INSERT/UPDATE/DELETE` on domain tables, **no** `BYPASSRLS` | Solver, manager UI, write paths |
 | `app_ro` | `SELECT` only | Labor-Compliance agent, analytics, read paths |
 | `secrets_rw` | DML on `employee_pii` / future `tenant_secrets` only | the narrow path that needs PII/secrets |
+| `supervision_ops` | Tenant-scoped read and write on reviewed supervision records, with access to the tenant timezone and scheduling evidence lock | Operations import of reviewed supervision plans |
 
 ### 1.6 Soft-delete lifecycle
 - **Tier A editable records** — `employer_config`, `stores`, `store_hours`, `stations`, `fixed_tasks`,
@@ -372,6 +373,55 @@ ETL (F44) runs the aggregate assertions that cannot be expressed as row constrai
 row counts, mirroring the current validators' PASS/FAIL reports.
 
 ---
+
+### 4.8 `open_shift_claims`, `store_supervision_operating_days` and `store_supervision_duty`
+
+`open_shift_claims` uses primary key `(tenant_id, id)`. Tenant-composite foreign keys bind
+each claim to its posting, employee, claimant, optional decision actor and confirmed F74
+schedule version. The unique `(tenant_id, claimant, request_id)` key provides replay identity.
+A partial unique index on `(tenant_id, posting_id)` limits each opening to one pending or
+confirmed claim. Status transitions preserve the row and write append-only audit events.
+
+`store_supervision_operating_days` uses primary key `(tenant_id, location_id, local_day)`
+and references the same tenant's store. `operating` is a bounded half-open `tstzmultirange`
+inside that local day. A present empty multirange records a reviewed closure. `source_ref`,
+`revision` and `source_digest` identify the reviewed import. Missing days provide no evidence.
+
+`store_supervision_duty` adds `employee_id` to the operating-day key. Its same-tenant,
+same-employee credential reference binds each on-duty multirange to a specific credential.
+An empty duty multirange records a withdrawn assignment. Both supervision tables enforce
+tenant RLS. The supervision import takes the schedule evidence lock and audits each revision.
+These records describe planned operation and duty. Actual attendance requires its own evidence.
+Downgrade refuses to remove recorded claims and reviewed supervision history.
+
+Migration 0041 adds an insert trigger on `schedule_versions`. When the exact verified supervision
+rule applies, the trigger writes an append-only audit event with the publication version, rule
+effective bounds and the review revision and digest for each applicable operating day. The event
+contains no employee or credential document fields.
+
+`store_actual_supervision_reviews` stores observed records for completed local days. Its primary
+key is `(tenant_id, location_id, local_day, revision)` and its store foreign key stays in tenant scope.
+Each immutable revision contains an operating multirange, a bounded JSON array of observed
+supervision intervals, an opaque source reference and its digest. `supervision_ops` can append
+new revisions. The normal plan reader cannot use these records as planned evidence.
+Migration 0042 refuses downgrade when actual review history exists.
+
+Migration 0043 records each material pending claim price acknowledgement in the append-only audit
+log. The claim keeps its original request identity and expiration. Audit entries include old and
+new price fingerprints and omit signed quote tokens.
+
+Migration 0044 indexes actual reviews by tenant, local day, location, and descending revision
+for retrospective assessment and conflict detection.
+
+`open_shift_outcome_notifications` uses the claim's composite key `(tenant_id, claim_id)`
+as both primary key and foreign key. A status-transition trigger creates one item per rejected,
+withdrawn, or recorded expired claim in the same transaction. The gateway checks the current
+claimant before reading an item or setting `read_at`. Tenant RLS is forced. Confirmed awards use
+the F74 inbox notification. A populated inbox blocks destructive downgrade.
+
+Migration 0046 indexes pending claims by tenant, expiry and claim ID. The tenant-scoped expiry job
+uses row locks and skips busy claims. An expiration transition, its audit row and its employee
+inbox notice commit together.
 
 ## 5. Decisions — resolved in migration `0001` (CS-047)
 1. **Store shape** — ✅ **split** into `stores` (identity) + `store_hours` (per-day), because ~12 tables FK to a
