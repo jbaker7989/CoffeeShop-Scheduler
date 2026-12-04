@@ -304,6 +304,10 @@ class SchedulePublicationTests(unittest.TestCase):
     def test_migration_round_trip(self):
         migration = import_module("db.migrations.versions.0030_cs078_schedule_publish")
         dependents = (import_module(f"db.migrations.versions.{name}") for name in (
+            # CS-021e 0048 adds employer_workday_authority with an evidence-write-lock trigger bound to
+            # 0038's lock_schedule_evidence_write(); tear it down first or 0038's function drop fails
+            # on the dependent trigger.
+            "0048_cs021e_employer_workday_authority",
             "0046_cs079_due_reservation_lookup", "0045_cs079_claim_outcome_inbox", "0044_cs021d_actual_review_lookup",
             "0043_cs079_quote_acknowledgement", "0042_cs021d_actual_supervision", "0041_cs021d_publication_evidence", "0040_cs021d_supervision_intake", "0039_cs021d_site_supervision",
             "0038_cs079_claims", "0037_cs079_open_shift_postings",
