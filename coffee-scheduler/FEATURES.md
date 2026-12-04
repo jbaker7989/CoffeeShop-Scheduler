@@ -400,7 +400,7 @@ These were not in the original backlog but the data and Project Status already i
 - **Expected outcome:** Calendar coverage matching the forecast horizon — no `IN_SESSION = None` rows in any schedule the solver emits.
 
 ### F26. Coverage_Rules ↔ Labor_Rules reconciliation check
-- **Status:** In progress. Canonical gate passed locally on both disposable database paths. Required CI activation awaits combined validation. · **Size:** XS · **Priority:** P1
+- **Status:** ✅ Done (2026-12-04). The canonical check is required for pull requests targeting main. · **Size:** XS · **Priority:** P1
 - **Description:** `Coverage_Rules` declares `COV-FPC` as `LAW (reference)` pointing at `NYC-FPC-COVERAGE` in `Labor_Rules`. Coverage_Rules otherwise holds business assumptions. Add a CI test or pre-commit check that flags any coverage row marked `LAW` whose underlying legal rule is not `VERIFIED` (gates on F19) and any coverage constraint whose effective dates conflict with the legal rule's effective dates.
 - **Acceptance criteria:**
   1. **AC1 — LAW detection:** A whole-word, case-insensitive `LAW` marker in `description`, `value`, or `basis` classifies the coverage row as LAW. A non-LAW business assumption requires no citation.
@@ -414,8 +414,11 @@ These were not in the original backlog but the data and Project Status already i
   9. **AC9 — Supervision rule shape:** The canonical food-protection coverage link passes only with the exact verified supervision rule that the runtime can enforce.
   10. **AC10 — On-demand CI:** The coverage-law workflow fails when the gate returns a nonzero exit against the canonical seed loaded into disposable PostgreSQL.
   11. **AC11 — Canonical demo window:** The canonical `COV-FPC` coverage window begins on 2026-01-01 inclusive and is fully supported by the verified NYC supervision rule.
+  12. **AC12 — Pull request check:** Every pull request targeting main schedules the `Coverage-law canonical check` job.
+  13. **AC13 — Manual check:** The canonical workflow remains callable with `workflow_dispatch`.
+  14. **AC14 — Job conditions:** The canonical check runs without a job or trigger filter that can skip a main pull request.
 - **Edge / adversarial cases:** Reject NULL and empty LAW validity. Abutting versions are contiguous, and a one-day hole fails. A finite legal range cannot support an unbounded claim. Repeated exact citations count once, and each distinct citation is checked. Minimum crew while open is a staffing assumption and requires no citation.
-- **Cross-references:** CS-021/F19, CS-013c/F10, `coverage_rules`, `labor_rules`, and migration `0002`. The canonical demo source is the migrated PostgreSQL database seeded by `scripts/etl_excel_to_postgres.py` at the repository root for `maven-demo`. Run `python3 -m compliance.coverage_law_gate --tenant-id 00000000-0000-0000-0000-000000000001 --tenant-slug maven-demo` from `coffee-scheduler/` with `DATABASE_URL` set. The command exits `0` for a pass, `1` for reconciliation findings, and `2` for setup errors. Required CI activation awaits combined regression validation.
+- **Cross-references:** CS-021/F19, CS-013c/F10, `coverage_rules`, `labor_rules`, and migration `0002`. The canonical demo source is the migrated PostgreSQL database seeded by `scripts/etl_excel_to_postgres.py` at the repository root for `maven-demo`. Run `python3 -m compliance.coverage_law_gate --tenant-id 00000000-0000-0000-0000-000000000001 --tenant-slug maven-demo` from `coffee-scheduler/` with `DATABASE_URL` set. The command exits `0` for a pass, `1` for reconciliation findings, and `2` for setup errors. GitHub binds the check to the Actions app and requires an up-to-date main base.
 - **Expected outcome:** A coverage rule can never silently contradict a legal rule — the assumption-vs-law boundary stays clean.
 
 ### F27. Event data ingest pipeline
