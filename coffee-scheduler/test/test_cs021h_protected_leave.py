@@ -121,9 +121,9 @@ class ProducerFixture(unittest.TestCase):
         self.seed(CATEGORIES[3])
         self.assertIs(self.derive(), False)
 
-    # spec: F19.ac13
-    # spec: F19.ac15
-    # spec: F19.ac17
+    # spec: F19.ac13 — derived only from canonical rows (shift id or inclusive day range)
+    # spec: F19.ac15 — fail closed when no single authoritative fact applies
+    # spec: F19.ac17 — tenant-scoped match on shift id and local day range
     def test_shift_and_inclusive_day_range(self):
         self.seed(CATEGORIES[0], employee=EMPLOYEE + 1)
         self.seed(CATEGORIES[0], shift=uuid4())
@@ -283,3 +283,7 @@ class ProducerFixture(unittest.TestCase):
             self.assertEqual(self.conn.execute("""
                 SELECT verification_status, verified_on FROM public.labor_rules WHERE rule_id = %s
             """, (RULE_ID,)).fetchall(), [("VERIFY", None)])
+
+
+if __name__ == "__main__":
+    unittest.main()
