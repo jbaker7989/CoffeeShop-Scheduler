@@ -99,3 +99,22 @@ backend suite and affected UI tests. Record exact SHA, results, skipped tests
 and GitHub checks. File bugs from reproducible findings and assign missing
 production authorities to explicit follow-up work. Keep CS-021 in progress
 while a required operational input or evidence approval remains open.
+
+## Delivery evidence
+
+- CS-022 canonical data passed on a fresh database and an upgraded 0046
+  snapshot. The populated upgrade kept a tenant fork and an operator-edited
+  template. GitHub ran the [positive PR check](https://github.com/jbaker7989/CoffeeShop-Scheduler/actions/runs/47437285804)
+  and [rejected an unverified canonical LAW rule](https://github.com/jbaker7989/CoffeeShop-Scheduler/actions/runs/47436028252).
+  The [main ruleset](https://github.com/jbaker7989/CoffeeShop-Scheduler/rules/28789552)
+  requires the canonical check from GitHub Actions.
+- CS-041 passed the existing boundary contracts, the external call-site gate,
+  and a mixed adapter/raw-call probe. The probe also detected a stale
+  migration fingerprint. CS-041 stays Done.
+- [Workday and protected-leave PR](https://github.com/jbaker7989/CoffeeShop-Scheduler/pull/60).
+  Disposable PostgreSQL passed 1,187 full-suite tests and 352 subtests, plus
+  eight tests on a pristine migration roundtrip.
+- [Staged payroll PR](https://github.com/jbaker7989/CoffeeShop-Scheduler/pull/59).
+  Call-in, change premium, and worked clopening fixtures have separate stable
+  identities. Production source binding, approval, and payroll export remain
+  open. CS-021 remains in progress.
