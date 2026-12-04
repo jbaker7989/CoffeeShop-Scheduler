@@ -495,17 +495,30 @@ def legality_from_compliance(
         raise SolverModelError("legality requires a canonical tenant") from None
 
     employees = {employee.employee_id: employee for employee in inputs.employees}
+    # CS-021c: the stations that serve a role at a location. A CP-SAT candidate is assigned to a
+    # (location, time, role) coverage slot, not a concrete station — the station is only pinned later
+    # at decode. So the minor-occupation rule is evaluated against ALL stations the role could occupy
+    # here: a covered minor is excluded when any of those stations carries complete trusted
+    # restricted/unknown duty evidence (it cannot be guaranteed to land on a permitted one), and the
+    # conservative role-title allow-list stands whenever that evidence is absent or incomplete. Built
+    # once from the already-assembled station inputs — no per-candidate query.
+    role_stations: dict[tuple[int, str], list[str]] = {}
+    for station in inputs.stations:
+        role_stations.setdefault((station.location_id, station.staffed_by_role), []).append(station.station_id)
 
     def proposal_for(employee_id, location_id, span, *, week_start):
+        role = employees[employee_id].role
+        stations = tuple(sorted(role_stations.get((location_id, role), ())))
         return Proposal(
             tenant_id=tenant_id, location_id=location_id, employee_id=employee_id,
-            role=employees[employee_id].role, start_at=span.start, end_at=span.end, breaks=[],
+            role=role, start_at=span.start, end_at=span.end, breaks=[],
             # Candidate evaluation handles only per-assignment metrics. The week is the
             # authoritative one for THIS candidate's day, not the first day of the window.
             week_start=week_start, week_shifts=[span], week_complete=True,
             # No crew-scoped rule is evaluated here, so no crew is claimed. Asserting a complete
             # crew we do not have is precisely the defect this replaces.
             crew=None, crew_complete=False,
+            assignment_stations=stations or None,
         )
 
     snapshots: dict[tuple[str, str | None, int], Snapshot] = {}

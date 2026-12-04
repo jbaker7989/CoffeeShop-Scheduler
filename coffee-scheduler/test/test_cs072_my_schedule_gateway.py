@@ -88,7 +88,7 @@ def test_schedule_only_accepts_a_week_start(query):
 # spec: F71.ac10 — a tenant route mismatch cannot reach the schedule query.
 def test_schedule_rejects_cross_tenant_route():
     client, read_schedule = _client(
-        routing_config=TenantRoutingConfig(mode="production", platform_suffix="coffeescheduler.com"),
+        routing_config=TenantRoutingConfig(mode="production", platform_suffix="coffeescheduler.com", trusted_proxy_cidrs=("203.0.113.0/24",)),
         tenant_lookup=lambda slug: {"store-b": "tenant-b"}.get(slug),
     )
     assert client.get(URL, headers=HEADERS | {"Host": "store-b.coffeescheduler.com"}).status_code == 403

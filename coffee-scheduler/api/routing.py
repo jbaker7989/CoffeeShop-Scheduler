@@ -90,9 +90,17 @@ class TenantRoutingConfig:
         if self.development_port is not None and not (1 <= self.development_port <= 65535):
             raise RoutingConfigurationError("development port is invalid")
         try:
-            tuple(ipaddress.ip_network(value, strict=False) for value in self.trusted_proxy_cidrs)
+            networks = tuple(ipaddress.ip_network(value, strict=False) for value in self.trusted_proxy_cidrs)
         except ValueError as exc:
             raise RoutingConfigurationError("trusted proxy CIDR is invalid") from exc
+        # BUG-057/BUG-089: production routing attributes the client via the trusted forwarding
+        # boundary, and the direct peer is always the ingress/Next hop.  Validate here — the one
+        # unavoidable boundary every construction path (``from_environment`` and an explicit
+        # object passed to ``create_app``) runs through — so a routed-production gateway can
+        # never start without a usable trusted network and silently collapse every client onto
+        # the proxy address (re-opening BUG-045) or trust any peer's forwarded value.
+        if mode == "production":
+            _require_usable_trusted_networks(networks)
         # A bare reserved routing host would make the administrative namespace look
         # like a tenant suffix.  Tenant labels themselves are checked before lookup.
         if suffix in RESERVED_SLUGS or host in RESERVED_SLUGS:
@@ -113,6 +121,8 @@ class TenantRoutingConfig:
             port = int(port_value) if port_value else None
         except ValueError as exc:
             raise RoutingConfigurationError("development port is invalid") from exc
+        # ``__post_init__`` enforces the routed-production trusted-network requirement
+        # (BUG-057/BUG-089) for every construction path, so no extra check is needed here.
         return cls(
             mode=mode,
             platform_suffix=suffix,
@@ -121,6 +131,22 @@ class TenantRoutingConfig:
             trusted_proxy_cidrs=cidrs,
             https_enabled=source.get("TENANT_HTTPS_ENABLED", "true").lower() == "true",
             development_port=port,
+        )
+
+
+def _require_usable_trusted_networks(
+    networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...],
+) -> None:
+    """Fail closed when routed production has no usable trusted-proxy boundary (BUG-057)."""
+    if not networks:
+        raise RoutingConfigurationError(
+            "routed production requires TRUSTED_PROXY_CIDRS naming the ingress/Next hop; "
+            "an empty value collapses every client onto the proxy address"
+        )
+    if any(network.prefixlen == 0 for network in networks):
+        raise RoutingConfigurationError(
+            "TRUSTED_PROXY_CIDRS must not be a global catch-all range (0.0.0.0/0 or ::/0); "
+            "name the concrete ingress/Next egress network"
         )
 
 

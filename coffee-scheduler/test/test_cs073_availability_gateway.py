@@ -93,7 +93,7 @@ def test_unlinked_or_non_employee_is_forbidden(role, employee_id):
 # spec: F72.ac5 — a tenant path mismatch is forbidden even for linked staff.
 def test_staff_cannot_use_their_token_on_another_tenant_route():
     client, database = client_for(
-        routing_config=TenantRoutingConfig(mode="production", platform_suffix="coffeescheduler.com"),
+        routing_config=TenantRoutingConfig(mode="production", platform_suffix="coffeescheduler.com", trusted_proxy_cidrs=("203.0.113.0/24",)),
         tenant_lookup=lambda slug: {"store-b": "tenant-b"}.get(slug),
     )
     headers = HEADERS | {"Host": "store-b.coffeescheduler.com"}

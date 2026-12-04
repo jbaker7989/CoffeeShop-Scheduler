@@ -20,6 +20,8 @@ from data_access.session import execute_statement, open_session_context
 from . import open_shift_claims
 from .availability import AvailabilityQuery, AvailabilityReplacement
 from .config import GATEWAY_DATABASE_URL
+from .cover_search import DEFAULT_CANDIDATE_CAP, DEFAULT_SHORTLIST, check_access, validate_request
+from .cover_search import find_cover as _find_cover
 from .open_shifts import (
     OpenShiftCreate,
     OpenShiftPost,
@@ -367,6 +369,22 @@ class GatewayDatabase:
 
         with self._publication_session("app_ro", tenant_id) as conn:
             return list_cover_requests(conn)
+
+    def find_cover(self, principal, shift_id, absent_employee_id, *,
+                   limit=DEFAULT_SHORTLIST, candidate_cap=DEFAULT_CANDIDATE_CAP):
+        """CS-018a — rank legal cover for one published assignment, for a manager principal.
+
+        Authorization and input validation run before any database read: ``app_ro`` scopes
+        the tenant but does not make the caller a manager. The tenant is taken from the
+        principal, so a request body can never select another tenant.
+        """
+        check_access(principal, principal.tenant_id)
+        limit, candidate_cap = validate_request(shift_id, absent_employee_id, limit, candidate_cap)
+        with self._publication_session("app_ro", principal.tenant_id, repeatable_read=True) as conn:
+            return _find_cover(
+                conn, tenant_id=principal.tenant_id, shift_id=shift_id,
+                absent_employee_id=absent_employee_id, limit=limit, candidate_cap=candidate_cap,
+            )
 
     def fetch_stores(self, tenant_id: str) -> list[dict]:
         """Return stores visible to the signed-in tenant under RLS."""

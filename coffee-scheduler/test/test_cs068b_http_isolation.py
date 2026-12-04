@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import secrets
 import sys
 import unittest
 import uuid
@@ -34,7 +35,7 @@ try:
     from api.app import create_app
     from api.routing import TenantRoutingConfig
     from auth.passwords import Argon2idPasswordService
-    from auth.repository import DatabaseAuthRepository
+    from auth.repository import DatabaseAuthRepository, InMemoryAuthRepository
     from auth.service import TenantAuthService, _build_contract_token_service
     from auth.tokens import OpaqueRefreshTokenService
     with psycopg.connect(GATEWAY_DSN, connect_timeout=3, prepare_threshold=None) as _probe:
@@ -273,8 +274,16 @@ class HttpIsolationHarness(unittest.TestCase):
             "UPDATE auth_refresh_tokens SET expires_at=%s WHERE token_digest=%s",
             (datetime.now(timezone.utc) - timedelta(seconds=1), self.service._refresh.digest(expired)),
         )
-        foreign_refresh = TenantAuthService.for_contract_fixture().login_json(
-            tenant_slug="maven-demo", email="owner@maven.example", password="correct horse battery staple"
+        # A genuinely foreign contract fixture: a unique generated credential installed through
+        # the ``stored_password_hash`` knob (no hardcoded secret), its own fresh RS256 keyring and
+        # refresh pepper.  Its refresh token must be rejected by this tenant's service.
+        foreign_password = secrets.token_urlsafe(24)
+        foreign_refresh = TenantAuthService.for_contract_fixture(
+            stored_password_hash=Argon2idPasswordService().hash(foreign_password),
+        ).login_json(
+            tenant_slug=InMemoryAuthRepository._FIXTURE_TENANT_SLUG,
+            email=InMemoryAuthRepository._FIXTURE_EMAIL,
+            password=foreign_password,
         ).refresh_token
         for token in ("not-a-refresh-token", expired, foreign_refresh):
             response = self.client.post("/auth/refresh", json={"refresh_token": token})
@@ -306,7 +315,7 @@ class HttpIsolationHarness(unittest.TestCase):
         production = TestClient(
             create_app(
                 self.service, fetch_stores=self._fetch_stores,
-                routing_config=TenantRoutingConfig(mode="production", platform_suffix="coffeescheduler.com"),
+                routing_config=TenantRoutingConfig(mode="production", platform_suffix="coffeescheduler.com", trusted_proxy_cidrs=("203.0.113.0/24",)),
                 tenant_lookup=self._active_tenant_id,
             ),
             base_url=f"https://{self.slug_a}.coffeescheduler.com", client=("127.0.0.1", 50002),
