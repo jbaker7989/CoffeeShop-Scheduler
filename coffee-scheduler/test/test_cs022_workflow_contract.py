@@ -53,7 +53,9 @@ class WorkflowContractTests(unittest.TestCase):
 
     # spec: F26.ac14 — no path, activity, or job filters may suppress a main PR check.
     def test_main_pr_check_has_no_skip_filters(self):
-        self.assertEqual(set(self.triggers["pull_request"]), {"branches"})
+        trigger = self.triggers["pull_request"]
+        self.assertEqual(set(trigger), {"branches", "types"})
+        self.assertEqual(set(trigger["types"]), {"opened", "reopened", "synchronize", "edited", "ready_for_review"})
         self.assertNotIn("if", self.job)
 
     # spec: F26.ac10 — read-only repository permission.
