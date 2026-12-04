@@ -102,6 +102,51 @@ class CrewMember:
     name: str = ""
 
 
+@dataclass(frozen=True)
+class DutyFact:
+    """One source-bound duty or equipment operation of a station (CS-021c).
+
+    `device_class` is the RESOLVED operating class of a machine (e.g. "automatic_coffee_machine"); a
+    machine whose class is not established (an "espresso" machine with `device_class=None`) stays
+    unknown and is never assumed permitted. Validity is half-open `[valid_from, valid_to)` against the
+    shift's venue-local date. The scheduling request, role title and free text cannot assert authority:
+    a fact is used only when its `(tenant_id, location_id, station_id)` matches the authenticated
+    proposal, so a cross-tenant or cross-store row is ignored.
+    """
+
+    tenant_id: str
+    location_id: int
+    station_id: str
+    duty_code: str
+    device_class: str | None
+    valid_from: date
+    valid_to: date | None
+    provenance: str
+    archived: bool = False
+
+
+@dataclass(frozen=True)
+class StationDutyEvidence:
+    """The duty set trusted for one station (CS-021c).
+
+    `complete=True` asserts the FULL set of duties for the station is captured — only then can the
+    evidence permit a job the role-title allow-list would block. An incomplete, expired, archived or
+    conflicting record never broadens eligibility; the engine falls back to the conservative role
+    allow-list. Synthetic fixtures only: no approved real-device classification exists, so the rule
+    stays VERIFY (see docs/sdd-cs021c.md).
+    """
+
+    tenant_id: str
+    location_id: int
+    station_id: str
+    duties: tuple[DutyFact, ...]
+    complete: bool
+    valid_from: date
+    valid_to: date | None
+    provenance: str
+    archived: bool = False
+
+
 @dataclass
 class Proposal:
     tenant_id: str
@@ -130,6 +175,10 @@ class Proposal:
     # never needs, stores, or emits why the leave is protected, only that it is. Appended LAST so legacy
     # positional Proposal callers (e.g. labor_compliance/service.py) cannot shift into it.
     protected_leave: bool | None = None
+    # CS-021c: the stable station identities the actual assignment covers, for duty/equipment
+    # evaluation. None = not provided → the conservative role-title allow-list is used unchanged.
+    # Appended LAST, after protected_leave, so positional callers cannot shift into it.
+    assignment_stations: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -195,6 +244,14 @@ class Snapshot:
     days: dict[date, DayFacts]
     labor_days: dict[int, date]
     wage_floor: Decimal | None
+    # CS-021c: source-bound duty/equipment evidence for the tenant's stations. Defaults empty, so an
+    # install with no provisioned producer keeps the conservative role-title path. Appended LAST.
+    station_duties: tuple[StationDutyEvidence, ...] = ()
+    # BUG-096: canonical ``station_id -> location_id`` map for the authenticated tenant, read from the
+    # stations table. The occupation path binds duty evidence to this canonical store (never the
+    # self-reported evidence/shift store) and fails closed on a cross-store or nonexistent assignment
+    # station. Empty = no map loaded (pure-unit snapshots) ⇒ the canonical guard is inert. Appended LAST.
+    station_location: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -588,7 +645,68 @@ def _read_snapshot(conn, proposal: Proposal) -> Snapshot:
         days=days,
         labor_days=labor_days,
         wage_floor=max(floors) if floors else None,
+        station_duties=_read_station_duties(conn, proposal),
+        station_location=_read_station_locations(conn),
     )
+
+
+def _read_station_locations(conn) -> dict[str, int]:
+    """Canonical ``station_id -> location_id`` for the RLS-scoped tenant (BUG-096).
+
+    The occupation path binds duty evidence to this canonical store and fails closed on a cross-store
+    or nonexistent assignment station, so a wrong-store evidence row or an invalid shift station
+    reference can never broaden a minor's eligibility. Stations without a store (``location_id IS
+    NULL``) are excluded: they cannot anchor evidence, so an assignment to one fails closed. One query
+    per snapshot (cached per tenant/employer/employee by the solver and publish gate) — no N+1.
+    """
+    return {
+        row[0]: row[1]
+        for row in conn.execute(
+            "SELECT station_id, location_id FROM stations WHERE location_id IS NOT NULL"
+        ).fetchall()
+    }
+
+
+def _read_station_duties(conn, proposal) -> tuple[StationDutyEvidence, ...]:
+    """Load the tenant's source-bound duty/equipment evidence in one RLS-scoped query (CS-021c).
+
+    One query per snapshot (which is cached per tenant/employer/employee by the solver and publish
+    gate), so repeated assignments at the same station do not re-query — there is no per-candidate
+    N+1. Evidence for every store is read here and filtered to the proposal's store/station at
+    evaluation time, so a snapshot reused across a tenant's locations stays correct. RLS confines the
+    rows to the authenticated tenant; a cross-tenant row is never visible. The tables are provisioned
+    only by the reviewed-operations role, so an unprovisioned install simply reads nothing and the
+    conservative role-title path is used.
+    """
+    rows = conn.execute(
+        """SELECT e.evidence_id, e.location_id, e.station_id, e.complete, e.valid_from, e.valid_to,
+                  e.provenance, e.archived, f.duty_code, f.device_class
+           FROM minor_duty_evidence e
+           LEFT JOIN minor_duty_fact f ON (f.tenant_id, f.evidence_id) = (e.tenant_id, e.evidence_id)
+           ORDER BY e.evidence_id"""
+    ).fetchall()
+    headers: dict = {}
+    duties: dict = {}
+    for row in rows:
+        evidence_id = row[0]
+        if evidence_id not in headers:
+            headers[evidence_id] = row[1:8]
+            duties[evidence_id] = []
+        if row[8] is not None:
+            duties[evidence_id].append(DutyFact(
+                tenant_id=str(proposal.tenant_id), location_id=row[1], station_id=row[2],
+                duty_code=row[8], device_class=row[9], valid_from=row[4], valid_to=row[5],
+                provenance=row[6], archived=bool(row[7]),
+            ))
+    evidence = []
+    for evidence_id, (location_id, station_id, complete, valid_from, valid_to, provenance, archived) \
+            in headers.items():
+        evidence.append(StationDutyEvidence(
+            tenant_id=str(proposal.tenant_id), location_id=location_id, station_id=station_id,
+            duties=tuple(duties[evidence_id]), complete=bool(complete), valid_from=valid_from,
+            valid_to=valid_to, provenance=provenance, archived=bool(archived),
+        ))
+    return tuple(evidence)
 
 
 def _rule_from_row(row) -> Rule:
@@ -673,7 +791,7 @@ def _validate_span_times(start, end, label) -> None:
 def _judge_rule(rule, snapshot, proposal, zone, shift_day, supervision: Supervision | None) -> RuleResult:
     key = vocab_key(rule.metric, rule.operator, rule.unit)
     if key == ("role_eligibility", "", "ROLE"):
-        return _role_eligibility(rule, proposal)
+        return _role_eligibility(rule, proposal, snapshot, shift_day)
     if key == ("work_window", "BETWEEN", "TIME"):
         return _window(rule, proposal, zone)
     if key == ("hours_paid_min", ">=", "HOURS"):
@@ -830,13 +948,154 @@ def _permitted_roles(rule) -> frozenset[str]:
     return roles
 
 
-def _role_eligibility(rule, proposal) -> RuleResult:
-    """Permit only the roles the rule lists for this age band.
+# The one canonical rule whose role eligibility is evaluated by duty/equipment evidence (CS-021c).
+# The boundary is deliberately narrow: ANY OTHER role_eligibility rule keeps its pure allow-list
+# semantics, so trusted duty evidence can never silently override a separate policy's role list
+# (BUG-094). A tenant fork that renames the rule simply keeps the allow-list until it, too, is named.
+MINOR_OCCUPATION_RULE_ID = "FED-MINOR-1415-OCCUPATION"
 
-    The list is an allow-list on purpose: a role the rule does not name is blocked rather than
-    assumed legal, so adding a role to the roster cannot silently widen what a minor may do.
+# CS-021c duty/equipment classification — SYNTHETIC and illustrative, NOT an approved encoding of
+# 29 CFR §570.33/§570.34. OPERATIONS (what the minor does) and DEVICES (the machine) are SEPARATE
+# typed vocabularies (BUG-095): a duty's `duty_code` is looked up only in OPERATIONS and its
+# `device_class` only in DEVICES, so a device identifier in the operation field authorizes nothing and
+# vice versa. An operation flagged `requires_device` is a machine task that is lawful only with a
+# known, PERMITTED device whose `operation` matches. §570.34(i) permits "coffee grinders, automatic
+# coffee machines"; §570.33(e) prohibits power-driven food grinders. An unrecognized token is UNKNOWN
+# and never assumed permitted. This is why the rule stays VERIFY (see docs/sdd-cs021c.md).
+# OPERATIONS: duty_code -> (verdict, citation, requires_device)
+OPERATIONS: dict[str, tuple[str, str, bool]] = {
+    "cashiering": ("PERMITTED", "29 CFR 570.34(d)", False),
+    "price_marking": ("PERMITTED", "29 CFR 570.34(e)", False),
+    "bagging_carryout": ("PERMITTED", "29 CFR 570.34(f)", False),
+    "operate_coffee_equipment": ("PERMITTED", "29 CFR 570.34(i)", True),
+    "power_food_grinder": ("RESTRICTED", "29 CFR 570.33(e)", True),
+    "commercial_mixer": ("RESTRICTED", "29 CFR 570.33(e)", True),
+    "baking_cooking": ("RESTRICTED", "29 CFR 570.33(c)", False),
+}
+# DEVICES: device_class -> (verdict, citation, operation it is reviewed for)
+DEVICES: dict[str, tuple[str, str, str]] = {
+    "automatic_coffee_machine": ("PERMITTED", "29 CFR 570.34(i)", "operate_coffee_equipment"),
+    "coffee_grinder_automatic": ("PERMITTED", "29 CFR 570.34(i)", "operate_coffee_equipment"),
+    "power_food_grinder": ("RESTRICTED", "29 CFR 570.33(e)", "power_food_grinder"),
+    "commercial_mixer": ("RESTRICTED", "29 CFR 570.33(e)", "commercial_mixer"),
+}
+
+
+def classify_duty(duty: DutyFact) -> tuple[str, str | None]:
+    """Classify one duty as PERMITTED / RESTRICTED / UNKNOWN with its source citation.
+
+    The operation (`duty_code`) is validated against OPERATIONS and the device (`device_class`) against
+    DEVICES — never interchangeably (BUG-095). A restricted operation denies outright. A permitted
+    equipment operation requires a known, PERMITTED, compatible device: a missing, unknown, restricted
+    or incompatible device is not permitted and is never rescued by the operation. A permitted
+    non-equipment operation must carry NO device (a device there is an incompatible field).
+    """
+    op = OPERATIONS.get(duty.duty_code)
+    if op is None:
+        return "UNKNOWN", None  # unknown operation (incl. a device identifier misused as an operation)
+    op_verdict, op_citation, requires_device = op
+    if op_verdict != "PERMITTED":
+        return op_verdict, op_citation
+    if not requires_device:
+        if duty.device_class is not None:
+            return "UNKNOWN", op_citation  # a device on a non-equipment operation is incompatible
+        return "PERMITTED", op_citation
+    if duty.device_class is None:
+        return "UNKNOWN", op_citation  # an equipment operation needs an identified reviewed device
+    device = DEVICES.get(duty.device_class)
+    if device is None:
+        return "UNKNOWN", None  # unknown device
+    dev_verdict, dev_citation, dev_operation = device
+    if dev_verdict != "PERMITTED":
+        return dev_verdict, dev_citation
+    if dev_operation != duty.duty_code:
+        return "UNKNOWN", None  # device reviewed for a different operation
+    return "PERMITTED", op_citation or dev_citation
+
+
+def _active_evidence(snapshot, proposal, station_id, shift_day):
+    """Every active (in-force, non-archived, scoped) evidence row for a station — any completeness.
+
+    Matched only on the authenticated tenant/store, so a cross-tenant or cross-store row is invisible.
+    INCOMPLETE rows are included on purpose (BUG-095): a known restriction in an active, scoped record
+    stays binding even when the record is incomplete. More than one row is a *conflict*; all are
+    returned so a known restricted/unknown duty in any of them is honored — a conflict or an
+    incomplete record must never erase a denial (BUG-094/BUG-095).
+    """
+    return [
+        evidence for evidence in snapshot.station_duties
+        if evidence.tenant_id == proposal.tenant_id
+        and evidence.location_id == proposal.location_id
+        and evidence.station_id == station_id
+        and not evidence.archived
+        and evidence.valid_from <= shift_day
+        and (evidence.valid_to is None or shift_day < evidence.valid_to)
+    ]
+
+
+def _minor_duty_verdict(rule, proposal, snapshot, shift_day):
+    """Decide the minor-occupation rule from duty evidence, or return None to defer to the allow-list.
+
+    Precedence (BUG-094/BUG-095):
+    1. A known restricted/unknown duty in ANY active evidence row at ANY assignment station FAILs and
+       binds — retained even when another station is missing, empty, incomplete or conflicting. A
+       missing station, an empty record or an incomplete record can never erase that fact.
+    2. Eligibility broadens to PASS only for a COMPLETE, consistent, non-empty, fully-permitted
+       assignment: every station has EXACTLY ONE active row, that row is complete, lists at least one
+       duty, and every operation and device is permitted. A partial, incomplete or conflicting record
+       never broadens.
+    3. Otherwise (wholly absent, partial, incomplete, empty or conflicting evidence with no known
+       denial) defer to the conservative role-title allow-list by returning None. That fallback can
+       never erase a denial, because a denial already returned in step 1.
+    """
+    # Fail closed on an unsupported station reference (BUG-096). When the canonical station->store map
+    # is loaded, every assignment station must be a canonical station of the proposal's store. A
+    # station absent from the map (nonexistent/archived) or mapped to a DIFFERENT store (a cross-store
+    # reference) cannot have its duties verified for this assignment: deny and bind, rather than trust
+    # a self-reported evidence row's store or fall through to the role-title allow-list. The map is
+    # read from canonical facts, so request/role/free text cannot assert a station is at this store.
+    if snapshot.station_location:
+        for station in proposal.assignment_stations:
+            if snapshot.station_location.get(station) != proposal.location_id:
+                return _result(
+                    rule, "FAIL", None,
+                    f"{rule.rule_id} assignment station {station!r} is not a station of store "
+                    f"{proposal.location_id} (unsupported station reference)", None)
+    per_station = {station: _active_evidence(snapshot, proposal, station, shift_day)
+                   for station in proposal.assignment_stations}
+    for rows in per_station.values():
+        for evidence in rows:
+            for duty in evidence.duties:
+                verdict, citation = classify_duty(duty)
+                if verdict != "PERMITTED":
+                    where = f" {citation}" if citation else ""
+                    return _result(rule, "FAIL", None,
+                                   f"{rule.rule_id} duty {duty.duty_code!r} is {verdict.lower()} "
+                                   f"for this age band{where}", None)
+    broadens = all(len(rows) == 1 and rows[0].complete and rows[0].duties
+                   for rows in per_station.values())
+    if broadens:
+        return _result(rule, "PASS", None,
+                       f"{rule.rule_id} every assignment duty is permitted for this age band", None)
+    return None
+
+
+def _role_eligibility(rule, proposal, snapshot, shift_day) -> RuleResult:
+    """Permit a minor's assignment by duty evidence when it is complete and trusted, else by role title.
+
+    The role-title list is an allow-list on purpose: a role the rule does not name is blocked rather
+    than assumed legal. For the one canonical minor-occupation rule, CS-021c layers source-bound
+    duty/equipment evidence on top (``_minor_duty_verdict``): a known restricted/unknown duty denies,
+    and complete consistent permitted evidence can permit a job the title list would block. Any OTHER
+    role_eligibility rule, and the absent/partial/conflicting evidence cases, use the conservative
+    allow-list unchanged. The rule config is always validated, so an unreadable value_text is a
+    configuration error on either path.
     """
     permitted = _permitted_roles(rule)
+    if rule.rule_id == MINOR_OCCUPATION_RULE_ID and proposal.assignment_stations:
+        verdict = _minor_duty_verdict(rule, proposal, snapshot, shift_day)
+        if verdict is not None:
+            return verdict
     role = (proposal.role or "").strip()
     allowed = role in permitted
     return _result(

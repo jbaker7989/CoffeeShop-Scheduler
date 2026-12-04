@@ -76,6 +76,9 @@ def check_assignments(
                 schedule_change=changed,
                 shift_id=str(row["shift_id"]),
                 schedule_id=str(schedule_id),
+                # CS-021c: the persisted station identity lets the minor-occupation rule consult
+                # source-bound duty/equipment evidence; absent evidence keeps the role-title path.
+                assignment_stations=(str(row["station_id"]),) if row.get("station_id") else None,
             )
             try:
                 if employee not in snapshots:

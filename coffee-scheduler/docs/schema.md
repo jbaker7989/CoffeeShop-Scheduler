@@ -423,6 +423,22 @@ Migration 0046 indexes pending claims by tenant, expiry and claim ID. The tenant
 uses row locks and skips busy claims. An expiration transition, its audit row and its employee
 inbox notice commit together.
 
+### `minor_duty_evidence` and `minor_duty_fact`
+
+Migration 0050 stores dated duty and equipment evidence for a tenant, store, and station.
+`minor_duty_evidence` identifies a record by `(tenant_id, evidence_id)` and records its
+source, completeness, archive state and half-open effective dates. A record is bound to
+its station's **canonical** store by a composite foreign key
+`(tenant_id, station_id, location_id) → stations` (backed by a matching unique key on
+`stations`), so evidence cannot claim a station belongs to a store it does not — a
+wrong-store, nonexistent, or store-less station is rejected at provisioning (BUG-096).
+`minor_duty_fact` binds each operation and optional equipment class to its parent with a
+tenant-composite foreign key.
+
+Both tables force tenant RLS. Scheduling roles have read access. The dedicated
+`minor_duty_ops` role manages evidence under the schedule evidence lock. Downgrade
+refuses to drop recorded evidence. The migration provisions no inventory or producer.
+
 ## 5. Decisions — resolved in migration `0001` (CS-047)
 1. **Store shape** — ✅ **split** into `stores` (identity) + `store_hours` (per-day), because ~12 tables FK to a
    store and the flat per-day grid is not unique on `location_id` (§3.3).

@@ -365,6 +365,7 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 
 ### CS-021c — FED-MINOR-1415-OCCUPATION typed duty/equipment evidence
 - **Feature:** [F19](./FEATURES.md)/[F24](./FEATURES.md) · **Priority:** P1 · **Size:** S · **Status:** Open · **Owner area:** Labor Compliance (engine) + Roster (F24 duty fields)
+- **Candidate outcome:** Migration 0050 binds duty evidence to the canonical tenant, store and station. Solver, publication and claim eligibility consume the scoped evidence. The [CS-021c contract](./docs/sdd-cs021c.md) records the conservative fallback and the approved equipment evidence still required for activation.
 - **Dependency:** typed duties/equipment per assignment (roster carries role **titles** only). Authoritative classification of espresso/coffee equipment under 29 CFR §570.33(e) vs §570.34(i) ("coffee grinders, automatic coffee machines" are permitted; "food grinders" are prohibited) — see [US DOL restaurant child-labor fact sheet 2A](https://www.dol.gov/agencies/whd/fact-sheets/2a-child-labor-restaurants).
 - **Reproduction:** `_role_eligibility` decides on the role title via a conservative `Register`-only allow-list; it cannot distinguish a cashier-only shift from a mixed cashier/prep shift, and the Barista=barred rationale rests on a contested espresso reading.
 - **Acceptance tests:** ages 13/14/15/16; cashiering-only vs mixed cashier/prep; permitted device vs prohibited equipment; unknown equipment fails closed; a shift assigned to multiple stations; expanding eligibility requires actual duty evidence, never a title alone.
@@ -440,7 +441,8 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 
 ### CS-018a — Eligibility & legal-cover search
 - **Feature:** [F14](./FEATURES.md) · **Priority:** P2 · **Size:** M
-- **Status:** Not started
+- **Status:** ✅ Verified in candidate
+- **Candidate outcome:** A manager-authorized read-only adapter returns bounded, ranked cover results. It accounts for the worker's weekly maximum across stores and local week boundaries. Codex verified 117 focused tests and 4 subtests on PostgreSQL 16. Workflow wiring and actions belong to CS-018b.
 - **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
 - **Description:** Find candidate replacements that are available and legal.
 - **Detailed specifications:**
@@ -2694,7 +2696,8 @@ closing regression evidence.
 
 ### BUG-057 — F70/CS-061b: the BUG-045 client-IP fix is inert unless `TRUSTED_PROXY_CIDRS` is configured
 - **Feature:** [F70](./FEATURES.md) (CS-070) / [F61](./FEATURES.md) (CS-061b) · **Priority:** P3 · **Size:** XS · **Pattern:** D3 (config-dependent control)
-- **Status:** 🐞 Open · **Type:** Deployment-config hazard (brute-force control) · **Found:** 2026-11-19 (Claude review of CS-070)
+- **Status:** ✅ Fixed in candidate · **Type:** Deployment-config hazard (brute-force control) · **Found:** 2026-11-19 (Claude review of CS-070)
+- **Candidate outcome:** Routed production requires a concrete trusted proxy network on both startup paths. PostgreSQL tests verify distinct forwarded addresses reach the restricted pooled authentication service's durable throttle and audit rows. The deployment contract documents the required ingress configuration.
 - **Root cause:** `extract_client_ip` trusts `X-Forwarded-For` only when the direct peer is in
   `config.trusted_networks`; otherwise it returns the direct peer IP. `TRUSTED_PROXY_CIDRS` defaults to empty, so
   with routing enabled but no CIDR set, every request behind the Next proxy resolves to the **Next server's IP** —
@@ -3089,3 +3092,76 @@ closing regression evidence.
   - Add an n8n (or equivalent) schedule that calls `POST /attendance/evaluate-no-shows` every few minutes per active tenant, within the manager auth boundary.
   - Idempotency is already guaranteed by the `shift_cover_requests` partial-unique emit, so repeated runs are safe; no code change to the evaluator is expected.
   - Document the cadence and the grace-window config, and add a smoke test that two back-to-back scheduled runs produce exactly one open request per no-show.
+
+### BUG-089 — Explicit production gateway config bypasses trusted-proxy validation
+- **Feature:** [F70](./FEATURES.md) and [F61](./FEATURES.md) · **Priority:** P2 · **Size:** XS · **Status:** ✅ Fixed in candidate · **Type:** Startup validation · **Found:** 2026-12-03, Codex review of BUG-057
+- **Reproduction:** Construct `TenantRoutingConfig(mode="production", platform_suffix="coffeescheduler.com")` and pass it to `create_app`. App creation succeeds with empty trusted networks even though the environment-driven path now refuses the same production configuration.
+- **Impact:** A production launcher using explicit configuration can still silently attribute traffic to the shared proxy IP.
+- **Acceptance criteria:**
+  - Environment-derived and directly constructed routed production configurations use the same validation and refuse empty and global trusted network ranges.
+  - The actual gateway startup test proves rejection and valid explicit startup. Development and disabled routing retain their existing behavior.
+  - Live PostgreSQL-backed gateway verification proves trusted client attribution reaches durable throttling and audit, with two synthetic clients behind one proxy.
+
+### BUG-090 — Cover search accepts out-of-range result and evaluation caps
+- **Feature:** [F14](./FEATURES.md) · **Priority:** P2 · **Size:** XS · **Status:** ✅ Fixed in candidate · **Type:** Input validation · **Found:** 2026-12-03, Codex verification of the CS-018a candidate
+- **Reproduction:** On PostgreSQL 16, run `test_caps_and_none_eligible` in `test/test_cs018a_cover_search.py`. Calling `find_cover` with `limit=0` reaches the database instead of raising. The chained comparison `low <= value <= high is False` also accepts negative and over-limit integers.
+- **Impact:** A caller can bypass the configured result and candidate bounds. Invalid inputs may trigger unnecessary database work or an invalid SQL limit.
+- **Acceptance criteria:**
+  - Both limits reject zero, negative, above-maximum, boolean and non-integer values before database access.
+  - Both supported endpoints of each range are accepted, with their documented result and evaluation bounds enforced.
+  - The real PostgreSQL cap regression and a no-I/O unit regression pass.
+
+### BUG-091 — Proxy attribution integration test silently uses the database owner
+- **Feature:** [F61](./FEATURES.md) and [F70](./FEATURES.md) · **Priority:** P2 · **Size:** XS · **Status:** ✅ Fixed in candidate · **Type:** Integration-test false positive · **Found:** 2026-12-04, Codex review of BUG-089
+- **Reproduction:** Run the BUG-089 test fixture with a standard disposable URL of the form `postgresql://postgres@localhost/…`. Its role URL string replacement only matches one user/password spelling. The connection reports `current_user=postgres` and `is_superuser=on`.
+- **Impact:** The test can pass while the normal PostgreSQL pooled auth path or grants are broken. A static cluster-wide login can also collide between concurrent fixture runs.
+- **Acceptance criteria:**
+  - Build the authentication connection from parsed DSN fields and a unique generated role. Assert it is the restricted principal and never the migration owner.
+  - Exercise the production `PooledAuthRepository` path with that principal. Confirm trusted forwarded IPs independently persist in throttle and audit.
+  - Clean up all fixture-owned roles and resources even when setup or the assertions fail.
+
+### BUG-092 — Routing fixture changes fail candidate-file CI checks
+- **Feature:** [F70](./FEATURES.md) and [F68](./FEATURES.md) · **Priority:** P2 · **Size:** XS · **Status:** ✅ Fixed in candidate · **Type:** CI traceability · **Found:** 2026-12-04, Codex review of the BUG-057 candidate
+- **Reproduction:** Run spec traceability and the review checklist over the candidate paths, including uncommitted and new files. `test_cs070_routing.py` has no recognized F70 tag, and `test_cs068b_http_isolation.py` embeds a legacy test password in the foreign-token test.
+- **Impact:** The BUG-057 and BUG-089 fixture updates would fail CI when committed even if the live tests pass.
+- **Acceptance criteria:**
+  - Existing routing coverage has correct F70 acceptance tags and the touched-file traceability gate passes.
+  - The HTTP isolation test obtains its foreign refresh token without a hardcoded password and retains its original assertion.
+  - The candidate-file review checklist and both suites pass.
+
+### BUG-093 — Cover search recommends employees who would exceed their weekly cap
+- **Feature:** [F14](./FEATURES.md) and [F11](./FEATURES.md) · **Priority:** P2 · **Size:** S · **Status:** ✅ Fixed in candidate · **Type:** Scheduling correctness · **Found:** 2026-12-04, Codex review of CS-018a
+- **Reproduction:** In a migrated PostgreSQL 16 CS-018a fixture, set an otherwise eligible replacement's `min_hours_week=0` and `max_hours_week=1`. The target shift lasts two hours, yet the search includes the replacement in its shortlist.
+- **Impact:** A manager can be offered cover that exceeds the configured employee availability or hours agreement.
+- **Additional regression:** A published Sunday 23:00–Monday 01:00 assignment at another store is ignored when evaluating a two-hour vacancy in the new week for a candidate capped at two hours. The lookup uses the schedule's week label and misses the hour worked inside the target week.
+- **Acceptance criteria:**
+  - Use the worker's stored weekly cap and canonical scheduled hours when evaluating the replacement, including relevant cross-store shifts.
+  - An exact fit is eligible. A shift exceeding the remaining hours is excluded with a bounded reason. Unsupported or contradictory hour evidence fails conservatively.
+  - Respect local week transitions and policy for unknown caps. Cover search stays read-only, and ranking uses documented headroom without exposing raw hours.
+
+### BUG-094 — Inconsistent duty evidence can permit a restricted minor assignment
+- **Feature:** [F10](./FEATURES.md) and [F19](./FEATURES.md) · **Priority:** P1 · **Size:** S · **Status:** ✅ Fixed in candidate · **Type:** Eligibility correctness · **Found:** 2026-12-04, Codex review of the CS-021c candidate
+- **Reproduction:** For a 14–15-year-old Register employee, give station A complete restricted equipment evidence and leave station B without evidence. Evaluating both stations returns PASS. A Barista also passes with a complete header containing no duties, or with a restricted or unknown operation paired with a permitted device label. Finally, trusted cashier evidence flips a separate custom role-eligibility rule from FAIL to PASS.
+- **Impact:** Missing or contradictory metadata can erase a known restriction, grant eligibility from an empty record, or bypass another policy's role allow-list.
+- **Acceptance criteria:**
+  - A known restricted or unresolved duty in relevant evidence cannot be overridden by a missing station, empty record, contradictory classification or permitted device label.
+  - The evidence path distinguishes the operation from device type and only broadens eligibility for a complete, consistent, nonempty permitted assignment. Other role-eligibility rules retain their semantics.
+  - Solver, publication and claims agree under real PostgreSQL roles. Synthetic tests cover permitted, mixed, missing, and contradictory evidence without changing canonical activation.
+
+### BUG-095 — Minor-duty validation treats missing equipment and partial restrictions as permission
+- **Feature:** [F10](./FEATURES.md) and [F19](./FEATURES.md) · **Priority:** P1 · **Size:** S · **Status:** ✅ Fixed in candidate · **Type:** Eligibility correctness · **Found:** 2026-12-04, Codex review of the BUG-094 fix
+- **Reproduction:** A complete evidence row with duty `operate_coffee_equipment` and no device classification permits a minor Barista. Putting `automatic_coffee_machine` in the operation field also permits the assignment. An in-force incomplete row documenting power food grinding is ignored for an otherwise allowed Register assignment.
+- **Impact:** A device-dependent task can be approved without identifying the equipment. Partial evidence can erase a known restriction.
+- **Acceptance criteria:**
+  - Operations and equipment use separate validated vocabularies. Equipment-dependent operations require a known, compatible device classification. Device identifiers alone cannot authorize an operation.
+  - An active, scoped known restriction remains binding even when its source record is incomplete. Partial evidence never expands the role fallback.
+  - Pure and PostgreSQL regressions exercise those cases and a valid complete device-operation pair through scheduling. Keep the canonical rule and real inventory approval unchanged.
+
+### BUG-096 — Minor-duty evidence can be attached to a station at a different store
+- **Feature:** [F10](./FEATURES.md), [F19](./FEATURES.md) and [F74](./FEATURES.md) · **Priority:** P1 · **Size:** S · **Status:** ✅ Fixed in candidate · **Type:** Evidence integrity · **Found:** 2026-12-04, Codex PostgreSQL review of CS-021c
+- **Reproduction:** For one tenant, put a Barista station at store 18 and assign its station ID to a draft shift at store 17. The minor occupation rule initially denies the Barista. Insert a complete cashier evidence row claiming the store 18 station belongs to store 17. Both separate foreign keys accept it, and publication preflight flips to allowed.
+- **Impact:** Wrong-store evidence can broaden eligibility despite an invalid station assignment. Legitimate station evidence is scoped by tenant and actual store as well as station.
+- **Acceptance criteria:**
+  - Provisioning cannot create evidence for a mismatched tenant, store or station. Existing invalid or archived relationships cannot be used to broaden eligibility.
+  - Publication and claim checks reject an assignment with a wrong-store station, and solver consumes only the canonical store mapping.
+  - A disposable PostgreSQL regression uses production-like provisioning and application roles to prove wrong-store denial, valid same-store evaluation, and migration reversibility.

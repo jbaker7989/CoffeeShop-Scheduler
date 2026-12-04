@@ -73,7 +73,14 @@ transaction-local `open_session_context` RLS scope.
 Next remains the same-origin browser endpoint.  Its middleware copies the public `Host` to
 `X-Forwarded-Host` for `/api/*` and browser-auth rewrites; the gateway honors it only if the immediate peer is in
 `TRUSTED_PROXY_CIDRS`.  The same trust boundary is used for `X-Forwarded-For`, so login throttle and audit events
-record the real client address rather than a shared proxy address.  Cookie-authenticated unsafe tenant requests
+record the real client address rather than a shared proxy address.  Because the immediate peer in a routed
+production deployment is always the ingress/Next hop, this trusted boundary is mandatory: the opt-in production
+startup path (`tenant_routing_config_from_env` → `TenantRoutingConfig.from_environment`) **fails closed** with a
+`RoutingConfigurationError` when `TRUSTED_PROXY_CIDRS` is absent, blank, all-delimiter, invalid, or a global
+catch-all (`0.0.0.0/0` / `::/0`).  Recovery: set `TRUSTED_PROXY_CIDRS` to the concrete ingress/Next egress
+network(s) (comma-separated) and restart; the catch-all is refused because it would let any peer spoof the client
+address.  Development and routing-disabled (`TENANT_ROUTING_ENABLED=false`) startup keep their existing local
+behavior and do not require a trusted proxy.  Cookie-authenticated unsafe tenant requests
 require an exact canonical `Origin` (or `Referer` fallback).  Production GET/HEAD aliases differing only by case,
 one terminal dot, or `:443` redirect once (308) to the canonical HTTPS authority with `Cache-Control: no-store`
 and `Vary: Host`; mutation aliases fail closed.  TLS issuance, HTTP-to-HTTPS edge redirects, and full CORS/cache

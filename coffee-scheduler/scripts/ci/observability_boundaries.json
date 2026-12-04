@@ -344,6 +344,8 @@
         "_read_snapshot|DB|conn.execute|9ad37c765b6d7b5d2cc4": 1,
         "_read_snapshot|DB|conn.execute|f8acbee983c074cf0425": 1,
         "_read_snapshot|DB|conn.execute|feb424e498f1bddc036b": 1,
+        "_read_station_duties|DB|conn.execute|04027a8a25145af52684": 1,
+        "_read_station_locations|DB|conn.execute|e6afb666a879c787109f": 1,
         "_require_scoped_session|DB|conn.execute|bb2b3cb496c000e76fb1": 1,
         "_write_rule_evals|DB|conn.execute|23cdb1ccb903ddb59121": 1,
         "_write_rule_evals|DB|conn.execute|52ca4f898a4b9337ac26": 1,
@@ -1106,6 +1108,29 @@
         "downgrade|DB|op.get_bind|4f2b789be0ddc9852193": 2,
         "downgrade|DB|.execute|776dc03ce8b6a293680c": 1,
         "downgrade|DB|.execute|bcaae72eccf06a21cd51": 1
+      }
+    },
+    "db/migrations/versions/0050_cs021c_minor_duty_evidence.py": {
+      "owner": "Data Platform",
+      "reason": "CS-021c tenant-scoped duty/equipment evidence tables (RLS, read-only app grants, provisioning role) created by the Alembic migration job outside the application runtime.",
+      "sites": {
+        "upgrade|DB|op.execute|5b85e8fa3b2927b9e38d": 1,
+        "upgrade|DB|op.execute|f38f56b0503929a4faaf": 1,
+        "upgrade|DB|op.execute|21226c21db38d6c8cffd": 1,
+        "upgrade|DB|op.execute|ec28113306df9d782c10": 1,
+        "upgrade|DB|op.execute|27cc9845b2024b25fb9b": 1,
+        "upgrade|DB|op.execute|a70a20be766b7d5db2d5": 1,
+        "upgrade|DB|op.execute|cd2e705c990a31e8a168": 1,
+        "upgrade|DB|op.execute|db8387d1f016c78e9027": 1,
+        "upgrade|DB|op.execute|7e9ccc02ecdee5507c98": 1,
+        "upgrade|DB|op.execute|8f3a68853036e6325f68": 1,
+        "upgrade|DB|op.execute|53d7812e0279e36daade": 1,
+        "downgrade|DB|op.execute|b90f159e427865010df0": 1,
+        "downgrade|DB|op.execute|150a04b26e855f3a17cb": 1,
+        "downgrade|DB|op.execute|d5edfeb44b214159758d": 1,
+        "downgrade|DB|op.execute|fba44e91cc65a87772f8": 1,
+        "downgrade|DB|op.execute|5ef35c9ebbe3afed9b85": 1,
+        "downgrade|DB|op.execute|db47054f15612e805505": 1
       }
     },
     "db/partition_migrations.py": {
