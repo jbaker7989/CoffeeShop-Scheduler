@@ -403,15 +403,15 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 
 ### CS-022 — Coverage↔Law reconciliation CI check
 - **Feature:** [F26](./FEATURES.md) · **Priority:** P1 · **Size:** XS
-- **Status:** In progress · canonical gate green on fresh and upgraded disposable databases
+- **Status:** In progress · canonical PR check configured; GitHub enforcement pending
 - **Developer:** Unassigned · **Started:** — · **Duration:** ~0.5d (est.)
 - **Description:** Automated guard that the assumption-vs-law boundary stays clean (companion to CS-013c).
 - **Detailed specifications:**
   - CI/pre-commit test: any `Coverage_Rules` row marked `LAW` whose legal rule isn't `VERIFIED` fails (depends on CS-021).
   - Flag effective-date conflicts between a coverage constraint and its legal rule.
   - The `maven-demo` candidate reconciles the approved exact NYC supervision rule with the coverage window beginning 2026-01-01 inclusive.
-  - The manual workflow applies migrations, loads the canonical seed, runs the F26 contract tests, and reports the canonical gate's actual exit code. See the [development and test plan](./docs/plans/CS-022-development-and-test-plan.md).
-  - Required CI activation awaits the combined regression run. The on-demand workflow remains the candidate gate.
+  - The PR and manual workflow applies migrations, loads the canonical seed, runs the F26 contract tests, and reports the canonical gate's actual exit code. See the [development and test plan](./docs/plans/CS-022-development-and-test-plan.md).
+  - Register the canonical check as required after validation on current main. See the [completion plan](./docs/plans/CS-022-CS-041-CS-021-completion-plan.md).
 
 ---
 
