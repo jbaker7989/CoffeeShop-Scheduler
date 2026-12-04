@@ -1,10 +1,7 @@
-"""CS-022 on-demand workflow contract (F26.ac10).
+"""CS-022 canonical workflow contract.
 
-Static checks on `.github/workflows/coverage-law.yml`: the manual coverage-law
-workflow must invoke the real gate on the canonical seed after migration and
-seeding, let the gate's nonzero exit fail the job, and stay manual-only (not a
-merge gate) while CS-021 approval is pending. These assert the workflow's shape
-without executing it; 022-T04 pairs them with a local run of the same commands.
+Check the required PR job's scheduling and the real reconciliation command.
+The live F26 suite independently verifies database behavior.
 """
 import sys
 import unittest
@@ -45,11 +42,19 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertTrue(WORKFLOW.is_file(), f"missing workflow file {WORKFLOW}")
         self.assertEqual(len(self.doc["jobs"]), 1)
 
-    # spec: F26.ac10 — manual-only; the trigger set is exactly workflow_dispatch so it
-    # cannot become a required PR/push/scheduled gate yet.
-    def test_manual_trigger_only(self):
-        keys = set(self.triggers) if isinstance(self.triggers, dict) else {self.triggers}
-        self.assertEqual(keys, {"workflow_dispatch"})
+    # spec: F26.ac12 — the required check keeps a stable context on every main PR.
+    def test_main_pull_request_schedules_named_check(self):
+        self.assertEqual(self.triggers["pull_request"]["branches"], ["main"])
+        self.assertEqual(self.job["name"], "Coverage-law canonical check")
+
+    # spec: F26.ac13 — operators can rerun the same canonical check on demand.
+    def test_manual_dispatch_retained(self):
+        self.assertIn("workflow_dispatch", self.triggers)
+
+    # spec: F26.ac14 — no path, activity, or job filters may suppress a main PR check.
+    def test_main_pr_check_has_no_skip_filters(self):
+        self.assertEqual(set(self.triggers["pull_request"]), {"branches"})
+        self.assertNotIn("if", self.job)
 
     # spec: F26.ac10 — read-only repository permission.
     def test_read_only_permissions(self):
