@@ -19,6 +19,7 @@ from data_access.session import execute_statement, open_session_context
 
 from . import open_shift_claims
 from .availability import AvailabilityQuery, AvailabilityReplacement
+from .callouts import CalloutReport, report_callout
 from .config import GATEWAY_DATABASE_URL
 from .cover_search import DEFAULT_CANDIDATE_CAP, DEFAULT_SHORTLIST, check_access, validate_request
 from .cover_search import find_cover as _find_cover
@@ -385,6 +386,9 @@ class GatewayDatabase:
                 conn, tenant_id=principal.tenant_id, shift_id=shift_id,
                 absent_employee_id=absent_employee_id, limit=limit, candidate_cap=candidate_cap,
             )
+
+    def report_callout(self, tenant_id: str, actor: str, employee_id: int, report: CalloutReport):
+        return self._with_claim_retry(tenant_id, report_callout, actor, employee_id, report)
 
     def fetch_stores(self, tenant_id: str) -> list[dict]:
         """Return stores visible to the signed-in tenant under RLS."""

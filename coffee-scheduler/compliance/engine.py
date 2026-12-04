@@ -93,6 +93,10 @@ class ShiftSpan:
     start: datetime
     end: datetime
     shift_id: str | None = None
+    # The store this span was worked at, when known. Only the spread-of-hours workday scope reads it
+    # (to keep same-employer shifts and drop different-employer ones); overlap and weekly/minor rules
+    # use every span regardless, so an untagged span (None) is unaffected by that scope.
+    location_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -172,9 +176,23 @@ class Proposal:
     # Typed protected-leave applicability from the owning call-out/leave workflow (NYC ESSTA covers
     # safe AND sick AND prenatal leave). True = this absence is protected leave; False = ordinary
     # (non-protected) change; None = unknown. Kept free of the sensitive cause on purpose — the engine
-    # never needs, stores, or emits why the leave is protected, only that it is. Appended LAST so legacy
-    # positional Proposal callers (e.g. labor_compliance/service.py) cannot shift into it.
+    # never needs, stores, or emits why the leave is protected, only that it is. Appended before
+    # spread_locations so legacy positional Proposal callers (e.g. labor_compliance/service.py) cannot
+    # shift into it.
     protected_leave: bool | None = None
+    # The set of store ids under the SAME covered employer as this assignment on the workday, from the
+    # explicit CS-021e employer/workday authority. When set, only spans at these stores count toward the
+    # spread-of-hours span (a different employer's shift is excluded); None keeps the pre-authority
+    # behavior of counting every span, so fixtures that never provision an authority are unchanged.
+    # Kept LAST so it is keyword-only in practice for the positional callers above.
+    spread_locations: frozenset[int] | None = None
+    # The explicit employer/workday authority bounds (CS-021e migration 0048) governing THIS
+    # assignment: the IANA zone and the civil-day boundary. When both are set the spread evaluator
+    # resolves one authoritative workday [day_start, next day_start) for the assignment and uses it
+    # for span membership, the rate date, dedup and the quote identity, instead of the civil calendar
+    # date. Both None keeps the pre-authority civil-date behavior for legacy verification fixtures.
+    workday_zone: str | None = None
+    workday_day_start: time | None = None
     # CS-021c: the stable station identities the actual assignment covers, for duty/equipment
     # evaluation. None = not provided → the conservative role-title allow-list is used unchanged.
     # Appended LAST, after protected_leave, so positional callers cannot shift into it.
@@ -255,6 +273,69 @@ class Snapshot:
 
 
 @dataclass(frozen=True)
+class WorkdayAuthority:
+    """An approved, tenant-scoped statement of which employer owns a location and how its workday
+    is bounded, read from ``employer_workday_authority`` (CS-021e migration 0048).
+
+    It is the explicit source of truth the spread evaluator uses instead of guessing: ``employer_id``
+    decides which adjacent stores combine into one workday (same employer) and which stay separate
+    (different employers), ``zone`` is the governing IANA zone, and ``day_start`` is the civil-day
+    boundary within that zone (00:00 for an ordinary midnight workday — stored, never assumed). The
+    row's ``[effective_from, effective_to)`` window scopes it in time.
+    """
+
+    tenant_id: str
+    employer_id: str
+    location_id: int
+    zone: str
+    day_start: time
+    effective_from: date
+    effective_to: date | None
+
+    def workday(self, employee_id: int, local_date: date) -> Workday:
+        return Workday(self.tenant_id, self.employer_id, employee_id, local_date, self.zone, self.day_start)
+
+
+@dataclass(frozen=True)
+class Workday:
+    """A tenant-scoped workday with stable identity and trustworthy bounds.
+
+    NY hospitality spread-of-hours (12 NYCRR 146-1.6) owes one premium per employee per covered
+    workday. The workday's identity — tenant, applicable employer, employee, and the LOCAL calendar
+    date — is that entitlement's natural key, so a second evaluation of the same workday can
+    recognise an existing obligation instead of re-quoting a full premium. Bounds are the half-open
+    ``[day_start, next day_start)`` instants in ``zone`` (``day_start`` is the explicit civil-day
+    boundary from the employer/workday authority, defaulting to midnight), derived from the zone so a
+    DST-affected day is 23 or 25 real hours — never a guessed fixed instant or a store time zone,
+    either of which can silently misplace a span and underpay.
+    """
+
+    tenant_id: str
+    employer_id: str | None
+    employee_id: int
+    local_date: date
+    zone: str
+    day_start: time = time(0)
+
+    def _zone(self) -> ZoneInfo:
+        if not self.zone:
+            raise ComplianceConfigError("workday requires a non-empty IANA zone")
+        return ZoneInfo(self.zone)
+
+    @property
+    def start(self) -> datetime:
+        return _zoned_boundary(self.local_date, self.day_start, self._zone()).astimezone(UTC)
+
+    @property
+    def end(self) -> datetime:
+        return _zoned_boundary(self.local_date + timedelta(days=1), self.day_start, self._zone()).astimezone(UTC)
+
+    def quote_key(self, premium_kind: str) -> tuple[str, str | None, int, str, str]:
+        """Stable identity for a per-workday premium quote (binds policy/rate provenance callers)."""
+        return (self.tenant_id, self.employer_id, self.employee_id, self.local_date.isoformat(), premium_kind)
+
+
+@dataclass(frozen=True)
 class RuleResult:
     rule_id: str
     result: str
@@ -304,6 +385,14 @@ class MemoryLog:
 
 def vocab_key(metric, operator, unit) -> tuple[str, str, str]:
     return (metric or "", operator or "", unit or "")
+
+
+def _rule_effective_date(rule, shift_day: date, spread_date: date) -> date:
+    """The date a rule's effective window is tested against: the authoritative workday date for the
+    spread premium (it belongs to that workday), the civil shift day for every other rule (BUG-088)."""
+    if vocab_key(rule.metric, rule.operator, rule.unit) == ("span_hours", "TRIGGER_WHEN_GT", "HOURS"):
+        return spread_date
+    return shift_day
 
 
 def evaluate(proposal: Proposal, *, snapshot: Snapshot | None = None, persist: bool = False,
@@ -370,9 +459,16 @@ def judge(
             f"enrolled employee {proposal.employee_id} has no school_calendar_days row for {shift_day}"
         )
     age = age_on(snapshot.employee.dob, shift_day)
+    # The spread premium belongs to its authoritative workday, which can be a different calendar date
+    # than the civil shift day under a non-midnight boundary. Its effective-date window is therefore
+    # checked against that workday date so a rule effective through the workday is not skipped because
+    # the shift's civil date already crossed the boundary (BUG-088). Every other rule keeps civil
+    # shift-day semantics.
+    workday = authority_workday(proposal)
+    spread_date = workday.local_date if workday is not None else shift_day
     applicable = []
     for rule in snapshot.rules:
-        if not _in_force(rule, shift_day):
+        if not _in_force(rule, _rule_effective_date(rule, shift_day, spread_date)):
             continue
         if not _jurisdiction_ok(rule, snapshot.jurisdictions):
             continue
@@ -465,6 +561,57 @@ def incremental_claim_premiums(
     return tuple(sorted(premiums))
 
 
+def spread_entitlements(snapshot: Snapshot, proposal: Proposal, evaluation: Evaluation) -> list:
+    """The typed, stable entitlement identity for each spread premium in THIS evaluation.
+
+    Derived from the same snapshot, proposal and evaluation that priced the premium — never a second
+    snapshot or a re-resolved authority — so the quote a claimant acknowledges cannot diverge from the
+    pricing. Each identity binds the workday quote key (tenant, employer, employee, authoritative
+    workday date, premium kind), the effective ``day_start`` boundary, the SCOPED ASSIGNMENT STATE
+    (the member shifts' UTC intervals and stores — not merely the set of store ids), and the
+    applicable authoritative rate VERSION — rule id, value, both effective bounds and jurisdiction,
+    resolved from the pricing snapshot at the workday date. A same-amount change to the workday, the
+    boundary, the scoped assignment intervals, or the applicable rate version (including a same
+    id/value rule merely re-dated) therefore makes a prior acknowledgement stale.
+    """
+    spread = [row for row in evaluation.results
+              if row.metric == "span_hours" and row.result == "PREMIUM"]
+    if not spread:
+        return []
+    zone = ZoneInfo(snapshot.timezone)
+    workday = authority_workday(proposal)
+    shift_day = proposal.start_at.astimezone(zone).date()
+    workday_date = workday.local_date if workday is not None else shift_day
+    own, *others = _shifts(proposal)
+    scoped = [span for span in others
+              if proposal.spread_locations is None or span.location_id in proposal.spread_locations]
+    members = _workday_member_spans([own, *scoped], zone, shift_day, workday)
+    member_state = sorted(
+        [_utc(span.start).isoformat(), _utc(span.end).isoformat(), span.location_id] for span in members
+    )
+    boundary = proposal.workday_day_start.isoformat() if proposal.workday_day_start is not None else None
+    # Bind the actual applicable authoritative rate VERSION from the pricing snapshot at the workday
+    # date, with effective bounds and jurisdiction, so re-dating a rule of the same id and value (which
+    # keeps the premium amount) still changes the acknowledged evidence (remaining BUG-086 AC).
+    rate_rows = sorted(
+        [rule.rule_id, str(rule.value_num), rule.effective_from.isoformat(),
+         rule.effective_to.isoformat() if rule.effective_to is not None else None, rule.jurisdiction]
+        for rule in snapshot.rules
+        if vocab_key(rule.metric, rule.operator, rule.unit) == ("rate", ">=", "USD")
+        and rule.value_num is not None
+        and _jurisdiction_ok(rule, snapshot.jurisdictions)
+        and _in_force(rule, workday_date)
+        and rule.verification_status == "VERIFIED"
+    )
+    if workday is None:
+        workday = Workday(snapshot.tenant_id, proposal.employer_id, proposal.employee_id,
+                          shift_day, snapshot.timezone)
+    return [
+        [list(workday.quote_key(row.rule_id)), boundary, member_state, rate_rows]
+        for row in spread
+    ]
+
+
 def _prior_workday_premium(
     snapshot: Snapshot, proposal: Proposal, evaluation: Evaluation, proposed: ShiftSpan, prior: list[ShiftSpan],
 ) -> Decimal:
@@ -473,13 +620,16 @@ def _prior_workday_premium(
                    if vocab_key(rule.metric, rule.operator, rule.unit) == span_key
                    and _jurisdiction_ok(rule, snapshot.jurisdictions))
     zone = ZoneInfo(snapshot.timezone)
-    day = proposed.start.astimezone(zone).date()
-    end_day = proposed.end.astimezone(zone).date()
-    if end_day > day and any(
-        rule.effective_from <= end_day and (rule.effective_to is None or rule.effective_to > day)
-        for rule in policy
-    ):
-        raise ComplianceUnavailable("The workday premium cannot be reconciled across multiple workdays.")
+    wd = authority_workday(proposal)
+    day = wd.local_date if wd is not None else proposed.start.astimezone(zone).date()
+    if wd is None:
+        # Civil-date anchoring (legacy): a span across calendar dates can affect multiple workdays.
+        end_day = proposed.end.astimezone(zone).date()
+        if end_day > day and any(
+            rule.effective_from <= end_day and (rule.effective_to is None or rule.effective_to > day)
+            for rule in policy
+        ):
+            raise ComplianceUnavailable("The workday premium cannot be reconciled across multiple workdays.")
 
     applicable = [row for row in evaluation.results if row.metric == span_key[0]]
     if not applicable:
@@ -490,13 +640,26 @@ def _prior_workday_premium(
     if current.verification_status != "VERIFIED":
         raise ComplianceUnavailable("The premium cannot be calculated from verified rules.")
 
-    workday = [span for span in prior if _spans_day(span, zone, day)]
+    # The prior obligation for THIS workday counts only same-employer shifts that fall inside the
+    # authoritative workday window (or, legacy, the civil date); a different employer's shift or a
+    # shift in an adjacent workday is not part of this workday, and a boundary-crossing shift fails
+    # closed in _workday_member_spans.
+    scoped_prior = [
+        span for span in prior
+        if proposal.spread_locations is None or span.location_id in proposal.spread_locations
+    ]
+    workday = _workday_member_spans(scoped_prior, zone, day, wd)
     ordered = sorted([proposed, *workday], key=lambda span: _utc(span.start))
-    # F10 anchors policy to the shift's start date. A span across dates can affect
-    # multiple workdays, whose existing obligations cannot be inferred from this quote.
-    if any(span.start.astimezone(zone).date() != day or span.end.astimezone(zone).date() != day
-           for span in ordered):
-        raise ComplianceUnavailable("The workday premium cannot be reconciled across multiple workdays.")
+    if wd is None:
+        # F10 anchors policy to the shift's start date; every member must sit on that civil date.
+        if any(span.start.astimezone(zone).date() != day or span.end.astimezone(zone).date() != day
+               for span in ordered):
+            raise ComplianceUnavailable("The workday premium cannot be reconciled across multiple workdays.")
+    else:
+        # The proposed assignment itself must sit wholly within the configured workday window.
+        lo, hi = _utc(wd.start), _utc(wd.end)
+        if _utc(proposed.start) < lo or _utc(proposed.end) > hi:
+            raise ComplianceUnavailable("the assignment crosses the configured workday boundary")
     if any(_utc(left.end) > _utc(right.start) for left, right in zip(ordered, ordered[1:], strict=False)):
         raise ComplianceUnavailable("Overlapping published shifts need premium reconciliation.")
     if current.result == "PASS":
@@ -552,6 +715,46 @@ def load_scoped_snapshot(conn, proposal: Proposal) -> Snapshot:
     """Read with the caller's transaction-local RLS context."""
     _require_scoped_session(conn, proposal, roles=("app_ro", "app_rw"))
     return _read_snapshot(conn, proposal)
+
+
+def load_workday_authority(conn, tenant_id: str, location_id: int, day: date) -> WorkdayAuthority:
+    """Read the approved employer/workday authority governing a location on a workday.
+
+    Tenant isolation is enforced by RLS on ``employer_workday_authority`` (the caller holds the
+    scoped transaction), so the authority can never be selected by an untrusted request field — the
+    reason this replaces ``Proposal.employer_id`` as the authority. The migration's exclusion
+    constraint already forbids two employers owning one location on one day; the length check is
+    defence-in-depth so an unexpected overlap fails closed rather than silently picking one. A
+    location with no governing row fails closed: the spread workday cannot be priced without it.
+    """
+    rows = conn.execute(
+        """SELECT employer_id, zone, day_start, effective_from, effective_to
+           FROM employer_workday_authority
+           WHERE location_id = %s AND effective_from <= %s
+             AND (effective_to IS NULL OR effective_to > %s)""",
+        (location_id, day, day),
+    ).fetchall()
+    if not rows:
+        raise ComplianceUnavailable(f"no employer workday authority for location {location_id} on {day}")
+    if len(rows) != 1:
+        raise ComplianceUnavailable(f"ambiguous employer workday authority for location {location_id} on {day}")
+    employer_id, zone, day_start, eff_from, eff_to = rows[0]
+    return WorkdayAuthority(str(tenant_id), employer_id, location_id, zone, day_start, eff_from, eff_to)
+
+
+def same_employer_locations(conn, employer_id: str, day: date) -> frozenset[int]:
+    """The set of locations the given employer owns on a workday, under the caller's RLS scope.
+
+    Shifts at these locations (and only these) combine into one covered workday for the spread
+    premium; a location owned by a different employer on that day is excluded.
+    """
+    rows = conn.execute(
+        """SELECT location_id FROM employer_workday_authority
+           WHERE employer_id = %s AND effective_from <= %s
+             AND (effective_to IS NULL OR effective_to > %s)""",
+        (employer_id, day, day),
+    ).fetchall()
+    return frozenset(row[0] for row in rows)
 
 
 def _require_scoped_session(conn, proposal: Proposal, *, roles: tuple[str, ...]) -> None:
@@ -632,8 +835,18 @@ def _read_snapshot(conn, proposal: Proposal) -> Snapshot:
         if holiday_date.year in labor_days and labor_days[holiday_date.year] != holiday_date:
             raise ComplianceConfigError(f"two Labor Day dates in {holiday_date.year}")
         labor_days[holiday_date.year] = holiday_date
-    floors = [rule.value_num for rule in rules if rule.metric == "rate" and rule.operator == ">=" and rule.value_num is not None]
     parts = tuple(part for part in str(tenant[1]).split("+") if part)
+    # Record the basic-minimum floor scoped to the covered jurisdiction and the proposal's workday
+    # date (anchored to the span start, consistent with F10 policy anchoring), not the unscoped max
+    # of every rate row (the documented NY-SPREAD-10H blocker). This is best-effort provenance: the
+    # spread handler resolves the floor authoritatively and fails closed there, so loading a
+    # snapshot for an unrelated evaluation on a date with no in-force or an ambiguous floor must not
+    # raise. A None here never silently underpays — the handler still refuses to price without one.
+    workday_date = proposal.start_at.astimezone(ZoneInfo(tenant[0])).date()
+    try:
+        wage_floor = resolve_basic_minimum(rules, parts, workday_date)
+    except ComplianceUnavailable:
+        wage_floor = None
     return Snapshot(
         tenant_id=str(proposal.tenant_id),
         timezone=tenant[0],
@@ -644,7 +857,7 @@ def _read_snapshot(conn, proposal: Proposal) -> Snapshot:
         waivers=waivers,
         days=days,
         labor_days=labor_days,
-        wage_floor=max(floors) if floors else None,
+        wage_floor=wage_floor,
         station_duties=_read_station_duties(conn, proposal),
         station_location=_read_station_locations(conn),
     )
@@ -889,12 +1102,28 @@ def _judge_rule(rule, snapshot, proposal, zone, shift_day, supervision: Supervis
         extra = _money((observed - rule.value_num) * snapshot.employee.hourly_rate * Decimal("0.5"))
         return _result(rule, "PREMIUM", extra, f"{rule.rule_id} overtime {observed - rule.value_num}h at 0.5x extra", None, rule.value_num)
     if key == ("span_hours", "TRIGGER_WHEN_GT", "HOURS"):
-        observed = _span_hours(proposal, zone, shift_day)
+        # One authoritative workday per assignment (from the employer/workday authority bounds) drives
+        # membership, the rate date and the quote identity; without authority the civil date is used.
+        workday = authority_workday(proposal)
+        workday_date = workday.local_date if workday is not None else shift_day
+        observed = _span_hours(proposal, zone, shift_day, workday)
         if observed <= rule.value_num:
             return _result(rule, "PASS", None, f"{rule.rule_id} span {observed}h <= {rule.value_num}", None, rule.value_num)
-        if snapshot.wage_floor is None:
+        # Resolve the basic minimum scoped to this workday's date and covered jurisdiction, failing
+        # closed on ambiguity/absence, rather than the snapshot's unscoped max. A snapshot built
+        # without any rate-floor rule (pre-resolved fixtures) falls back to its wage_floor.
+        floor = resolve_basic_minimum(snapshot.rules, snapshot.jurisdictions, workday_date)
+        if floor is None:
+            floor = snapshot.wage_floor
+        if floor is None:
             raise ComplianceConfigError(f"{rule.rule_id} spread premium needs a rate >= wage-floor rule")
-        return _result(rule, "PREMIUM", _money(snapshot.wage_floor), f"{rule.rule_id} spread {observed}h adds 1h at minimum wage", None, rule.value_num)
+        if workday is None:
+            workday = Workday(snapshot.tenant_id, proposal.employer_id, proposal.employee_id, workday_date, snapshot.timezone)
+        return _result(
+            rule, "PREMIUM", _money(floor),
+            f"{rule.rule_id} spread {observed}h adds 1h at basic minimum wage; workday={workday.quote_key(rule.rule_id)}",
+            None, rule.value_num,
+        )
     raise ComplianceConfigError(f"no handler for {key}")
 
 
@@ -1402,8 +1631,115 @@ def _spans_day(span: ShiftSpan, zone: ZoneInfo, day: date) -> bool:
     return span.start.astimezone(zone).date() <= day <= span.end.astimezone(zone).date()
 
 
-def _span_hours(proposal, zone, day) -> Decimal:
-    overlapping = [(_utc(span.start), _utc(span.end)) for span in _shifts(proposal) if _spans_day(span, zone, day)]
+def resolve_basic_minimum(rules, jurisdictions, day: date) -> Decimal | None:
+    """Resolve the effective basic minimum wage for a covered workday.
+
+    12 NYCRR 146-1.6 prices the spread premium at the *basic minimum wage* — the statutory floor
+    for the covered jurisdiction in force on the workday — not the employee's own (often higher)
+    rate and not the unscoped maximum of every ``rate>=`` row across regions and dates. Resolution
+    is scoped by jurisdiction (``_jurisdiction_ok``) and workday date (``_in_force``) and restricted
+    to VERIFIED floors. Precedence is uniqueness: exactly one applicable floor value resolves; zero
+    or more than one fails closed rather than guessing a cross-jurisdiction ranking or defaulting to
+    zero. Returns ``None`` only when the snapshot carries no ``rate>=`` floor rule at all, so a
+    caller holding a pre-resolved floor can fall back without masking the absent-floor case.
+    """
+    floors = [
+        rule for rule in rules
+        if vocab_key(rule.metric, rule.operator, rule.unit) == ("rate", ">=", "USD")
+        and rule.value_num is not None
+    ]
+    if not floors:
+        return None
+    values = {
+        rule.value_num for rule in floors
+        if _jurisdiction_ok(rule, jurisdictions)
+        and _in_force(rule, day)
+        and rule.verification_status == "VERIFIED"
+    }
+    if not values:
+        raise ComplianceUnavailable(
+            "no verified basic-minimum rate rule is in force for the covered workday"
+        )
+    if len(values) > 1:
+        raise ComplianceUnavailable(
+            "overlapping basic-minimum rate rules resolve to more than one value for the covered workday"
+        )
+    return next(iter(values))
+
+
+def _zoned_boundary(local_date: date, day_start: time, zone: ZoneInfo) -> datetime:
+    """The aware instant of ``day_start`` on ``local_date`` in ``zone``, failing closed when that wall
+    time is not a single real instant.
+
+    A workday boundary that lands inside a DST spring-forward gap does not exist, and one inside a
+    fall-back repeat is ambiguous (two instants); either would silently misplace the whole workday, so
+    rather than let zoneinfo pick a fold we reject it with an explicit compliance outcome (BUG-086).
+    """
+    naive = datetime.combine(local_date, day_start)
+    early = naive.replace(tzinfo=zone, fold=0)
+    late = naive.replace(tzinfo=zone, fold=1)
+    if early.utcoffset() != late.utcoffset():
+        raise ComplianceUnavailable("the configured workday boundary is ambiguous on a DST transition")
+    if early.astimezone(UTC).astimezone(zone).replace(tzinfo=None) != naive:
+        raise ComplianceUnavailable("the configured workday boundary does not exist on a DST transition")
+    return early
+
+
+def authority_workday(proposal: Proposal) -> Workday | None:
+    """The single authoritative workday for the proposed assignment, from the employer/workday
+    authority bounds carried on the proposal.
+
+    The workday is the one civil-boundary interval [day_start, next day_start) in the configured zone
+    that CONTAINS the assignment's start instant — so a 03:00 start under an 04:00 boundary resolves
+    to the PREVIOUS calendar date's workday, not the civil date. Returns None when no authority
+    governs the assignment, so the legacy civil-date path is used and existing fixtures are unchanged.
+    """
+    if proposal.workday_zone is None or proposal.workday_day_start is None:
+        return None
+    zone = ZoneInfo(proposal.workday_zone)
+    local_date = proposal.start_at.astimezone(zone).date()
+    boundary = _zoned_boundary(local_date, proposal.workday_day_start, zone)
+    if _utc(proposal.start_at) < _utc(boundary):
+        local_date = local_date - timedelta(days=1)
+    workday = Workday(proposal.tenant_id, proposal.employer_id, proposal.employee_id, local_date,
+                      proposal.workday_zone, proposal.workday_day_start)
+    # Validate both bounds now so an ambiguous/nonexistent boundary fails here, not mid-pricing.
+    _ = workday.start, workday.end
+    return workday
+
+
+def _workday_member_spans(spans, zone, day, workday):
+    """The spans that belong to the covered workday (callers pre-apply same-employer scoping).
+
+    With an authoritative ``workday``, a span is a member only when it lies entirely inside
+    [workday.start, workday.end); a span that overlaps the window but crosses a boundary is
+    legally/operationally ambiguous for a single-workday premium, so it fails closed rather than being
+    split or mis-assigned (BUG-086). Without authority, membership is the legacy civil-date test, so
+    existing fixtures are unchanged.
+    """
+    if workday is None:
+        return [span for span in spans if _spans_day(span, zone, day)]
+    lo, hi = _utc(workday.start), _utc(workday.end)
+    members = []
+    for span in spans:
+        s0, s1 = _utc(span.start), _utc(span.end)
+        if s1 <= lo or s0 >= hi:
+            continue  # entirely outside this workday — a different workday's shift
+        if s0 < lo or s1 > hi:
+            raise ComplianceUnavailable("a shift crosses the configured workday boundary")
+        members.append(span)
+    return members
+
+
+def _span_hours(proposal, zone, day, workday: Workday | None = None) -> Decimal:
+    own, *others = _shifts(proposal)
+    # `own` is always the target assignment; other stores count only under the same-employer scope.
+    # Membership and span bounds come from the authoritative workday interval when present (not the
+    # civil date), so an 00:00-03:00 shift in the prior workday is not combined with an 08:00-12:00
+    # shift (BUG-086).
+    scoped = [span for span in others if proposal.spread_locations is None or span.location_id in proposal.spread_locations]
+    members = _workday_member_spans([own, *scoped], zone, day, workday)
+    overlapping = [(_utc(span.start), _utc(span.end)) for span in members]
     if not overlapping:
         return Decimal(0)
     earliest = min(item[0] for item in overlapping)

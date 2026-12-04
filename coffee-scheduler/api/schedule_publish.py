@@ -22,11 +22,13 @@ class PublicationError(Exception):
 
 def check_assignments(
     conn, tenant_id, schedule_id, week, location, posted_on, rows, other_shifts=None, *,
-    changed_assignment=None, only_changed=False, premiums=None, require_verified=False, site_checked=False,
+    changed_assignment=None, only_changed=False, premiums=None, entitlements=None, require_verified=False,
+    site_checked=False, tenant_zone=None,
 ):
     """Use the solver adapter's canonical judge with the actual week and crew."""
     by_employee = defaultdict(list)
     snapshots = {}
+    workday_cfg = {}
     issues = []
     for row in rows:
         start, end = row["start_at"], row["end_at"]
@@ -39,7 +41,7 @@ def check_assignments(
 
     for employee, assignments in by_employee.items():
         outside = other_shifts.get(employee, ()) if other_shifts is not None else ()
-        spans = [*outside, *(engine.ShiftSpan(r["start_at"], r["end_at"]) for r in assignments)]
+        spans = [*outside, *(engine.ShiftSpan(r["start_at"], r["end_at"], location_id=location) for r in assignments)]
         latest_end = None
         for row in sorted(assignments, key=lambda item: item["start_at"]):
             start, end = row["start_at"], row["end_at"]
@@ -59,6 +61,14 @@ def check_assignments(
                 for r in rows
                 if r["start_at"] <= start and end <= r["end_at"]
             }
+            # Resolve the employer scope and workday bounds for THIS assignment's civil date, so a
+            # mid-week authority change is honored and the spread premium anchors to the configured
+            # workday boundary rather than the civil date (BUG-086).
+            civil_date = start.astimezone(tenant_zone).date() if tenant_zone is not None else None
+            spread_employer, spread_locations, workday_zone, workday_day_start = (
+                _workday_config(conn, tenant_id, location, civil_date, workday_cfg)
+                if civil_date is not None else (None, None, None, None)
+            )
             proposal = engine.Proposal(
                 tenant_id=tenant_id,
                 location_id=location,
@@ -76,29 +86,68 @@ def check_assignments(
                 schedule_change=changed,
                 shift_id=str(row["shift_id"]),
                 schedule_id=str(schedule_id),
+                employer_id=spread_employer,
+                spread_locations=spread_locations,
+                workday_zone=workday_zone,
+                workday_day_start=workday_day_start,
                 # CS-021c: the persisted station identity lets the minor-occupation rule consult
                 # source-bound duty/equipment evidence; absent evidence keeps the role-title path.
                 assignment_stations=(str(row["station_id"]),) if row.get("station_id") else None,
             )
             try:
-                if employee not in snapshots:
+                # The snapshot carries employer-scoped facts (e.g. fww_covered from employer_config via
+                # the authority-resolved employer), so it must be cached per (employee, employer); a
+                # per-employee-only cache would reuse Monday's employer flags for a Tuesday assignment
+                # whose authority resolves a different employer and miss an employer-gated rule.
+                cache_key = (employee, proposal.employer_id)
+                if cache_key not in snapshots:
                     loaded = engine.load_scoped_snapshot(conn, proposal)
                     if site_checked:
                         loaded = replace(loaded, rules=tuple(
                             rule for rule in loaded.rules
                             if (rule.rule_id, rule.metric) != (site_supervision.RULE_ID, site_supervision.METRIC)
                         ))
-                    snapshots[employee] = loaded
-                snapshot = snapshots[employee]
+                    snapshots[cache_key] = loaded
+                snapshot = snapshots[cache_key]
                 day = start.astimezone(ZoneInfo(snapshot.timezone)).date()
                 if not week <= day < week + timedelta(days=7):
                     issues.append(_issue(row, "schedule_week", "Shift starts outside the schedule week."))
                     continue
+                # Effective-date straddle: a start before the boundary resolves to the previous
+                # calendar date's workday; if a different authority (a changed day_start/zone/employer)
+                # governs THAT date, the workday boundary is ambiguous — the old and new boundaries
+                # disagree on where this workday begins — so fail closed rather than pick one (BUG-086).
+                if workday_day_start is not None and civil_date is not None:
+                    wd = engine.authority_workday(proposal)
+                    if wd is not None and wd.local_date != civil_date:
+                        at_workday = _workday_config(conn, tenant_id, location, wd.local_date, workday_cfg)
+                        if (spread_employer, workday_zone, workday_day_start) != (at_workday[0], at_workday[2], at_workday[3]):
+                            issues.append(_issue(
+                                row, "legality",
+                                "The assignment's workday straddles an authority effective-date change.",
+                            ))
+                            continue
                 result = engine.evaluate(proposal, snapshot=snapshot)
+                # A VERIFIED spread rule is production law and must be priced against an authoritative
+                # workday, never a guessed civil-midnight one. In the real publish/claim path, when no
+                # employer/workday authority governs this assignment, fail closed rather than quote a
+                # verified premium off unauthoritative bounds. An unverified rule (the demo's VERIFY
+                # NY-SPREAD-10H) is unaffected, so demo behavior is preserved.
+                if workday_day_start is None and any(
+                    r.metric == "span_hours" and r.verification_status == "VERIFIED" for r in result.results
+                ):
+                    issues.append(_issue(
+                        row, "legality",
+                        "A verified spread rule requires employer/workday authority for this assignment.",
+                    ))
                 if require_verified and not result.claims_legal_accuracy:
                     issues.append(_issue(row, "legality", "Applicable compliance evidence is unverified."))
                 if changed and premiums is not None:
                     premiums.extend(engine.incremental_claim_premiums(snapshot, proposal, result))
+                if changed and entitlements is not None:
+                    # Derive the quote identity from THIS evaluation (same snapshot/proposal/result)
+                    # so it cannot diverge from the priced premium.
+                    entitlements.extend(engine.spread_entitlements(snapshot, proposal, result))
                 failures = (
                     [rule for rule in result.binding if rule.result == "FAIL"]
                     if changed_assignment is not None else result.hard_failures
@@ -175,6 +224,33 @@ def _live(conn, target):
     ).fetchone()
 
 
+def _workday_config(conn, tenant_id, location, civil_date, cache):
+    """Resolve the explicit CS-021e employer/workday authority governing ``location`` on ``civil_date``
+    as ``(employer_id, same_employer_locations, zone, day_start)``, cached per civil date.
+
+    Resolved PER ASSIGNMENT DATE, not once per week, so a change of governing authority during a
+    schedule week takes effect on the day it becomes effective (BUG-086). Returns ``(None, None, None,
+    None)`` when no authority governs the store, preserving the pre-authority path: overlap and every
+    independent policy still see the full cross-store set (BUG-084), and the spread span is neither
+    employer-scoped nor boundary-anchored. The employer comes from the target STORE via the authority,
+    never a request field, and does not require a single-employer tenant.
+    """
+    if civil_date in cache:
+        return cache[civil_date]
+    try:
+        authority = engine.load_workday_authority(conn, tenant_id, location, civil_date)
+        cfg = (
+            authority.employer_id,
+            engine.same_employer_locations(conn, authority.employer_id, civil_date),
+            authority.zone,
+            authority.day_start,
+        )
+    except engine.ComplianceUnavailable:
+        cfg = (None, None, None, None)
+    cache[civil_date] = cfg
+    return cfg
+
+
 def _check(conn, tenant_id, target, rows, now, **options):
     timezone = execute_statement(
         conn,
@@ -185,11 +261,17 @@ def _check(conn, tenant_id, target, rows, now, **options):
         posted_on = now.astimezone(zone).date()
     except (TypeError, ValueError, ZoneInfoNotFoundError):
         raise PublicationError(409, "The tenant timezone is unavailable.") from None
+    # Gather EVERY other published store assignment for these employees: overlap detection and the
+    # weekly/minor-hours policies must see the full cross-store set regardless of employer (BUG-084).
+    # Each span is tagged with its store so the spread-of-hours workday — and only it — can keep
+    # same-employer shifts and drop different-employer ones (12 NYCRR 146-1.6). The employer scope and
+    # workday bounds are resolved per assignment from the explicit CS-021e authority inside
+    # check_assignments; absent, they are not scoped and civil-date behavior is preserved.
     other_shifts = defaultdict(list)
-    for employee, start, end in execute_statement(
+    for employee, start, end, loc in execute_statement(
         conn,
         """
-        SELECT a.employee_id, sh.start_at, sh.end_at
+        SELECT a.employee_id, sh.start_at, sh.end_at, s.location_id
         FROM schedules s JOIN shifts sh USING (tenant_id, schedule_id)
         JOIN shift_assignments a USING (tenant_id, shift_id)
         WHERE s.tenant_id = app_current_tenant() AND s.location_id <> %s AND s.week_start = %s
@@ -200,7 +282,7 @@ def _check(conn, tenant_id, target, rows, now, **options):
     ):
         if start is None or end is None or end.astimezone(UTC) <= start.astimezone(UTC):
             raise PublicationError(409, "An employee has an invalid shift in another published store schedule.")
-        other_shifts[employee].append(engine.ShiftSpan(start.astimezone(UTC), end.astimezone(UTC)))
+        other_shifts[employee].append(engine.ShiftSpan(start.astimezone(UTC), end.astimezone(UTC), location_id=loc))
     site_issues = site_supervision.issues_for_week(
         conn, tenant_id, target["location_id"], target["week_start"], zone, rows,
     )
@@ -216,6 +298,7 @@ def _check(conn, tenant_id, target, rows, now, **options):
         rows,
         other_shifts,
         site_checked=True,
+        tenant_zone=zone,
         **options,
     )
 

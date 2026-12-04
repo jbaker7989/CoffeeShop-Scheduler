@@ -4,14 +4,11 @@
 (includes CS-022). Scope: the nine `VERIFY` rows and one `ASSUMPTION` row in the canonical
 `Labor_Rules` workbook (`data/coffee_shop_labor_rules.xlsx`).
 
-**Candidate arithmetic:** the baseline workbook has 21 `VERIFIED` + 9 `VERIFY` + 1 `ASSUMPTION` = 31.
-A first pass promoted 3; the Codex audit of that pass reduced it to **1** (`NY-MEAL-EVENING`). Round 3
-(CS-021 reopen) improved the `NYC-ESSTA-NO-REPLACE` engine behavior but it **stays VERIFY** — no trusted
-runtime producer supplies the `protected_leave` fact yet (a request-set flag is spoofable), so
-`NY-MEAL-EVENING` remains the only promotion. Net final state: **22 `VERIFIED` / 8 `VERIFY` / 1
-`ASSUMPTION`**. The eight open rows are tracked by actionable stories **CS-021a–CS-021h** (new typed input
-contracts / runtime producers / source
-confirmations).
+**Current canonical workbook:** 23 VERIFIED, seven VERIFY and one ASSUMPTION.
+NY-MEAL-EVENING and the exact NYC-FPC-COVERAGE rule are the two promoted rows.
+Mark Brown approved the NYC-FPC-COVERAGE demo encoding on 2025-12-10 for demo
+coverage beginning 2026-01-01. Production actual-supervision intake still needs
+an approved operational source. The 2026 demo start does not date the statute.
 
 Two separate questions are tracked for every row, because they are separate evidence:
 
@@ -29,14 +26,14 @@ enforces the counts and statuses.
 | Rule | Decision | Why |
 | --- | --- | --- |
 | `NY-MEAL-EVENING` | **VERIFIED** | Source (s162(3)) complete; engine fixed to require one contiguous, clipped, exact-second ≥20-min break. |
-| `NY-SPREAD-10H` | VERIFY (blocked) | Source confirmed; premium unsubstantiated (unscoped wage floor and workday dedup). |
+| `NY-SPREAD-10H` | VERIFY (blocked) | Source confirmed; premium unsubstantiated (candidate now scopes workdays and rates. Production authority and reconciliation remain open). |
 | `NY-MEAL-EARLY-LATE-START` | VERIFY (blocked) | Source confirmed; "at a time midway" placement latitude is an unsettled edge not to be invented. |
 | `NY-CALLIN-HOSP` | VERIFY (blocked) | Engine models only the single-shift 3h floor at the regular rate. |
 | `FED-MINOR-1415-OCCUPATION` | VERIFY (blocked) | Role→duty mapping is a contested, conservative assumption. |
 | `NYC-FWW-CHANGE-PREMIUM` | VERIFY (blocked) | `premium_amount` tier string is unevaluable; engine raises. |
 | `NYC-FWW-CLOPEN` | VERIFY (blocked, [[CS-021g]]) | Round 3: consent cannot WAIVE the rule (data + engine-invariant); $100 premium still unpriced. |
-| `NYC-ESSTA-NO-REPLACE` | VERIFY (blocked, [[CS-021h]]) | Round 3: engine generalized to protected safe/sick/prenatal leave + fails closed; no trusted runtime producer yet. |
-| `NYC-FPC-COVERAGE` | VERIFY (blocked) | Supervisor role + all-hours coverage unmodeled. |
+| `NYC-ESSTA-NO-REPLACE` | VERIFY (blocked, [[CS-021h]]) | Round 3: engine generalized to protected safe/sick/prenatal leave + fails closed; restricted classification reader staged. Production leave authority remains open. |
+| `NYC-FPC-COVERAGE` | **VERIFIED for the canonical demo** | The exact supervision rule supports the approved demo window. Production actual-supervision authority remains open. |
 | `NY-TIPCREDIT-EXCLUDED` | ASSUMPTION (kept) | Documented product decision, not a legal ban. |
 
 ---
