@@ -50,7 +50,7 @@ class ProtectedLeaveDatabaseTests(unittest.TestCase):
     def setUp(self):
         self.conn = self.enterContext(psycopg.connect(DSN))
         if not self._relation_present():
-            self.skipTest("migration 0052 (protected_leave_facts) is not applied to this database")
+            self.fail("migration 0052 must be applied to the disposable database")
         self.enterContext(self.conn.transaction(force_rollback=True))
         self.tenant = self.seed_tenant()
 
@@ -147,10 +147,12 @@ class ProtectedLeaveDatabaseTests(unittest.TestCase):
         self.conn.execute("""
             INSERT INTO labor_rules (
                 tenant_id, rule_id, jurisdiction, enforcement, metric, effective_from,
-                verification_status, verified_on, source_citation, source_url
+                verification_status, verified_on, source_citation, source_url,
+                applies_school_status, applies_day_type, value_text, unit, consequence, priority
             )
             SELECT tenant_id, rule_id, jurisdiction, enforcement, metric, '2026-01-01',
-                   verification_status, verified_on, source_citation, source_url
+                   verification_status, verified_on, source_citation, source_url,
+                   applies_school_status, applies_day_type, value_text, unit, consequence, priority
             FROM labor_rules WHERE tenant_id = %s
         """, (self.tenant,))
         self.as_rw()
@@ -177,10 +179,12 @@ class ProtectedLeaveDatabaseTests(unittest.TestCase):
         self.conn.execute("""
             INSERT INTO labor_rules (
                 tenant_id, rule_id, jurisdiction, enforcement, metric, effective_from,
-                verification_status, verified_on, source_citation, source_url
+                verification_status, verified_on, source_citation, source_url,
+                applies_school_status, applies_day_type, value_text, unit, consequence, priority
             )
             SELECT tenant_id, rule_id, jurisdiction, enforcement, metric, '2027-06-08',
-                   verification_status, verified_on, source_citation, source_url
+                   verification_status, verified_on, source_citation, source_url,
+                   applies_school_status, applies_day_type, value_text, unit, consequence, priority
             FROM labor_rules WHERE tenant_id = %s
         """, (self.tenant,))
         self.as_rw()
@@ -315,6 +319,18 @@ class ProtectedLeaveDatabaseTests(unittest.TestCase):
         )
         self.as_rw()
         self.assertTrue(self._guard()["allowed"])
+
+    # spec: F19.ac11 — a downgrade cannot erase the evidence needed for verified decisions.
+    def test_migration_refuses_to_discard_retained_facts(self):
+        from importlib import import_module
+        from unittest.mock import patch
+
+        self._fact(1003, "protected", SHIFT_START, SHIFT_END)
+        migration = import_module("db.migrations.versions.0052_cs021h_protected_leave_facts")
+        with self.assertRaisesRegex(psycopg.errors.RaiseException, "retained protected-leave"):
+            with self.conn.transaction(), patch.object(migration.op, "execute", self.conn.execute):
+                migration.downgrade()
+        self.assertTrue(self._relation_present())
 
     # spec: F19.ac7 — privacy: the refusal and the fixture relation carry no leave cause / reason.
     def test_refusal_and_relation_leak_no_cause(self):
