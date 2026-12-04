@@ -84,6 +84,20 @@ jobs:
         # and the workflow contract (F26.ac10).
         run: python -m unittest discover -s test -p 'test_cs022_*.py' -v
 
+      - name: Inject an unverified supervision rule in disposable PostgreSQL
+        run: |
+          python - <<'PYCODE'
+          import os
+          import psycopg
+          with psycopg.connect(os.environ["DATABASE_URL"]) as connection:
+              changed = connection.execute(
+                  "UPDATE labor_rules SET verification_status='VERIFY', verified_on=NULL "
+                  "WHERE tenant_id='00000000-0000-0000-0000-000000000001' "
+                  "AND rule_id='NYC-FPC-COVERAGE'"
+              ).rowcount
+              assert changed == 1
+          PYCODE
+
       - name: Run the real coverage-law gate on the canonical seed
         # The gate's nonzero exit fails this job (F26.ac10). No `|| true`, no
         # continue-on-error: the canonical finding is surfaced, never suppressed.
