@@ -32,10 +32,11 @@ class RoutingUnitTests(unittest.TestCase):
     def setUp(self) -> None:
         from api.routing import TenantResolver, TenantRoutingConfig
 
-        self.config = TenantRoutingConfig(mode="production", platform_suffix="coffeescheduler.com")
+        self.config = TenantRoutingConfig(mode="production", platform_suffix="coffeescheduler.com", trusted_proxy_cidrs=("203.0.113.0/24",))
         self.lookup = _Lookup()
         self.resolver = TenantResolver(self.config, self.lookup)
 
+    # spec: F70.ac1 — resolver extracts the tenant from the production subdomain and rejects unsafe authorities.
     def test_production_authority_normalizes_only_safe_aliases(self) -> None:
         route = self.resolver.resolve("MAVEN-DEMO.coffeescheduler.com.:443", "/x")
         self.assertEqual((TENANT_A, "maven-demo", "/x"), (route.tenant_id, route.slug, route.path))
@@ -50,6 +51,7 @@ class RoutingUnitTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.resolver.resolve(authority, "/")
 
+    # spec: F70.ac1 — a duplicate/conflicting authority is rejected before any tenant lookup.
     def test_duplicate_or_conflicting_authority_rejected_before_lookup(self) -> None:
         cases = [
             [(b"host", b"maven-demo.coffeescheduler.com"), (b"host", b"maven-demo.coffeescheduler.com")],
@@ -62,6 +64,7 @@ class RoutingUnitTests(unittest.TestCase):
                     self.resolver.resolve("maven-demo.coffeescheduler.com", "/", headers)
                 self.assertEqual([], self.lookup.calls)
 
+    # spec: F70.ac2 — a reserved slug is denied (and never looked up), indistinguishable from unknown/broken.
     def test_reserved_slug_and_lookup_failure_are_not_distinguished_or_looked_up(self) -> None:
         from api.routing import ResolutionError
 
@@ -75,6 +78,7 @@ class RoutingUnitTests(unittest.TestCase):
                 with self.assertRaises(ResolutionError):
                     self.resolver.resolve(f"{slug}.coffeescheduler.com", "/")
 
+    # spec: F70.ac1 — development path-prefix resolution extracts the tenant and preserves the child path.
     def test_development_path_prefix_is_exact_and_preserves_child_path(self) -> None:
         from api.routing import TenantResolver, TenantRoutingConfig
 
@@ -90,6 +94,7 @@ class RoutingUnitTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     resolver.prepare(path=raw_path.decode("latin-1"), raw_path=raw_path, headers=[(b"host", b"localhost")], peer_ip="127.0.0.1")
 
+    # spec: F70.ac1 — the routing configuration fails closed, so the resolver only ever runs on a valid topology.
     def test_config_fails_closed(self) -> None:
         from api.routing import RoutingConfigurationError, TenantRoutingConfig
 
@@ -118,7 +123,7 @@ class RoutingMiddlewareTests(unittest.TestCase):
         self.app = create_app(
             TenantAuthService.for_contract_fixture(),
             fetch_stores=lambda tenant_id: self.fetch_calls.append(tenant_id) or [{"tenant": tenant_id}],
-            routing_config=TenantRoutingConfig(mode="production", platform_suffix="coffeescheduler.com"),
+            routing_config=TenantRoutingConfig(mode="production", platform_suffix="coffeescheduler.com", trusted_proxy_cidrs=("203.0.113.0/24",)),
             tenant_lookup=self.lookup,
         )
         self.client = TestClient(self.app, base_url="https://maven-demo.coffeescheduler.com")
@@ -128,6 +133,7 @@ class RoutingMiddlewareTests(unittest.TestCase):
         self.assertEqual(200, response.status_code, response.text)
         return response.json()["access_token"]
 
+    # spec: F70.ac1 — unknown, suspended, churned and lookup-error tenants share one cache-safe 404 before any fetch.
     def test_unknown_suspended_churned_and_lookup_error_have_identical_404(self) -> None:
         samples = []
         for slug in ("unknown", "suspended", "churned"):
@@ -139,6 +145,7 @@ class RoutingMiddlewareTests(unittest.TestCase):
         self.assertEqual([(404, "Not Found", "no-store", "Host")] * 4, samples)
         self.assertEqual([], self.fetch_calls)
 
+    # spec: F70.ac1 — the resolved route sets context and binds the principal (403 on mismatch) before any data fetch.
     def test_trial_is_routable_and_principal_tenant_mismatch_blocks_before_fetch(self) -> None:
         token = self._token()
         okay = self.client.get("/stores", headers={"authorization": f"Bearer {token}"})
@@ -151,10 +158,12 @@ class RoutingMiddlewareTests(unittest.TestCase):
         trial = self.client.get("/stores", headers={"host": "trial.coffeescheduler.com", "authorization": f"Bearer {token}"})
         self.assertEqual(403, trial.status_code)
 
+    # spec: F70.ac1 — the routed authority selects the tenant; a login-body slug cannot override it.
     def test_login_body_slug_cannot_override_routed_authority(self) -> None:
         response = self.client.post("/auth/login", json={**LOGIN, "tenant_slug": "other"})
         self.assertEqual(200, response.status_code, response.text)
 
+    # spec: F70.ac1 — the development prefix is stripped to the application path before endpoint dispatch.
     def test_development_prefix_rewrites_before_endpoint_dispatch(self) -> None:
         from api.app import create_app
         from api.routing import TenantRoutingConfig
@@ -174,6 +183,7 @@ class RoutingMiddlewareTests(unittest.TestCase):
         self.assertEqual(200, stores.status_code, stores.text)
         self.assertEqual([TENANT_A], seen)
 
+    # spec: F70.ac1 — a safe canonical 308 alias redirect happens pre-lookup; unsafe methods fail closed.
     def test_redirect_is_safe_and_pre_lookup_only(self) -> None:
         response = self.client.get(
             "/raw/%2Fkeep?x=%2Fz", headers={"host": "MAVEN-DEMO.coffeescheduler.com.:443"}, follow_redirects=False
@@ -187,6 +197,7 @@ class RoutingMiddlewareTests(unittest.TestCase):
         self.assertEqual(404, unsafe.status_code)
         self.assertEqual([], self.lookup.calls)
 
+    # spec: F70.ac3 — CSRF/origin checking gates cookie-authed unsafe requests to the exact canonical tenant origin.
     def test_origin_csrf_checks_cookie_requests_before_endpoint(self) -> None:
         token = self._token()
         # A bearer plus cookie is intentionally still checked as a cookie-auth request.
@@ -204,6 +215,7 @@ class RoutingMiddlewareTests(unittest.TestCase):
             response = self.client.post("/stores", headers={"cookie": f"access_token={token}", "origin": origin})
             self.assertEqual(403, response.status_code, origin)
 
+    # spec: F70.ac1 — a forwarded authority is used only from a trusted proxy peer, ignored from an untrusted direct peer.
     def test_untrusted_forwarded_host_is_ignored_but_trusted_one_is_used(self) -> None:
         response = self.client.get("/stores", headers={"x-forwarded-host": "other.coffeescheduler.com"})
         self.assertEqual(401, response.status_code)  # direct maven-demo selected, then normal auth failure
