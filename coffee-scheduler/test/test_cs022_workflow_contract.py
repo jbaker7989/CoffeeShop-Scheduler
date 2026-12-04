@@ -51,7 +51,7 @@ class WorkflowContractTests(unittest.TestCase):
     def test_manual_dispatch_retained(self):
         self.assertIn("workflow_dispatch", self.triggers)
 
-    # spec: F26.ac14 — no path, activity, or job filters may suppress a main PR check.
+    # spec: F26.ac14 — path and job filters cannot suppress the check, including after retargeting.
     def test_main_pr_check_has_no_skip_filters(self):
         trigger = self.triggers["pull_request"]
         self.assertEqual(set(trigger), {"branches", "types"})
