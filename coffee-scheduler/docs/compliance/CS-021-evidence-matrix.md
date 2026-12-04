@@ -73,11 +73,12 @@ enforces the counts and statuses.
   https://forms.labor.ny.gov/WP/CR146.pdf (official DOL text, HTTP 200). **Source is confirmed:** spread
   (first clock-in to last clock-out, including gaps) strictly > 10h ⇒ **one extra hour at the basic
   minimum wage**, applicable to **all** restaurant/all-year-hotel employees **regardless of pay rate**.
-- **Engine coverage gap (why it stays VERIFY):** the premium is **not substantiated**. (1) `_read_snapshot`
-  derives `wage_floor` as the **unscoped max** of every `rate >=` rule — no effective-date or jurisdiction
-  filter, so a future-dated or foreign minimum could set the premium. (2) The **one-premium-per-employee-per-workday** span identity (dedup across split
-  shifts within a workday) is unresolved. Closing these needs a supported workday definition + a
-  date/scope-correct basic-minimum floor + tests. **Blocker.** (Current behavior documented by `::SpreadBehaviorUnverified`, AC6.)
+- **Staged engine:** The scoped path groups actual employment spans by employer and workday,
+  selects the applicable basic rate, and returns a stable premium identity. Claim and publication
+  flows carry the same workday evidence. The default canonical rule remains VERIFY.
+- **Release evidence:** Labor Compliance and Payroll must approve the workday authority, scoped
+  rate source, actual-punch reconciliation and duplicate-payment protection.
+
 
 ### NY-MEAL-EARLY-LATE-START — 45-minute midway meal  *(demoted by the audit)*
 - **Source:** NY Labor Law § 162(4). **Confirmed:** a non-factory shift of **more than six hours** starting
@@ -144,22 +145,23 @@ enforces the counts and statuses.
   `FAIL` (binds); explicit ordinary → `PASS`; **unknown → raises `ComplianceUnavailable`**; **contradictory
   (`protected_leave=False` + sick reason) → raises `ComplianceConfigError`** — it never silently skips. Cover
   not required / normal schedule → not interrupted. Result text is category-neutral.
-- **Why it stays VERIFY ([[CS-021h]]):** `protected_leave` has **no trusted runtime producer** — a
-  request-set flag is spoofable, and the AGENTS contract forbids deriving authority from request input. A
-  promotion needs a leave/call-out producer that derives the fact from canonical records **and** a
-  runtime integration regression. The engine work is kept; the row is not promoted.
+- **Staged runtime ([[CS-021h]]):** The restricted reader derives cause-free classification from
+  tenant-bound facts. Mandatory self-cover requires complete rule approval metadata and a single
+  version covering the shift. Normal call-out intake makes management responsible for coverage.
+  The rule stays VERIFY until the production leave authority is approved and reconciled.
 - **Tests:** `::EsstaProtectedLeave` (AC7) — sick/safe FAIL+binds, ordinary PASS, unknown & contradictory
   fail closed (raise), non-bool rejected, normal schedule not interrupted, result omits the cause.
 
 ### NYC-FPC-COVERAGE — Food Protection Certificate coverage
 - **Source:** NYC Health Code Article 81 (§ 81.15): a **supervisor holding** a Food Protection Certificate
   must be **on the premises and supervising during all hours of operation**.
-- **Engine coverage / scope gap:** `certified_staff_on_site >= 1` checks only that the **evaluated crew**
-  contains **≥1 cert-holder** — not the **supervisor** role, and not **continuous** open-hours coverage (the
-  solver's `COV-FPC` staffed-hour assumption, statutorily distinct). The rule's `effective_from = 2026-01-01`
-  is unbounded, so a coverage window within it is spanned; this change does not alter the CS-022 date
-  reconciliation. **Blocker.** Because this stays `VERIFY`, the **F26/CS-022 coverage↔law gate correctly
-  stays fail-closed** for the `COV-FPC` LAW citation — CS-022 is **not** activated by this change.
+- **Verified demo:** Mark Brown approved the continuous-supervisor rule on 2025-12-10. The
+  canonical coverage interval begins 2026-01-01 inclusive. CS-022 verifies the exact rule shape and
+  effective dates on fresh and upgraded databases.
+- **Production gate ([[CS-021d]]):** Operations must approve the store opening, closing,
+  supervising-duty, credential, break and absence source. Require supported dates for each tenant
+  before treating actual supervision as verified.
+
 
 ---
 
