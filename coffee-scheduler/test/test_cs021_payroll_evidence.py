@@ -1,11 +1,16 @@
 """Synthetic payroll evidence for F19. These calculations never issue a payment."""
 
+import sys
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from uuid import UUID
 
 import pytest
+
+if __spec__ is None:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from compliance.payroll_evidence import (
     AttendanceSegment,
@@ -142,3 +147,7 @@ def test_obligation_identity():
     assert first.obligation_id == corrected.obligation_id
     assert first.obligation_id != another_tenant.obligation_id
     assert first.amount != corrected.amount
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__]))
