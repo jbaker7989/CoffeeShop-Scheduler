@@ -423,6 +423,29 @@ Migration 0046 indexes pending claims by tenant, expiry and claim ID. The tenant
 uses row locks and skips busy claims. An expiration transition, its audit row and its employee
 inbox notice commit together.
 
+### 4.9 `protected_leave_facts`
+
+Migration 0049 stores effective protected, ordinary or unknown classifications scoped to a tenant
+and employee. The primary key is `(tenant_id, employee_id, effective_start, classification)`.
+The employee foreign key includes the tenant. Effective ranges are half-open and stored as
+`timestamptz`. Source and version identify the authority. The table has no field for leave reasons.
+
+Tenant RLS is forced. Application roles have no direct table access. The `app_rw` role may call
+`read_protected_leave_facts` for an employee and interval within the scoped tenant. The migration
+provisions an empty relation. Production ingestion requires an approved classification source.
+
+### 4.10 `employer_workday_authority`
+
+Migration 0048 records effective workday settings for a tenant, employer and store. The primary
+key is `(tenant_id, employer_id, location_id, effective_from)`. Both foreign keys include the
+tenant. Each record has an explicit IANA zone, local start time, inclusive start date, optional
+exclusive end date and source reference. An exclusion constraint prevents concurrent effective
+records for a single tenant and store.
+
+Tenant RLS is forced. The application scheduling roles can read the table. Evidence writes
+use the schedule evidence lock. The migration seeds no rows and refuses to drop a populated
+authority table.
+
 ## 5. Decisions — resolved in migration `0001` (CS-047)
 1. **Store shape** — ✅ **split** into `stores` (identity) + `store_hours` (per-day), because ~12 tables FK to a
    store and the flat per-day grid is not unique on `location_id` (§3.3).

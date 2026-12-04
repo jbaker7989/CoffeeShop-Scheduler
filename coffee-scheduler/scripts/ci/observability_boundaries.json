@@ -348,9 +348,11 @@
         "_write_rule_evals|DB|conn.execute|23cdb1ccb903ddb59121": 1,
         "_write_rule_evals|DB|conn.execute|52ca4f898a4b9337ac26": 1,
         "load_snapshot|DB|psycopg.connect|a761f234df8a33df43a9": 1,
+        "load_workday_authority|DB|conn.execute|5e474d5520d71919693b": 1,
         "prepare_session|DB|conn.execute|1d47f68ade5971ee7db7": 1,
         "prepare_session|DB|conn.execute|485a32c527c7ff8d330e": 1,
-        "prepare_session|DB|conn.execute|be6d88d811721899640c": 1
+        "prepare_session|DB|conn.execute|be6d88d811721899640c": 1,
+        "same_employer_locations|DB|conn.execute|cb9e9b8156b9202b8e17": 1
       }
     },
     "compliance/rules_admin.py": {
@@ -414,6 +416,14 @@
       "sites": {
         "introspect|DB|conn.execute|a5645e16bbbf727e3d44": 1,
         "introspect|DB|conn.execute|e0d81cac7c5f1feef6ab": 1
+      }
+    },
+    "db/forecast_preflight.py": {
+      "owner": "Data Platform",
+      "reason": "BUG-062/BUG-083 read-only preflight helper: forces row_security off for the aggregate COUNT queries inside a force_rollback transaction that reverts it on every path; runs as the migration owner on the migration job, not at a request boundary; no row data is read or written.",
+      "sites": {
+        "preflight_findings|DB|cur.execute|7a47e6367a826c4fc2ee": 1,
+        "preflight_findings|DB|cur.execute|900ce6aeefa894f09518": 1
       }
     },
     "db/migrations/env.py": {
@@ -623,10 +633,17 @@
     },
     "db/migrations/versions/0017_cs012_forecast_contract.py": {
       "owner": "Data Platform",
-      "reason": "Existing Alembic schema operations run on the migration job rather than a request boundary.",
+      "reason": "Alembic schema operations run on the migration job rather than a request boundary; BUG-062 adds a bounded lock_timeout and a read-only preflight before the DDL, BUG-083 scopes the row_security change to the preflight via a savepoint, and BUG-085 captures and restores the caller's exact prior lock_timeout so later revisions and a live caller transaction keep the value they had.",
       "sites": {
         "downgrade|DB|op.execute|39bef4ffd36f2784c802": 1,
-        "upgrade|DB|op.execute|48605e9fba05bb56df75": 1
+        "downgrade|DB|op.execute|a0d900f4e000ac3b203a": 1,
+        "downgrade|DB|op.execute|d5c627fbb39a99095289": 1,
+        "upgrade|DB|op.execute|0f3f1201ae018ee228d6": 1,
+        "upgrade|DB|op.execute|48605e9fba05bb56df75": 1,
+        "upgrade|DB|op.execute|766a9b8e642eacf198ca": 1,
+        "upgrade|DB|op.execute|a0d900f4e000ac3b203a": 1,
+        "upgrade|DB|op.execute|d5c627fbb39a99095289": 1,
+        "upgrade|DB|op.execute|fed504917a024f0d1829": 1
       }
     },
     "db/migrations/versions/0018_cs012_forecast_category_guard.py": {
@@ -1108,6 +1125,21 @@
         "downgrade|DB|.execute|bcaae72eccf06a21cd51": 1
       }
     },
+    "db/migrations/versions/0048_cs021e_employer_workday_authority.py": {
+      "owner": "Labor Compliance",
+      "reason": "CS-021e employer/workday authority DDL: table, exclusion constraint, RLS policy, grants and evidence-write trigger run in the Alembic migration job outside the application runtime.",
+      "sites": {
+        "upgrade|DB|op.execute|a8f89a51881d2a233747": 1,
+        "upgrade|DB|op.execute|0cb8ff4570fc7b1f6296": 1,
+        "upgrade|DB|op.execute|f86b2ef273d6cc926153": 1,
+        "upgrade|DB|op.execute|a5da56b01f4b7a73212f": 1,
+        "upgrade|DB|op.execute|d5fb9414437fa0779ed0": 1,
+        "upgrade|DB|op.execute|84608d918fcc1feea463": 1,
+        "upgrade|DB|op.execute|6ac3be5c124b995ad50c": 1,
+        "downgrade|DB|op.execute|2f70c070803b2349ed6b": 1,
+        "downgrade|DB|op.execute|9c2cc6a78fc8efb98a69": 1
+      }
+    },
     "db/partition_migrations.py": {
       "owner": "Data Platform",
       "reason": "Existing database operations in deployment or offline maintenance tooling.",
@@ -1200,6 +1232,21 @@
       "sites": {
         "run|DB|cur.execute|58a70947b8971d3c233d": 1,
         "run|DB|psycopg.connect|755552d84286361ff9c1": 1
+      }
+    },
+    "db/migrations/versions/0049_cs021h_protected_leave_facts.py": {
+      "owner": "Labor Compliance",
+      "reason": "CS-021h protected-leave authority: cause-free table, FORCE-RLS policy, restricted SECURITY DEFINER accessor and grants are created by DDL (op.execute) in the Alembic migration job, outside the application runtime.",
+      "sites": {
+        "upgrade|DB|op.execute|64155c2c74961beec0af": 1,
+        "upgrade|DB|op.execute|351b8b94f3c9105a0395": 1,
+        "upgrade|DB|op.execute|a4ce25b91ca019c48884": 1,
+        "upgrade|DB|op.execute|64de5f30fe0d4b361e92": 1,
+        "upgrade|DB|op.execute|46450a3c06cdc4c2dd05": 1,
+        "upgrade|DB|op.execute|32490a26da11d7d290f3": 1,
+        "upgrade|DB|op.execute|3a812baacc5d2a35717a": 1,
+        "downgrade|DB|op.execute|6e3e96a0203982ab4d82": 1,
+        "downgrade|DB|op.execute|99f5f8765fac30605ab8": 1
       }
     }
   }

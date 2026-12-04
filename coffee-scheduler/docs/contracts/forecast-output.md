@@ -44,7 +44,7 @@ Closed hours are omitted; they are never emitted with null forecast values. Holi
 
 ## Database mapping
 
-Each record maps to `forecasts.tenant_id`, `location_id`, `product_category`, `forecast_hour`, `p70`, `lower`, `upper`, `model_version`, and `taxonomy_version`. Migration `0017_cs012_forecast_contract` makes the eight record columns non-null, adds the interval check, adds tenant-scoped foreign keys for taxonomy version and product category, and creates the unique live-row index on `(tenant_id, location_id, product_category, forecast_hour, model_version)`. Migration `0018_cs012_forecast_category_guard` additionally excludes the `(per transaction overhead)` register row at the database.
+Each record maps to `forecasts.tenant_id`, `location_id`, `product_category`, `forecast_hour`, `p70`, `lower`, `upper`, `model_version`, and `taxonomy_version`. Migration `0017_cs012_forecast_contract` makes the eight record columns non-null, adds the interval check, adds tenant-scoped foreign keys for taxonomy version and product category, and creates the unique live-row index on `(tenant_id, location_id, product_category, forecast_hour, model_version)`. Migration `0018_cs012_forecast_category_guard` additionally excludes the `(per transaction overhead)` register row at the database. To apply `0017` to a populated database, run the read-only preflight and follow the bounded-lock, fail-closed procedure in [`docs/deployment/forecast-migration-0017-runbook.md`](../deployment/forecast-migration-0017-runbook.md) (BUG-062).
 
 ## JSON envelope example
 

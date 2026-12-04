@@ -378,6 +378,7 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 
 ### CS-021e — NY-SPREAD-10H workday grouping, scoped floor, premium identity
 - **Feature:** [F10](./FEATURES.md)/[F19](./FEATURES.md) · **Priority:** P1 · **Size:** M · **Status:** Open · **Owner area:** Labor Compliance (engine + snapshot loading)
+- **Candidate outcome:** Migration 0048 and the publication and claim paths support explicit employer workdays, scoped rates and stable premium identity. PostgreSQL regressions cover effective dates, employer changes and stale quotes. Production activation still requires approved employer workday evidence and verification of the canonical rule.
 - **Dependency:** a defined applicable workday with authoritative spans grouped by employee and workday; basic-minimum-rate selection by jurisdiction/establishment/effective date instead of `max()` of every stored `rate>=` floor; a downstream one-premium-per-workday obligation identity.
 - **Reproduction:** `_read_snapshot` sets `wage_floor = max(...)` of every `rate>=` rule (no date/jurisdiction scope), and spread is not grouped and deduplicated by workday. Tests now cover the exact elapsed-time threshold and DST in both directions.
 - **Acceptance tests:** exactly 10h vs one second over; split shifts incl. unpaid gaps; fall/spring DST; midnight/week boundary; stale/future/foreign rate rows ignored; ambiguous/missing floor fails closed; duplicate evaluation idempotent; employee serving two sites.
@@ -396,6 +397,7 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 
 ### CS-021h — NYC-ESSTA-NO-REPLACE trusted runtime protected-leave producer
 - **Feature:** [F14](./FEATURES.md)/[F19](./FEATURES.md) · **Priority:** P1 · **Size:** M · **Status:** Open · **Owner area:** Staff-comms / call-out workflow (producer) + Labor Compliance (contract)
+- **Candidate outcome:** Migration 0049 supplies a restricted classification relation and the service guard enforces the rule against trusted test facts. The production authority and the CS-018 call-out action that would use this guard are pending.
 - **Dependency:** a runtime path that derives `Proposal.protected_leave` (and `requires_employee_to_find_cover`) from **canonical leave/call-out records**, not from attacker-controllable request input — the AGENTS trust-boundary rule forbids request-selected authority. The engine contract and fail-closed behavior are already done; only the trusted producer + its integration regression are missing.
 - **Reproduction:** `grep -rn "protected_leave" --include=*.py` shows the field is set only in tests; no production caller supplies it, so the safe/prenatal-leave protection never fires at runtime. (The legacy `call_out_reason=="sick"` path also has no production producer deriving a trusted sick flag.)
 - **Acceptance tests (incl. an integration regression):** the call-out/leave producer sets `protected_leave` from a canonical leave record; a spoofed request value cannot set it; required-cover on a canonical protected leave FAILs end to end; an ordinary change PASSes; unknown/contradictory canonical facts fail closed; the leave cause never appears in outputs, logs, prompts or fixtures. **Promotion of `NYC-ESSTA-NO-REPLACE` to `VERIFIED` is gated on this story.**
@@ -2758,7 +2760,8 @@ closing regression evidence.
   - A regression test tagged `spec: F8.ac5` covers a store with differing weekday hours and a non-zero open-minute boundary.
 
 ### BUG-062 — F8/CS-012: migration `0017` forecast hardening assumes an empty `forecasts` table
-- **Feature:** [F8](./FEATURES.md) (CS-012) · **Priority:** P2 · **Size:** S · **Status:** 🐞 Open · **Type:** Operational safety · **Found:** 2026-11-21 (Claude review of CS-012)
+- **Feature:** [F8](./FEATURES.md) (CS-012) · **Priority:** P2 · **Size:** S · **Status:** ✅ Fixed in candidate · **Type:** Operational safety · **Found:** 2026-11-21 (Claude review of CS-012)
+- **Candidate outcome:** The counts-only preflight checks populated data before DDL. The migration bounds lock acquisition, preserves caller settings and rolls back atomically on failure. The [operator runbook](./docs/deployment/forecast-migration-0017-runbook.md) explains the maintenance window and corrective action. Independent PostgreSQL 16 verification passed 16 forecast migration tests and 8 reversibility tests.
 - **Description:** `0017` applies `SET NOT NULL`, a CHECK, two FKs and a unique index directly to `forecasts`. This is safe now because no producer writes forecasts yet, but once CS-014/F9 (or a loaded environment) has rows, the migration will either fail outright (a null, an out-of-range interval, an unknown category/version, or a duplicate live key) or lock the table while validating. There is no pre-check, backfill, or `NOT VALID … VALIDATE CONSTRAINT` staging.
 - **Story:** As an operator migrating a populated database, I want the forecast-hardening migration to apply without a long lock or a hard failure on existing data, so enabling the contract does not require downtime or manual cleanup.
 - **Acceptance criteria:**
@@ -3089,3 +3092,76 @@ closing regression evidence.
   - Add an n8n (or equivalent) schedule that calls `POST /attendance/evaluate-no-shows` every few minutes per active tenant, within the manager auth boundary.
   - Idempotency is already guaranteed by the `shift_cover_requests` partial-unique emit, so repeated runs are safe; no code change to the evaluator is expected.
   - Document the cadence and the grace-window config, and add a smoke test that two back-to-back scheduled runs produce exactly one open request per no-show.
+
+### BUG-081 — CS-021h rejects valid leave intervals during the fall DST transition
+- **Feature:** [F19](./FEATURES.md) · **Priority:** P2 · **Size:** XS · **Status:** ✅ Fixed in candidate · **Type:** Date/time correctness · **Found:** 2026-12-03, Codex review of the CS-021h candidate
+- **Reproduction:** Call the trusted leave reader with America/New_York start November 7, 2027 at 01:45 with `fold=0` and end 01:15 with `fold=1`. The end is 30 minutes after the start in UTC. The candidate raises `ValueError` before querying the authority because it compares local clock readings that share one timezone object.
+- **Impact:** A valid overnight leave or coverage action can be rejected during the repeated hour instead of receiving a scoped compliance decision.
+- **Acceptance criteria:**
+  - Normalize aware interval endpoints to absolute time before ordering, overlap and coverage checks.
+  - The repeated-hour interval resolves against the correct canonical facts through PostgreSQL and the guard.
+  - Truly reversed, zero-length and naive intervals still fail validation.
+
+### BUG-082 — Forecast migration preflight can report clean under tenant-scoped RLS
+- **Feature:** [F8](./FEATURES.md) · **Priority:** P2 · **Size:** XS · **Status:** ✅ Fixed in candidate · **Type:** Migration diagnostics · **Found:** 2026-12-03, Codex review of the BUG-062 candidate
+- **Reproduction:** On PostgreSQL 16 at revision 0016, insert a forecast for tenant B with the eight required columns NULL. Run the preflight as the migration owner and as `app_ro` scoped to tenant A. The owner sees eight findings while the tenant-scoped caller silently sees zero.
+- **Impact:** An operator can mistake a filtered report for a clean database and encounter an avoidable failure in the maintenance window.
+- **Acceptance criteria:**
+  - The preflight rejects a caller that cannot see every forecast row and both referenced tables, including rows hidden by RLS.
+  - A privileged caller sees correct counts, including constraint violations on soft-deleted forecasts. Tests show that soft deletion exempts only the live unique index.
+  - Insufficient-visibility errors contain no tenant or forecast data, and the operator runbook documents the role requirement and correction path.
+
+### BUG-083 — Forecast preflight changes row security in its caller's transaction
+- **Feature:** [F8](./FEATURES.md) · **Priority:** P2 · **Size:** XS · **Status:** ✅ Fixed in candidate · **Type:** Transaction isolation · **Found:** 2026-12-03, Codex review of the BUG-082 fix
+- **Reproduction:** On PostgreSQL 16, run `SHOW row_security` within a normal psycopg connection to start a transaction, then call `preflight_findings(conn)` and run `SHOW row_security` again. It changes from `on` to `off` because releasing a nested savepoint preserves the setting until the outer transaction ends.
+- **Impact:** Subsequent statements in the same transaction run under different RLS behavior. A scoped statement may fail after the caller switches role.
+- **Acceptance criteria:**
+  - Preserve the caller's exact prior value and unrelated work after a clean preflight or a refusal, including in an existing transaction. A caller with an idle connection remains idle.
+  - The migration's preflight does not change the setting seen by later revisions in the same transaction.
+  - The BUG-082 false-clean PostgreSQL regression continues to pass.
+
+### BUG-084 — Workday employer scoping removes cross-store conflict input from publication
+- **Feature:** [F74](./FEATURES.md) and [F19](./FEATURES.md) · **Priority:** P1 · **Size:** S · **Status:** ✅ Fixed in candidate · **Type:** Scheduling correctness · **Found:** 2026-12-03, Codex review of the CS-021e candidate
+- **Reproduction:** In PostgreSQL 16, give the same employee a draft shift at one store and an overlapping published shift at another. The publication preflight reports overlap. Register the stores under different employers in the workday authority. The current candidate loses the overlap and minor-hours findings and instead refuses evaluation because it finds two unscoped employer rows.
+- **Impact:** Employer filtering intended for a spread premium removes information from unrelated assignment checks. Resolving the employer ambiguity alone would risk allowing an overlapping assignment. The current candidate also cannot evaluate an otherwise valid publication in a supported multi-employer tenant.
+- **Acceptance criteria:**
+  - Preserve the full relevant assignment set for overlap and other independent policies. Use a separate employer-scoped span set for the spread premium.
+  - Resolve the employer from the target store and effective workday for employer-specific policy. A valid multi-employer publication must not fail because unrelated employer rows exist.
+  - Prove across real publication preflight and publish that an overlapping shift remains blocked, and that a compatible non-overlapping shift at a different employer does not inflate the target spread premium.
+
+### BUG-085 — Migration 0017 overrides the caller's lock timeout
+- **Feature:** [F43](./FEATURES.md) and [F8](./FEATURES.md) · **Priority:** P2 · **Size:** XS · **Status:** ✅ Fixed in candidate · **Type:** Migration isolation · **Found:** 2026-12-03, Codex review of the BUG-083 fix
+- **Reproduction:** On PostgreSQL 16 at revision 0016, set `SET LOCAL lock_timeout = '2s'` in a transaction and run migration 0017 through Alembic Operations. Upgrade leaves `lock_timeout=0`; downgrade leaves `lock_timeout=5s`.
+- **Impact:** Later migration statements in the same transaction can wait indefinitely or abort earlier than the operator configured.
+- **Acceptance criteria:**
+  - Upgrade and downgrade restore the exact prior lock timeout after success while preserving the transaction and DDL.
+  - The metadata lock remains bounded during both directions, and a failed migration is still atomic and safely retryable.
+  - Disposable PostgreSQL verifies a non-default caller value in both directions.
+
+### BUG-086 — Spread pricing and quote identity ignore the configured workday boundary
+- **Feature:** [F19](./FEATURES.md) and [F74](./FEATURES.md) · **Priority:** P1 · **Size:** S · **Status:** ✅ Fixed in candidate · **Type:** Premium correctness · **Found:** 2026-12-03, Codex review of the CS-021e candidate
+- **Reproduction:** Configure a 04:00 New York workday boundary. A 03:00 shift on November 18 is in the November 17 workday, but the quote identity names November 18. The evaluator combines a 00:00–03:00 shift with an 08:00–12:00 shift that same civil day and quotes a 12-hour spread, even though the configured boundary separates the shifts.
+- **Impact:** The model can assign premiums to the wrong workday, price unrelated shifts together, or miss that a same-amount quote has stale workday or rate evidence.
+- **Acceptance criteria:**
+  - The scoped evaluator and quote use the same employer, effective configuration, workday identity and real interval bounds. Pricing is anchored to the authoritative workday date.
+  - The verified path refuses ambiguous authority and unsupported cross-boundary cases with an explicit compliance outcome. The current unverified legacy behavior stays covered.
+  - Repricing catches a material effective-boundary, applicable-rate or scoped assignment change even when the premium amount remains equal. Quote approval and dedup use the same trusted workday.
+  - A real PostgreSQL publication and CS-079 regression proves the non-midnight scenario. Include a UTC/local date difference, both DST transitions and a change of authority during a schedule week.
+
+### BUG-087 — Publication can reuse the first employer's compliance policy after an ownership change
+- **Feature:** [F74](./FEATURES.md) and [F19](./FEATURES.md) · **Priority:** P1 · **Size:** S · **Status:** ✅ Fixed in candidate · **Type:** Scheduling correctness · **Found:** 2026-12-03, Codex review of the BUG-086 candidate
+- **Reproduction:** In disposable PostgreSQL 16, give one employee two shifts at one store around a mid-week employer change. The first employer has `fww_covered=false`; the second has `fww_covered=true` and an applicable synthetic hard rule. Preflight returns no issues with both shifts in the draft. Removing the first shift makes the same second shift fail the hard rule.
+- **Impact:** A later assignment can bypass employer-specific compliance checks because the cache key is the employee alone.
+- **Acceptance criteria:**
+  - Each assignment's snapshot uses the effective employer and policy independent of evaluation order, including preflight, publication and claim eligibility.
+  - Real PostgreSQL tests reproduce the ownership change with both employer flag values and prove the blocked publication remains a draft.
+  - Retain cross-employer overlap detection and apply employer scoping only to policies that use it.
+
+### BUG-088 — Spread rule effective dates use the civil date instead of the workday date
+- **Feature:** [F19](./FEATURES.md) · **Priority:** P1 · **Size:** S · **Status:** ✅ Fixed in candidate · **Type:** Premium correctness · **Found:** 2026-12-03, Codex review of the CS-021e candidate
+- **Reproduction:** With a 04:00 New York workday boundary, evaluate a November 18 02:00–03:00 assignment and a same-employer November 17 14:00–16:00 assignment. Both are in the November 17 workday and the span is 13 hours. A spread rule effective through November 17 is skipped because applicability uses the November 18 civil date.
+- **Impact:** A spread obligation can be silently omitted or charged under a policy that is outside the effective window for the applicable workday.
+- **Acceptance criteria:**
+  - Spread rule selection, rate selection, previous obligation and quote use a consistent authoritative workday date. Unrelated policy dates remain unchanged.
+  - Verify exclusive effective end and inclusive effective start with an overnight workday and a same-employer assignment in another store.
+  - Cover the same case in the PostgreSQL-backed publication and employee claim paths without activating the canonical demo rule.
