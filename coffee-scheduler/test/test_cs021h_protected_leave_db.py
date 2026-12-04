@@ -166,21 +166,29 @@ class ProtectedLeaveDatabaseTests(unittest.TestCase):
         with self.assertRaises(SelfCoverForbidden):
             self._guard()
 
-    # spec: F19.ac11 — overlapping versions are ambiguous even with approval metadata.
-    def test_overlapping_active_versions_deny_required_cover(self):
-        self._fact(1003, "ordinary", SHIFT_START, SHIFT_END)
+    # spec: F19.ac11 — a shift that spans rule versions needs a single approved scope.
+    def test_shift_spanning_rule_versions_denies_required_cover(self):
+        start = SHIFT_START.replace(hour=23)
+        end = start + timedelta(hours=6)
+        self._fact(1003, "ordinary", start, end)
+        self.conn.execute("""
+            UPDATE labor_rules SET effective_to = '2027-06-08' WHERE tenant_id = %s
+        """, (self.tenant,))
         self.conn.execute("""
             INSERT INTO labor_rules (
                 tenant_id, rule_id, jurisdiction, enforcement, metric, effective_from,
                 verification_status, verified_on, source_citation, source_url
             )
-            SELECT tenant_id, rule_id, jurisdiction, enforcement, metric, '2026-01-01',
+            SELECT tenant_id, rule_id, jurisdiction, enforcement, metric, '2027-06-08',
                    verification_status, verified_on, source_citation, source_url
             FROM labor_rules WHERE tenant_id = %s
         """, (self.tenant,))
         self.as_rw()
         with self.assertRaises(SelfCoverForbidden):
-            self._guard()
+            guard_self_cover(
+                self.conn, tenant_id=self.tenant, location_id=5, employee_id=1003, role="Barista",
+                shift_start=start, shift_end=end, requires_self_cover=True,
+            )
 
     # spec: F19.ac12 — the action's tenant must match its database scope.
     def test_guard_rejects_mismatched_authorized_tenant(self):
