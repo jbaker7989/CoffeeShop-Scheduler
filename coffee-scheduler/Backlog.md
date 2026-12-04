@@ -349,7 +349,7 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
   - Per rule: open the cited statute/regulation, confirm values, set `verification_status` + `verified_on`, fix any non-resolving `source_url`. **Promote only when the encoded meaning is both source-supported AND fully/correctly engine-evaluable** (no invented statutory interpretation of ambiguous edges).
   - Done so far: **`NY-MEAL-EVENING`** promoted (s162(3); contiguous/clipped/exact-second/DST-safe meal windows) — the only promotion. **`NYC-ESSTA-NO-REPLACE`** engine work round 3: generalized from `call_out_reason=='sick'` to a typed cause-free `Proposal.protected_leave` (appended last; strict bool validation), and now **fails closed (raises)** when cover is required with unknown/contradictory applicability instead of silently skipping — but **stays VERIFY** because no trusted runtime producer supplies the fact ([[CS-021h]]). **`NYC-FWW-CLOPEN`** consent-waiver guard: canonical `waivable_by_consent=FALSE` **and** the engine treats only `NYC-FWW-CLOPEN` as non-waivable-by-consent (invariant to a stale field); consent can no longer flip the FAIL to a waived PASS — this is **not** a priced-premium claim (premium unpriced, [[CS-021g]]). Bounded `labor_rule_templates` upgrade now covers **both** NY-MEAL-EVENING promotion and the NYC-FWW-CLOPEN waiver flip (`--cs021-template-upgrade`) + disposable-DB tests.
   - Open rows now tracked as actionable stories: [[CS-021a]] (`NY-CALLIN-HOSP`), [[CS-021b]] (`NYC-FWW-CHANGE-PREMIUM`), [[CS-021c]] (`FED-MINOR-1415-OCCUPATION`), [[CS-021d]] (`NYC-FPC-COVERAGE`), [[CS-021e]] (`NY-SPREAD-10H`), [[CS-021f]] (`NY-MEAL-EARLY-LATE-START`), [[CS-021g]] (`NYC-FWW-CLOPEN` $100 premium), [[CS-021h]] (`NYC-ESSTA-NO-REPLACE` trusted runtime producer). Each has repro, owner area, dependency and acceptance tests below.
-  - Gates CS-013c and any demo claiming legal accuracy. Required CS-022 CI activation awaits integrated verification.
+  - Gates CS-013c and any demo claiming legal accuracy. The CS-022 gate applies to canonical LAW coverage.
 
 ### CS-021a — NY-CALLIN-HOSP multi-shift call-in pay with split attendance/basic-min rate
 - **Feature:** [F10](./FEATURES.md)/[F19](./FEATURES.md) · **Priority:** P1 · **Size:** M · **Status:** Open · **Owner area:** Labor Compliance (engine) + Scheduler/Payroll (input contract)
@@ -403,15 +403,15 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 
 ### CS-022 — Coverage↔Law reconciliation CI check
 - **Feature:** [F26](./FEATURES.md) · **Priority:** P1 · **Size:** XS
-- **Status:** In progress · canonical gate green on fresh and upgraded disposable databases
+- **Status:** ✅ Done (2026-12-04) · GitHub requires the canonical check on pull requests to main
 - **Developer:** Unassigned · **Started:** — · **Duration:** ~0.5d (est.)
 - **Description:** Automated guard that the assumption-vs-law boundary stays clean (companion to CS-013c).
 - **Detailed specifications:**
   - CI/pre-commit test: any `Coverage_Rules` row marked `LAW` whose legal rule isn't `VERIFIED` fails (depends on CS-021).
   - Flag effective-date conflicts between a coverage constraint and its legal rule.
   - The `maven-demo` candidate reconciles the approved exact NYC supervision rule with the coverage window beginning 2026-01-01 inclusive.
-  - The manual workflow applies migrations, loads the canonical seed, runs the F26 contract tests, and reports the canonical gate's actual exit code. See the [development and test plan](./docs/plans/CS-022-development-and-test-plan.md).
-  - Required CI activation awaits the combined regression run. The on-demand workflow remains the candidate gate.
+  - The workflow applies migrations, loads the canonical seed, runs the F26 contract tests, and reports the canonical gate's actual exit code. See the [development and test plan](./docs/plans/CS-022-development-and-test-plan.md).
+  - GitHub enforces the [canonical check ruleset](https://github.com/jbaker7989/CoffeeShop-Scheduler/rules/28789552). Fresh and populated PostgreSQL runs passed. The [negative check](https://github.com/jbaker7989/CoffeeShop-Scheduler/actions/runs/47436028252/job/145401283910) rejected unverified canonical coverage.
 
 ---
 
@@ -2486,8 +2486,8 @@ closing regression evidence.
 | CS-021e | F10/F19 | P1 | M | `NY-SPREAD-10H` — workday grouping, scoped basic-min floor, one-premium-per-workday identity. Needs DB workday model. |
 | CS-021f | F19 | P1 | S | `NY-MEAL-EARLY-LATE-START` — confirm §162(4) "midway" latitude from LS443 or keep labeled bounded interpretation. |
 | CS-021g | F10/F19 | P1 | M | `NYC-FWW-CLOPEN` — price the $100 clopening premium with a stable pair identity + pair-worked evidence. |
-| CS-021h | F14/F19 | P1 | M | ◑ Producer + 17 tests delivered against a disposable `leave_events` fixture (RLS, spoof-proof, cause-free, fail-closed, end-to-end ESSTA FAIL/PASS); activation + ESSTA promotion gated on the approved F14/CS-018 leave source. |
-| CS-022 | F26 | P1 | XS | In progress — fresh and upgraded canonical gates passed locally. Required CI activation awaits combined validation. |
+| CS-021h | F14/F19 | P1 | M | `NYC-ESSTA-NO-REPLACE` — trusted runtime producer that derives `protected_leave` from canonical leave records (not request), + integration regression. Gates ESSTA promotion. |
+| CS-022 | F26 | P1 | XS | ✅ Done — required Coverage-law canonical check on main. |
 | CS-023 | F27 | P2 | M | Not started |
 | CS-024 | F28 | P2 | S | Not started |
 | CS-025 | F17 | P3 | S | Not started |

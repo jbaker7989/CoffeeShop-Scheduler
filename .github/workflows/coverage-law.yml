@@ -1,6 +1,6 @@
 name: Coverage-Law gate (CS-022)
 
-# F26/CS-022 — on-demand coverage↔law reconciliation against the canonical seed.
+# F26/CS-022 — coverage↔law reconciliation against the canonical seed.
 #
 # This workflow provisions a disposable PostgreSQL 16 service, applies the
 # Alembic migrations, imports the canonical `maven-demo` workbook, seeds the
@@ -8,14 +8,11 @@ name: Coverage-Law gate (CS-022)
 # (`python -m compliance.coverage_law_gate`). The gate's exit code is the job's
 # result: 0 pass, 1 reconciliation findings, 2 setup error — nonzero fails the
 # job (F26.ac10). Nothing here suppresses or masks that exit.
-#
-# It is manual-only (workflow_dispatch) while CS-021 approval is pending and the
-# canonical seed still carries a known finding (an unverified NYC-FPC-COVERAGE
-# rule and a pre-2026-01-01 date gap). Do NOT add pull_request/push triggers or
-# register this job in branch protection until an unchanged canonical run passes
-# with approved evidence (F26 required-activation gate).
 
 on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
   workflow_dispatch:
 
 concurrency:
@@ -38,7 +35,7 @@ defaults:
 
 jobs:
   coverage-law-canonical:
-    name: Coverage-law canonical check (manual, not a merge gate)
+    name: Coverage-law canonical check
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -85,7 +82,7 @@ jobs:
       - name: Run F26 contract tests (before the canonical check)
         # Focused contracts run first so a failing canonical gate cannot hide a
         # broken contract. Pure gate contracts, the live RLS/identity contracts,
-        # and the on-demand workflow contract (F26.ac10).
+        # and the workflow contract (F26.ac10).
         run: python -m unittest discover -s test -p 'test_cs022_*.py' -v
 
       - name: Run the real coverage-law gate on the canonical seed
