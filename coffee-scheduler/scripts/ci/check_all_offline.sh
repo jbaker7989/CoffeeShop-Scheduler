@@ -42,6 +42,10 @@ run_gate "Spec lint" python3 scripts/ci/spec_lint.py
 run_gate "Review checklist (changed files)" python3 scripts/ci/review_checklist.py --base "$BASE"
 run_gate "CS-041 boundary contracts" env NO_PROXY='*' python3 -m unittest discover -s test -p 'test_cs041_observability.py'
 run_gate "CS-041 observability call sites" python3 scripts/ci/check_observability.py
+# BUG-019: every test module must run its tests as a script. This guard lives in the DB "Test
+# suite" job in ci.yml, but the entrypoint check reads files only (no DB), so mirror it here to
+# catch a missing `if __name__ == "__main__":` block before a push instead of in CI.
+run_gate "Test harness entrypoints (BUG-019)" env NO_PROXY='*' python3 -m unittest discover -s test -p 'test_bug019_test_harness_runnable.py' -k test_every_test_module_has_a_main_entrypoint
 
 # Lint: additions only, held to ruff.toml (matches ci.yml's ratchet-on-added-files).
 printf '\n=== Lint (new files) ===\n'

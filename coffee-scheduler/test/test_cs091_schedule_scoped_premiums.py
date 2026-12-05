@@ -258,3 +258,7 @@ def test_seven_consecutive_pairs_have_linear_cost_terms_and_build_within_cs092_b
     # CS-092 reports 3.4 seconds for its week build (Backlog.md).
     assert monotonic() - started < 3.4
     assert len(_coefficients(model)) == 7 * len(inputs.employees)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__]))
