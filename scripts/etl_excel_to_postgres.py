@@ -445,18 +445,19 @@ def read_weather_snapshot(data_dir=DEFAULT_DATA):
     return snapshot
 
 
-def present_count(cur, table, stage, tenant_id):
+def present_count(cur, table, stage):
     """Rows of `stage` (this run's window) that now exist in the target table.
 
-    Unlike the whole-snapshot path this never compares against the target total, so
-    accumulated prior weeks neither trip an anomaly nor get pruned (BUG-099).
+    The natural-key join already carries `tenant_id` for the tenant-scoped weather
+    tables (and `weather_codes` is global), so no extra tenant filter is needed — and
+    the outer query only has `s` in scope. Unlike the whole-snapshot path this never
+    compares against the target total, so accumulated prior weeks are neither flagged
+    as an anomaly nor pruned (BUG-099).
     """
     keys = KEYS[table]
     joins = " AND ".join(f"s.{ident(k)}=t.{ident(k)}" for k in keys)
-    scope = "TRUE" if table == "weather_codes" else "t.tenant_id=%s"
-    params = () if table == "weather_codes" else (tenant_id,)
-    sql = f"SELECT count(*) FROM {ident(stage)} s WHERE {scope} AND EXISTS (SELECT 1 FROM {ident(table)} t WHERE {joins})"
-    return cur.execute(sql, params).fetchone()[0]
+    sql = f"SELECT count(*) FROM {ident(stage)} s WHERE EXISTS (SELECT 1 FROM {ident(table)} t WHERE {joins})"
+    return cur.execute(sql).fetchone()[0]
 
 
 def load_weather_increment(database_url, tenant_slug, data_dir=DEFAULT_DATA, dry_run=False):
@@ -482,7 +483,7 @@ def load_weather_increment(database_url, tenant_slug, data_dir=DEFAULT_DATA, dry
             stages[table] = copy_stage(cur, table, snapshot.tables[table])
             upsert(cur, table, *stages[table])
         # Verify every window row landed; never prune, never assert target==source totals.
-        present = {table: present_count(cur, table, stages[table][0], tenant_id) for table in stages}
+        present = {table: present_count(cur, table, stages[table][0]) for table in stages}
         anomalies = [f"{t}: source={source_counts[t]} present={present[t]}" for t in present if present[t] != source_counts[t]]
         if anomalies:
             raise ETLValidationError("; ".join(anomalies))
