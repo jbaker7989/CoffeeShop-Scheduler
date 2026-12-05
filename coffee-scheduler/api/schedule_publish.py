@@ -41,7 +41,10 @@ def check_assignments(
 
     for employee, assignments in by_employee.items():
         outside = other_shifts.get(employee, ()) if other_shifts is not None else ()
-        spans = [*outside, *(engine.ShiftSpan(r["start_at"], r["end_at"], location_id=location) for r in assignments)]
+        spans = [*outside, *(
+            engine.ShiftSpan(r["start_at"], r["end_at"], location_id=location, worked=False)
+            for r in assignments
+        )]
         latest_end = None
         for row in sorted(assignments, key=lambda item: item["start_at"]):
             start, end = row["start_at"], row["end_at"]
@@ -282,7 +285,9 @@ def _check(conn, tenant_id, target, rows, now, **options):
     ):
         if start is None or end is None or end.astimezone(UTC) <= start.astimezone(UTC):
             raise PublicationError(409, "An employee has an invalid shift in another published store schedule.")
-        other_shifts[employee].append(engine.ShiftSpan(start.astimezone(UTC), end.astimezone(UTC), location_id=loc))
+        other_shifts[employee].append(
+            engine.ShiftSpan(start.astimezone(UTC), end.astimezone(UTC), location_id=loc, worked=False)
+        )
     site_issues = site_supervision.issues_for_week(
         conn, tenant_id, target["location_id"], target["week_start"], zone, rows,
     )

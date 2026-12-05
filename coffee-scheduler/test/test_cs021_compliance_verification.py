@@ -349,8 +349,8 @@ class EsstaProtectedLeave(unittest.TestCase):
 class ClopenConsentGuard(unittest.TestCase):
     """spec: F19.ac8 — a generic consent waiver cannot flip a clopening FAIL to a waived PASS.
 
-    The engine does not yet PRICE the $100 premium (CS-021g), so this does not claim consent cannot
-    remove a premium; it keeps the obligation visible as a FAIL rather than letting consent waive it.
+    These proposals supply a prior span and a scheduled opening. The worked-pair premium
+    is covered separately by F19.ac16.
     """
 
     def _rule(self, *, waivable):

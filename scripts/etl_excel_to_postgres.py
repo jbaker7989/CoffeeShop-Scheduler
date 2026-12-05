@@ -8,6 +8,7 @@ import re
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 
 import pandas as pd
@@ -266,6 +267,11 @@ def read_snapshot(data_dir=DEFAULT_DATA, include_pii=False, tenant_slug=CANONICA
                 detail = r["waiver_doc_required"]
                 r["waiver_doc_required"] = detail.strip().lower() not in {"", "no", "false", "n/a"}
                 r["notes"] = f"{r.get('notes') or ''} waiver_doc_detail={detail}".strip()
+            if table == "labor_rules" and r.get("premium_amount_usd") is not None:
+                amount = r["premium_amount_usd"]
+                if type(amount) not in (int, float, Decimal):
+                    raise ETLValidationError(f"{r['rule_id']} premium_amount_usd must be a numeric cell")
+                r["premium_amount_usd"] = Decimal(str(amount))
         t[table] = with_tenant(source)
     # The demo-approved FPC verification must not leak into a non-demo tenant's labor_rules (the coverage
     # window and global template are already guarded elsewhere); strip it for the exact default row only.
