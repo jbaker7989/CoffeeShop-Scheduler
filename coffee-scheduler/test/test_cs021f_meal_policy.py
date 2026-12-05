@@ -63,6 +63,17 @@ def test_overnight_start_window(offset, expected):
     assert not outcome.claims_legal_accuracy
 
 
+# spec: F19.ac22 — rounding an exact half-microsecond midpoint cannot widen the window.
+def test_overnight_window_does_not_round_a_fractional_midpoint():
+    end = local(2, day=11) + timedelta(microseconds=1)
+    early = local(21)
+    just_inside = early + timedelta(microseconds=1)
+    assert verdict(check(local(18), end, (early, early + timedelta(minutes=45))), OVERNIGHT) == "FAIL"
+    assert verdict(check(
+        local(18), end, (just_inside, just_inside + timedelta(minutes=45)),
+    ), OVERNIGHT) == "PASS"
+
+
 # spec: F19.ac22 — split, short, and out-of-shift meals cannot satisfy the policy.
 @pytest.mark.parametrize("meals", [
     ((local(21), local(21, 44, second=59)),),
