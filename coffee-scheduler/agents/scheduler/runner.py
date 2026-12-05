@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date
@@ -132,8 +132,22 @@ def decode_shifts(
     """Purely turn chosen model assignments into sorted, reviewable shifts."""
     employees = {employee.employee_id: employee for employee in inputs.employees}
     stores = {store.location_id for store in inputs.stores}
+    assignments = set(result.assignments)
+    scoped_cents: Counter[tuple[int, int]] = Counter()
+    scoped_rule_ids: dict[tuple[int, int], set[str]] = defaultdict(set)
+    for quote in model.premium_quotes:
+        if quote.scope == "change" and inputs.posted_schedule is None:
+            continue
+        if quote.scope == "pair" and quote.consent_required and (quote.rule_id, quote.identity) not in inputs.premium_consents:
+            continue
+        if assignments.issuperset(quote.identity):
+            # Attribute the obligation once, at the same anchor used for pricing.
+            anchor = quote.identity[0]
+            scoped_cents[anchor] += quote.amount_cents
+            scoped_rule_ids[anchor].add(quote.rule_id)
     decoded: list[ScheduledShift] = []
     for employee_id, slot_index in sorted(result.assignments):
+        key = (employee_id, slot_index)
         employee = employees.get(employee_id)
         if employee is None:
             raise RunnerError(f"employee {employee_id}: absent from SolverInputs during decode")
@@ -158,10 +172,12 @@ def decode_shifts(
                     description=f"employee {employee.employee_id} decoded labour cost",
                 ),
                 premium_cents=_cents(
-                    model.premiums.get((employee.employee_id, slot_index), Decimal()),
+                    model.premiums.get(key, Decimal()),
                     description=f"employee {employee.employee_id} decoded premium",
-                ),
-                premium_rule_ids=tuple(sorted(rule_id for rule_id, _amount in verdict.premiums)),
+                ) + scoped_cents[key],
+                premium_rule_ids=tuple(sorted(
+                    [rule_id for rule_id, _amount in verdict.premiums] + list(scoped_rule_ids.get(key, ()))
+                )),
             )
         )
     return tuple(sorted(decoded, key=lambda shift: (shift.location_id, shift.day, shift.start_hour, shift.employee_id)))
