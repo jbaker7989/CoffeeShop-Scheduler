@@ -42,6 +42,7 @@ from compliance.engine import (
 )
 from compliance.supervision import Interval
 from contracts.forecast import CANONICAL_TZ
+from contracts.premium import PremiumQuote
 
 GROUPS = (
     "legality", "coverage_min_crew", "coverage_key_holder", "coverage_fpc", "coverage_peak_skill",
@@ -75,6 +76,10 @@ class SchedulingModel:
     premiums: dict[tuple[int, int], Decimal]
     full_weeks: tuple[tuple[int, int], ...]
     skipped_minimums: tuple[tuple[int, tuple[int, int]], ...]
+    # CS-091 shared contract: schedule/crew-scoped premium obligations priced in the
+    # objective (clopening pairs, FWW schedule changes). Default empty keeps the model and
+    # objective byte-identical until a producer emits quotes.
+    premium_quotes: tuple[PremiumQuote, ...] = ()
 
 
 def _slot_start(slot: ShiftSlot) -> datetime:
