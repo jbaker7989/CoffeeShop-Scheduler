@@ -21,6 +21,7 @@ Re-running is a byte-for-byte no-op.
 from __future__ import annotations
 
 import argparse
+import json
 from datetime import date
 from pathlib import Path
 
@@ -119,10 +120,17 @@ BLOCKERS = {
     },
     "NYC-FWW-CHANGE-PREMIUM": {
         "url": None,
+        "value_text": json.dumps({
+            "<14d": {"added": 10, "no_impact": 10, "reduced": 20},
+            "<7d": {"added": 15, "no_impact": 15, "reduced": 45},
+            "<24h": {"added": 15, "no_impact": 15, "reduced": 75},
+        }, separators=(",", ":")),
+        "waivable_by_consent": False,
+        "waiver_doc_required": False,
         "note": (
-            "BLOCKER (CS-021): metric=premium_amount/USD is an unstructured tier string ($10-$75 by notice "
-            "window and change type) that the engine refuses to score (NYC Admin Code 20-1222). Split into one "
-            "structured row per tier with a modeled amount before verifying. Stays VERIFY."
+            "CS-021b: value_text carries the DCWP 3x3 schedule-change tier matrix in whole USD per change "
+            "(NYC Admin Code 20-1222). Engine coverage uses injected schedule-change records. "
+            "The posted-schedule baseline depends on CS-078 and CS-018/CS-079. Stays VERIFY."
         ),
     },
     "NYC-FWW-CLOPEN": {
@@ -162,7 +170,7 @@ def apply(workbook: Path) -> int:
     header = [cell.value for cell in next(sheet.iter_rows(min_row=1, max_row=1))]
     col = {name: header.index(name) + 1 for name in (
         "rule_id", "verification_status", "verified_on", "source_url", "notes", "waivable_by_consent",
-        "metric", "source_citation",
+        "metric", "source_citation", "value_text", "waiver_doc_required",
     )}
 
     changed = 0
@@ -191,8 +199,9 @@ def apply(workbook: Path) -> int:
             changed += _set(sheet, row, col["notes"], spec["note"])
             if spec["url"] is not None:
                 changed += _set(sheet, row, col["source_url"], spec["url"])
-            if "waivable_by_consent" in spec:
-                changed += _set(sheet, row, col["waivable_by_consent"], spec["waivable_by_consent"])
+            for name in ("waivable_by_consent", "waiver_doc_required", "value_text"):
+                if name in spec:
+                    changed += _set(sheet, row, col[name], spec[name])
 
     missing = (set(PROMOTE) | set(BLOCKERS)) - seen
     if missing:
