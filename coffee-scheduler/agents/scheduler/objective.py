@@ -86,6 +86,26 @@ def _cents(value: Decimal, *, description: str) -> int:
     return int((value * _CENTS).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
+def schedule_scoped_premium_parts(
+    model: SchedulingModel, targets: Mapping[int, CostTargetInput]
+) -> list[Any]:
+    """Price schedule/crew-scoped ``PremiumQuote`` obligations into objective terms.
+
+    Phase 0 seam (CS-091 shared contract): with no quotes the objective is byte-identical to
+    today. CS-091 implements the per-scope CP-SAT construction here — e.g. a ``pair``-scoped
+    clopening indicator ``>= assign(closeD) + assign(openD+1) - 1`` priced at
+    ``penalty * amount_cents``. Until then the pass **fails closed** rather than silently
+    dropping any premium a producer emits: a priced obligation is never discarded unpriced.
+    """
+    parts: list[Any] = []
+    for quote in model.premium_quotes:
+        raise ObjectiveError(
+            f"schedule-scoped premium {quote.rule_id!r} (scope {quote.scope!r}) has no "
+            "objective pricing yet — implemented by CS-091"
+        )
+    return parts
+
+
 def revenue_priors(conn, history_feature_version: str) -> dict[tuple[int, str], Decimal]:
     """Load observed training revenue-per-item priors; no rows means no usable prior."""
     rows = conn.execute(_REVENUE_PRIORS_SQL, (history_feature_version,)).fetchall()
@@ -265,6 +285,7 @@ def build_objective(
         penalty = _integer(targets[slot.location_id].premium_penalty_weight,
                            description=f"cost_targets store {slot.location_id}")
         premium_parts.append(penalty * _cents(premium, description=f"premium employee {employee_id}") * model.assign[(employee_id, index)])
+    premium_parts.extend(schedule_scoped_premium_parts(model, targets))
 
     priors = revenue_priors or {}
     labour_pct_breach_slack: dict[int, cp_model.IntVar] = {}
