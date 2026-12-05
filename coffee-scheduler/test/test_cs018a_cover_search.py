@@ -505,5 +505,73 @@ def test_weekly_maximum_cross_week_target_refused(market):
         _find(market)
 
 
+# spec: F19.ac13 / F19.ac14 / F19.ac15 — manager-owned, replay-safe, request-supplied leave facts refused.
+@pytest.mark.parametrize("protected", [False, True])
+def test_employee_callout_intake_uses_persisted_assignment(market, monkeypatch, protected):
+    from contextlib import contextmanager
+    from unittest.mock import Mock
+
+    from fastapi.testclient import TestClient
+
+    from api import db
+    from api.app import create_app
+    from auth.service import TenantAuthService
+
+    principal = _principal(market["tenant"], "staff", employee_id=ABSENT)
+    auth = Mock(spec=TenantAuthService)
+    auth.authorize_access_request.return_value = principal
+    repository = db.GatewayDatabase()
+    app = create_app(
+        auth,
+        fetch_stores=Mock(),
+        fetch_employee_profile=Mock(),
+        fetch_employee_schedule=Mock(),
+        schedule_database=repository,
+        availability_database=Mock(),
+        onboarding_service=Mock(),
+    )
+    payload = {"shift_id": str(market["shift"]), "expected_version": 1}
+    with psycopg.connect(DSN) as conn, conn.transaction(force_rollback=True):
+        conn.execute(
+            "INSERT INTO tenant_users (id, tenant_id, email, password_hash, role, employee_id) "
+            "VALUES (%s,%s,'callout-fixture@example.test','unused-fixture-hash','staff',%s)",
+            (principal.user_id, principal.tenant_id, ABSENT),
+        )
+
+        @contextmanager
+        def borrow():
+            # Keep the append-only audit record inside the fixture transaction.
+            with conn.transaction():
+                yield conn
+                conn.execute("RESET ROLE")
+
+        monkeypatch.setattr(repository, "_pool_for_request", lambda: Mock(connection=borrow))
+        with TestClient(app, headers={"Authorization": "Bearer signed"}) as client:
+            for injected in ("protected_leave", "requires_self_cover"):
+                assert client.post("/me/call-outs", json={**payload, injected: True}).status_code == 422
+            assert client.post("/me/call-outs", json={**payload, "expected_version": 2}).status_code == 409
+            assert client.post("/me/call-outs", json={**payload, "shift_id": str(uuid4())}).status_code == 404
+            if protected:
+                conn.execute(
+                    "INSERT INTO protected_leave_facts "
+                    "(tenant_id, employee_id, classification, effective_start, effective_end, source, source_version) "
+                    "VALUES (%s,%s,'protected',%s,%s,'synthetic-leave-authority','v1')",
+                    (market["tenant"], ABSENT, market["start"], market["end"]),
+                )
+            first = client.post("/me/call-outs", json=payload)
+            assert first.status_code == 200, first.text
+            again = client.post("/me/call-outs", json=payload)
+            assert again.json() == first.json()
+            result = first.json()
+            assert result == {
+                "id": result["id"], "shift_id": payload["shift_id"], "status": "open",
+                "coverage_owner": "manager",
+            }
+        assert conn.execute(
+            "SELECT action, after FROM audit_log WHERE tenant_id=%s AND target_id=%s",
+            (market["tenant"], result["id"]),
+        ).fetchall() == [("call_out.reported", {"shift_id": payload["shift_id"], "coverage_owner": "manager"})]
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))

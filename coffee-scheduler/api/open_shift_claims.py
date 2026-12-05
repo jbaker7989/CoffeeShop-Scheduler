@@ -157,7 +157,7 @@ def _staff_facts(conn, row, zone, now):
                 _fail(422, "availability", "The employee's available time does not cover the interval.")
 
 
-def eligible(conn, tenant_id, target, existing, row, now):
+def eligible(conn, tenant_id, target, existing, row, now, entitlements=None):
     zone = ZoneInfo(target["timezone"])
     _staff_facts(conn, row, zone, now)
     if row["station_id"] is not None:
@@ -216,7 +216,7 @@ def eligible(conn, tenant_id, target, existing, row, now):
     proposed = [*existing, row]
     issues = _check(
         conn, tenant_id, target, proposed, now, changed_assignment=(row["shift_id"], row["employee_id"]),
-        premiums=premiums, require_verified=True,
+        premiums=premiums, entitlements=entitlements, require_verified=True,
     )
     coverage, _ = check_coverage(conn, target, zone, proposed, [row])
     if issues or coverage:
@@ -228,8 +228,25 @@ def eligible(conn, tenant_id, target, existing, row, now):
     return sorted(premiums)
 
 
-def _price_fingerprint(opening, employee, premiums):
-    text = json.dumps([str(opening["id"]), opening["schedule_version"], employee, premiums], sort_keys=True)
+def _identity(entitlements):
+    """The typed entitlement identity to bind into the quote fingerprint, or None when none applies.
+
+    The list is populated by the SHARED compliance evaluation (engine.spread_entitlements via _check),
+    so it cannot diverge from the priced premium. Sorted for a stable fingerprint. None (empty) keeps
+    the pre-authority result-only fingerprint, so a tenant that never provisioned a spread entitlement
+    is unchanged."""
+    return sorted(entitlements) if entitlements else None
+
+
+def _price_fingerprint(opening, employee, premiums, identity=None):
+    payload = [str(opening["id"]), opening["schedule_version"], employee, premiums]
+    # Bind the typed entitlement identity into what is signed and acknowledged. Appended only when an
+    # authority supplies one, so a tenant without the CS-021e authority keeps its exact prior
+    # fingerprint and quote/claim behavior; when present, a changed workday/employer/eligibility set
+    # changes the identity and invalidates a stale acknowledgement.
+    if identity is not None:
+        payload.append(identity)
+    text = json.dumps(payload, sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -240,8 +257,8 @@ def _sign_quote(actor, fingerprint, deadline):
     return hmac.digest(secret, f"{actor}:{fingerprint}:{deadline}".encode(), "sha256").hex()
 
 
-def _verify_quote(opening, actor, employee, premiums, quote, now):
-    current = _price_fingerprint(opening, employee, premiums)
+def _verify_quote(opening, actor, employee, premiums, quote, now, identity=None):
+    current = _price_fingerprint(opening, employee, premiums, identity)
     if quote:
         try:
             deadline, digest = quote.split(".", 1)
@@ -263,17 +280,19 @@ def preview(conn, tenant_id, actor, employee, posting_id):
     _current(opening, target, now)
     _ensure_available(conn, posting_id, opening["shift_id"], now)
     row = _candidate(conn, opening, target, employee)
-    premiums = eligible(conn, tenant_id, target, _assignments(conn, target["schedule_id"]), row, now)
+    entitlements = []
+    premiums = eligible(conn, tenant_id, target, _assignments(conn, target["schedule_id"]), row, now, entitlements)
+    identity = _identity(entitlements)
     # Eligibility runs several queries, so the pre-eligibility clock is stale. Re-read the
     # database clock and recheck the shift cutoff with the same guard the route uses before
     # signing, so a quote is never issued against an instant that has since crossed the
     # authoritative database-time shift start.
     now, = execute_statement(conn, "SELECT clock_timestamp()").fetchone()
     _current(opening, target, now)
-    return _quote_preview(opening, actor, employee, premiums, now, target["start_at"])
+    return _quote_preview(opening, actor, employee, premiums, now, target["start_at"], identity)
 
 
-def _quote_preview(opening, actor, employee, premiums, now, cutoff):
+def _quote_preview(opening, actor, employee, premiums, now, cutoff, identity=None):
     # The signed offer cannot advertise (or, once bound, outlast) an expiry past the
     # authoritative claim cutoff: the database-time shift start, and the reservation
     # expiry when repricing a pending claim. The deadline is bound into the signature,
@@ -288,7 +307,7 @@ def _quote_preview(opening, actor, employee, premiums, now, cutoff):
             # reject at once) when the cutoff shares the current second or has been
             # crossed during eligibility evaluation.
             _fail(409, "new_quote_required", "The opening is too close to its cutoff to confirm a premium.")
-        digest = _sign_quote(actor, _price_fingerprint(opening, employee, premiums), deadline)
+        digest = _sign_quote(actor, _price_fingerprint(opening, employee, premiums, identity), deadline)
         quote = f"{deadline}.{digest}"
     return {"opening_id": opening["id"], "schedule_version": opening["schedule_version"], "premiums": premiums,
             "quote": quote, "expires_at": deadline if quote else None}
@@ -316,15 +335,18 @@ def review_pending_quote(conn, tenant_id, actor, employee, claim_id, update: Cla
     existing = _assignments(conn, target["schedule_id"])
     if any(row["shift_id"] == opening["shift_id"] for row in existing):
         _fail(409, "already_taken", "This opening is already taken.")
-    premiums = eligible(conn, tenant_id, target, existing, _candidate(conn, opening, target, employee), now)
+    candidate = _candidate(conn, opening, target, employee)
+    entitlements = []
+    premiums = eligible(conn, tenant_id, target, existing, candidate, now, entitlements)
+    identity = _identity(entitlements)
     now, = execute_statement(conn, "SELECT clock_timestamp()").fetchone()
     _current(opening, target, now)
     if record["expires_at"] <= now:
         _fail(409, "expired", "This reservation has expired.")
     if update is None:
         cutoff = min(target["start_at"], record["expires_at"])
-        return _quote_preview(opening, actor, employee, premiums, now, cutoff)
-    accepted = _verify_quote(opening, actor, employee, premiums, update.quote, now)
+        return _quote_preview(opening, actor, employee, premiums, now, cutoff, identity)
+    accepted = _verify_quote(opening, actor, employee, premiums, update.quote, now, identity)
     execute_statement(conn, """
         UPDATE open_shift_claims SET quote=%s
         WHERE tenant_id=app_current_tenant() AND id=%s
@@ -361,10 +383,12 @@ def claim(conn, tenant_id, actor, employee, posting_id, request_id, quote):
     _current(opening, target, now)
     existing = _assignments(conn, target["schedule_id"])
     row = _candidate(conn, opening, target, employee)
-    premiums = eligible(conn, tenant_id, target, existing, row, now)
+    entitlements = []
+    premiums = eligible(conn, tenant_id, target, existing, row, now, entitlements)
+    identity = _identity(entitlements)
     now, = execute_statement(conn, "SELECT clock_timestamp()").fetchone()
     _current(opening, target, now)
-    accepted = _verify_quote(opening, actor, employee, premiums, quote, now)
+    accepted = _verify_quote(opening, actor, employee, premiums, quote, now, identity)
     execute_statement(conn, """
         UPDATE open_shift_claims SET status = 'expired'
         WHERE tenant_id = app_current_tenant() AND posting_id = %s AND status = 'pending' AND expires_at <= %s
@@ -430,8 +454,10 @@ def decide(conn, tenant_id, actor, claim_id, approve):
     if any(row["shift_id"] == opening["shift_id"] for row in existing):
         _fail(409, "already_taken", "This opening is already taken.")
     row = _candidate(conn, opening, target, record["employee_id"])
-    premiums = eligible(conn, tenant_id, target, existing, row, now)
-    if record["quote"] != _price_fingerprint(opening, record["employee_id"], premiums):
+    entitlements = []
+    premiums = eligible(conn, tenant_id, target, existing, row, now, entitlements)
+    identity = _identity(entitlements)
+    if record["quote"] != _price_fingerprint(opening, record["employee_id"], premiums, identity):
         _fail(409, "new_quote_required", "The price changed since the claim was submitted.")
     now, = execute_statement(conn, "SELECT clock_timestamp()").fetchone()
     _current(opening, target, now)

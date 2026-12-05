@@ -232,10 +232,12 @@ class NoShowMigrationTests(unittest.TestCase):
         from sqlalchemy import create_engine, text
 
         migration = import_module("db.migrations.versions.0035_cs076_no_show")
+        callout = import_module("db.migrations.versions.0053_cs018b_callout_intake")
         engine = create_engine("postgresql+psycopg://", creator=lambda: psycopg.connect(DSN))
         self.addCleanup(engine.dispose)
         with engine.connect() as conn, Operations.context(MigrationContext.configure(conn)):
             try:
+                callout.downgrade()
                 migration.downgrade()
                 result = conn.execute(text("""
                     SELECT to_regclass('public.shift_cover_requests'), to_regprocedure(:signature)
@@ -258,6 +260,7 @@ class NoShowMigrationTests(unittest.TestCase):
                       AND p.oid = to_regprocedure(:signature)
                 """), {"signature": SIGNATURE}).one()
                 self.assertEqual(tuple(result), (True, False))
+                callout.upgrade()
             finally:
                 conn.rollback()
 

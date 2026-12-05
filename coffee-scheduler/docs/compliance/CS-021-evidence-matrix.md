@@ -4,14 +4,11 @@
 (includes CS-022). Scope: the nine `VERIFY` rows and one `ASSUMPTION` row in the canonical
 `Labor_Rules` workbook (`data/coffee_shop_labor_rules.xlsx`).
 
-**Candidate arithmetic:** the baseline workbook has 21 `VERIFIED` + 9 `VERIFY` + 1 `ASSUMPTION` = 31.
-A first pass promoted 3; the Codex audit of that pass reduced it to **1** (`NY-MEAL-EVENING`). Round 3
-(CS-021 reopen) improved the `NYC-ESSTA-NO-REPLACE` engine behavior but it **stays VERIFY** — no trusted
-runtime producer supplies the `protected_leave` fact yet (a request-set flag is spoofable), so
-`NY-MEAL-EVENING` remains the only promotion. Net final state: **22 `VERIFIED` / 8 `VERIFY` / 1
-`ASSUMPTION`**. The eight open rows are tracked by actionable stories **CS-021a–CS-021h** (new typed input
-contracts / runtime producers / source
-confirmations).
+**Current canonical workbook:** 23 VERIFIED, seven VERIFY and one ASSUMPTION.
+NY-MEAL-EVENING and the exact NYC-FPC-COVERAGE rule are the two promoted rows.
+Mark Brown approved the NYC-FPC-COVERAGE demo encoding on 2025-12-10 for demo
+coverage beginning 2026-01-01. Production actual-supervision intake still needs
+an approved operational source. The 2026 demo start does not date the statute.
 
 Two separate questions are tracked for every row, because they are separate evidence:
 
@@ -29,14 +26,14 @@ enforces the counts and statuses.
 | Rule | Decision | Why |
 | --- | --- | --- |
 | `NY-MEAL-EVENING` | **VERIFIED** | Source (s162(3)) complete; engine fixed to require one contiguous, clipped, exact-second ≥20-min break. |
-| `NY-SPREAD-10H` | VERIFY (blocked) | Source confirmed; premium unsubstantiated (unscoped wage floor and workday dedup). |
+| `NY-SPREAD-10H` | VERIFY (blocked) | Source confirmed; premium unsubstantiated (candidate now scopes workdays and rates. Production authority and reconciliation remain open). |
 | `NY-MEAL-EARLY-LATE-START` | VERIFY (blocked) | Source confirmed; "at a time midway" placement latitude is an unsettled edge not to be invented. |
 | `NY-CALLIN-HOSP` | VERIFY (blocked) | Engine models only the single-shift 3h floor at the regular rate. |
 | `FED-MINOR-1415-OCCUPATION` | VERIFY (blocked) | Role→duty mapping is a contested, conservative assumption. |
 | `NYC-FWW-CHANGE-PREMIUM` | VERIFY (blocked) | `premium_amount` tier string is unevaluable; engine raises. |
 | `NYC-FWW-CLOPEN` | VERIFY (blocked, [[CS-021g]]) | Round 3: consent cannot WAIVE the rule (data + engine-invariant); $100 premium still unpriced. |
-| `NYC-ESSTA-NO-REPLACE` | VERIFY (blocked, [[CS-021h]]) | Round 3: engine generalized to protected safe/sick/prenatal leave + fails closed; no trusted runtime producer yet. |
-| `NYC-FPC-COVERAGE` | VERIFY (blocked) | Supervisor role + all-hours coverage unmodeled. |
+| `NYC-ESSTA-NO-REPLACE` | VERIFY (blocked, [[CS-021h]]) | Round 3: engine generalized to protected safe/sick/prenatal leave + fails closed; restricted classification reader staged. Production leave authority remains open. |
+| `NYC-FPC-COVERAGE` | **VERIFIED for the canonical demo** | The exact supervision rule supports the approved demo window. Production actual-supervision authority remains open. |
 | `NY-TIPCREDIT-EXCLUDED` | ASSUMPTION (kept) | Documented product decision, not a legal ban. |
 
 ---
@@ -76,11 +73,12 @@ enforces the counts and statuses.
   https://forms.labor.ny.gov/WP/CR146.pdf (official DOL text, HTTP 200). **Source is confirmed:** spread
   (first clock-in to last clock-out, including gaps) strictly > 10h ⇒ **one extra hour at the basic
   minimum wage**, applicable to **all** restaurant/all-year-hotel employees **regardless of pay rate**.
-- **Engine coverage gap (why it stays VERIFY):** the premium is **not substantiated**. (1) `_read_snapshot`
-  derives `wage_floor` as the **unscoped max** of every `rate >=` rule — no effective-date or jurisdiction
-  filter, so a future-dated or foreign minimum could set the premium. (2) The **one-premium-per-employee-per-workday** span identity (dedup across split
-  shifts within a workday) is unresolved. Closing these needs a supported workday definition + a
-  date/scope-correct basic-minimum floor + tests. **Blocker.** (Current behavior documented by `::SpreadBehaviorUnverified`, AC6.)
+- **Staged engine:** The scoped path groups actual employment spans by employer and workday,
+  selects the applicable basic rate, and returns a stable premium identity. Claim and publication
+  flows carry the same workday evidence. The default canonical rule remains VERIFY.
+- **Release evidence:** Labor Compliance and Payroll must approve the workday authority, scoped
+  rate source, actual-punch reconciliation and duplicate-payment protection.
+
 
 ### NY-MEAL-EARLY-LATE-START — 45-minute midway meal  *(demoted by the audit)*
 - **Source:** NY Labor Law § 162(4). **Confirmed:** a non-factory shift of **more than six hours** starting
@@ -147,22 +145,23 @@ enforces the counts and statuses.
   `FAIL` (binds); explicit ordinary → `PASS`; **unknown → raises `ComplianceUnavailable`**; **contradictory
   (`protected_leave=False` + sick reason) → raises `ComplianceConfigError`** — it never silently skips. Cover
   not required / normal schedule → not interrupted. Result text is category-neutral.
-- **Why it stays VERIFY ([[CS-021h]]):** `protected_leave` has **no trusted runtime producer** — a
-  request-set flag is spoofable, and the AGENTS contract forbids deriving authority from request input. A
-  promotion needs a leave/call-out producer that derives the fact from canonical records **and** a
-  runtime integration regression. The engine work is kept; the row is not promoted.
+- **Staged runtime ([[CS-021h]]):** The restricted reader derives cause-free classification from
+  tenant-bound facts. Mandatory self-cover requires complete rule approval metadata and a single
+  version covering the shift. Normal call-out intake makes management responsible for coverage.
+  The rule stays VERIFY until the production leave authority is approved and reconciled.
 - **Tests:** `::EsstaProtectedLeave` (AC7) — sick/safe FAIL+binds, ordinary PASS, unknown & contradictory
   fail closed (raise), non-bool rejected, normal schedule not interrupted, result omits the cause.
 
 ### NYC-FPC-COVERAGE — Food Protection Certificate coverage
 - **Source:** NYC Health Code Article 81 (§ 81.15): a **supervisor holding** a Food Protection Certificate
   must be **on the premises and supervising during all hours of operation**.
-- **Engine coverage / scope gap:** `certified_staff_on_site >= 1` checks only that the **evaluated crew**
-  contains **≥1 cert-holder** — not the **supervisor** role, and not **continuous** open-hours coverage (the
-  solver's `COV-FPC` staffed-hour assumption, statutorily distinct). The rule's `effective_from = 2026-01-01`
-  is unbounded, so a coverage window within it is spanned; this change does not alter the CS-022 date
-  reconciliation. **Blocker.** Because this stays `VERIFY`, the **F26/CS-022 coverage↔law gate correctly
-  stays fail-closed** for the `COV-FPC` LAW citation — CS-022 is **not** activated by this change.
+- **Verified demo:** Mark Brown approved the continuous-supervisor rule on 2025-12-10. The
+  canonical coverage interval begins 2026-01-01 inclusive. CS-022 verifies the exact rule shape and
+  effective dates on fresh and upgraded databases.
+- **Production gate ([[CS-021d]]):** Operations must approve the store opening, closing,
+  supervising-duty, credential, break and absence source. Require supported dates for each tenant
+  before treating actual supervision as verified.
+
 
 ---
 

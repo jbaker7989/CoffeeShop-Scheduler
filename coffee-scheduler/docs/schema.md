@@ -439,6 +439,33 @@ Both tables force tenant RLS. Scheduling roles have read access. The dedicated
 `minor_duty_ops` role manages evidence under the schedule evidence lock. Downgrade
 refuses to drop recorded evidence. The migration provisions no inventory or producer.
 
+### 4.12 `employer_workday_authority`
+
+Migration 0051 records effective workday settings for a tenant, employer and store. The primary
+key is `(tenant_id, employer_id, location_id, effective_from)`. Both foreign keys include the
+tenant. Each record has an explicit IANA zone, local start time, inclusive start date, optional
+exclusive end date and source reference. An exclusion constraint prevents concurrent effective
+records for a single tenant and store.
+
+Tenant RLS is forced. The application scheduling roles can read the table. Evidence writes
+use the schedule evidence lock. The migration seeds no rows and refuses to drop a populated
+authority table.
+
+### 4.13 Protected leave facts
+
+Migration 0052 stores cause-free, tenant-scoped classifications for an employee
+and a half-open interval. The restricted app_rw accessor preserves the tenant
+scope. Ordinary scheduling roles have no direct access to the table. Production
+writes require a separately approved source.
+
+### 4.14 Employee call-out identity
+
+Migration 0053 records the authenticated reporter and schedule version for employee
+call-outs in `shift_cover_requests`. The existing assignment index limits active requests
+to one per shift and employee. The insert trigger audits the reporting actor and that
+coverage belongs to the manager. Audit events omit leave cause and classification.
+Downgrade refuses to discard retained call-out history.
+
 ## 5. Decisions — resolved in migration `0001` (CS-047)
 1. **Store shape** — ✅ **split** into `stores` (identity) + `store_hours` (per-day), because ~12 tables FK to a
    store and the flat per-day grid is not unique on `location_id` (§3.3).
