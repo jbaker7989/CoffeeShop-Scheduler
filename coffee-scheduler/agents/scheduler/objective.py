@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from ortools.sat.python import cp_model
 
-from agents.scheduler.constraints import SchedulingModel
+from agents.scheduler.constraints import SchedulingModel, premium_assignment_keys
 from agents.scheduler.coverage_policy import (
     ObjectiveError as ObjectiveError,
 )
@@ -87,22 +87,53 @@ def _cents(value: Decimal, *, description: str) -> int:
 
 
 def schedule_scoped_premium_parts(
-    model: SchedulingModel, targets: Mapping[int, CostTargetInput]
+    model: SchedulingModel, targets: Mapping[int, CostTargetInput], *, inputs: SolverInputs | None = None,
 ) -> list[Any]:
     """Price schedule/crew-scoped ``PremiumQuote`` obligations into objective terms.
 
-    Phase 0 seam (CS-091 shared contract): with no quotes the objective is byte-identical to
-    today. CS-091 implements the per-scope CP-SAT construction here — e.g. a ``pair``-scoped
-    clopening indicator ``>= assign(closeD) + assign(openD+1) - 1`` priced at
-    ``penalty * amount_cents``. Until then the pass **fails closed** rather than silently
-    dropping any premium a producer emits: a priced obligation is never discarded unpriced.
+    The producer puts the scope's anchor assignment first (the closing shift for clopens).
+    Its store sets the penalty weight even when later assignments are at other stores.
     """
-    parts: list[Any] = []
+    # Validate the whole batch before adding any indicators or constraints.
+    priced: list[tuple[str, list[cp_model.IntVar], int | None]] = []
     for quote in model.premium_quotes:
-        raise ObjectiveError(
-            f"schedule-scoped premium {quote.rule_id!r} (scope {quote.scope!r}) has no "
-            "objective pricing yet — implemented by CS-091"
-        )
+        description = f"schedule-scoped premium {quote.rule_id!r}"
+        amount = getattr(quote, "amount_cents", None)
+        if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
+            raise ObjectiveError(f"{description}: amount_cents must be a positive integer")
+        if quote.scope not in ("pair", "crew", "change"):
+            raise ObjectiveError(f"{description}: unsupported scope {quote.scope!r}")
+        keys = premium_assignment_keys(quote)
+        if any(key not in model.assign or key[1] >= len(model.slots) for key in keys):
+            raise ObjectiveError(f"{description}: unknown assignment identity {keys!r}")
+        if quote.scope == "change" and (inputs is None or inputs.posted_schedule is None):
+            continue
+        variables = [model.assign[key] for key in keys]
+        if quote.scope == "pair":
+            if not isinstance(quote.consent_required, bool):
+                raise ObjectiveError(f"{description}: consent_required must be a boolean")
+            if quote.consent_required and (inputs is None or (quote.rule_id, keys) not in inputs.premium_consents):
+                priced.append((quote.rule_id, variables, None))
+                continue
+        if quote.rule_id in model.premium_rule_ids:
+            raise ObjectiveError(f"{description}: rule is already priced per assignment")
+        location_id = model.slots[keys[0][1]].location_id
+        if location_id not in targets:
+            raise ObjectiveError(f"{description}: missing cost_targets for scope store {location_id}")
+        penalty = _integer(targets[location_id].premium_penalty_weight, description=f"cost_targets store {location_id}")
+        coefficient = penalty * amount
+        if coefficient > cp_model.INT_MAX:
+            raise ObjectiveError(f"{description}: weighted amount_cents exceeds CP-SAT integer range")
+        priced.append((quote.rule_id, variables, coefficient))
+
+    parts: list[Any] = []
+    for index, (rule_id, variables, coefficient) in enumerate(priced):
+        indicator = model.model.NewBoolVar(f"premium_{index}_{rule_id}")
+        model.model.AddMinEquality(indicator, variables)
+        if coefficient is None:
+            model.model.Add(indicator == 0)
+        else:
+            parts.append(coefficient * indicator)
     return parts
 
 
@@ -285,7 +316,7 @@ def build_objective(
         penalty = _integer(targets[slot.location_id].premium_penalty_weight,
                            description=f"cost_targets store {slot.location_id}")
         premium_parts.append(penalty * _cents(premium, description=f"premium employee {employee_id}") * model.assign[(employee_id, index)])
-    premium_parts.extend(schedule_scoped_premium_parts(model, targets))
+    premium_parts.extend(schedule_scoped_premium_parts(model, targets, inputs=inputs))
 
     priors = revenue_priors or {}
     labour_pct_breach_slack: dict[int, cp_model.IntVar] = {}
