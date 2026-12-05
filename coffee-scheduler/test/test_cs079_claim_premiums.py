@@ -181,6 +181,16 @@ def test_cross_store_workday_quote_confirms(market, claimant_pair, monkeypatch, 
             VALUES (%s,'TEST-SPREAD','US-FED','PAY_ONLY','span_hours','TRIGGER_WHEN_GT',
                     10,'HOURS','2020-01-01','VERIFIED','Add 1 hr pay at basic minimum wage')
         """, (tenant,))
+        # A VERIFIED spread rule must be priced against explicit employer/workday authority, not a
+        # guessed civil midnight. Provide it: stores 17 and 18 belong to one employer on a midnight
+        # (00:00) workday, so the cross-store span combines and the amounts below are unchanged.
+        zone, = conn.execute("SELECT timezone FROM tenants WHERE id = %s", (tenant,)).fetchone()
+        for location in (17, 18):
+            conn.execute("""
+                INSERT INTO employer_workday_authority
+                    (tenant_id, employer_id, location_id, zone, day_start, effective_from, source_ref)
+                VALUES (%s, 'fixture', %s, %s, '00:00', '2020-01-01', 'synthetic-cs021e-verified-fixture')
+            """, (tenant, location, zone))
 
     mode = "approval" if already_owed else "first_come"
     opening = repo.post_open_shift(str(tenant), str(manager), shift, OpenShiftPost(expected_version=1, mode=mode))
@@ -223,6 +233,104 @@ def test_cross_store_workday_quote_confirms(market, claimant_pair, monkeypatch, 
             assert response.status_code == 200, response.text
             claim = response.json()
         assert claim["status"] == "confirmed"
+
+
+def _spread_market(market, claimant, mode):
+    """Seed the cross-store verified-spread scenario (store 17 claim + a 12h-earlier store-18 shift,
+    same employer, midnight authority) and return (opening, app, staff_headers, prior_shift_id)."""
+    repo, tenant, _, manager, _, shift = market
+    week = _seed_claim_policy(market)
+    with psycopg.connect(DSN) as conn:
+        start, = conn.execute("SELECT start_at FROM shifts WHERE shift_id = %s", (shift,)).fetchone()
+        conn.execute("UPDATE shift_rules SET value='1' WHERE tenant_id=%s AND rule_id='SR-MIN-REST'", (tenant,))
+        conn.execute("INSERT INTO stores (tenant_id, location_id) VALUES (%s,18)", (tenant,))
+        other, = conn.execute("""
+            INSERT INTO schedules (tenant_id, location_id, week_start, status)
+            VALUES (%s,18,%s,'published') RETURNING schedule_id
+        """, (tenant, week)).fetchone()
+        prior_start = start - timedelta(hours=12)
+        prior, = conn.execute("""
+            INSERT INTO shifts (tenant_id,schedule_id,location_id,role,start_at,end_at)
+            VALUES (%s,%s,18,'Barista',%s,%s) RETURNING shift_id
+        """, (tenant, other, prior_start, prior_start + timedelta(hours=1))).fetchone()
+        conn.execute("INSERT INTO shift_assignments (tenant_id,shift_id,employee_id) VALUES (%s,%s,11)", (tenant, prior))
+        conn.execute("""
+            INSERT INTO labor_rules (tenant_id, rule_id, jurisdiction, enforcement, metric, operator,
+                value_num, unit, effective_from, verification_status, consequence)
+            VALUES (%s,'TEST-SPREAD','US-FED','PAY_ONLY','span_hours','TRIGGER_WHEN_GT',
+                    10,'HOURS','2020-01-01','VERIFIED','Add 1 hr pay at basic minimum wage')
+        """, (tenant,))
+        zone, = conn.execute("SELECT timezone FROM tenants WHERE id = %s", (tenant,)).fetchone()
+        for location in (17, 18):
+            conn.execute("""
+                INSERT INTO employer_workday_authority
+                    (tenant_id, employer_id, location_id, zone, day_start, effective_from, source_ref)
+                VALUES (%s, 'fixture', %s, %s, '00:00', '2020-01-01', 'synthetic-cs021e-stale-fixture')
+            """, (tenant, location, zone))
+    opening = repo.post_open_shift(str(tenant), str(manager), shift, OpenShiftPost(expected_version=1, mode=mode))
+    auth = Mock(spec=TenantAuthService)
+    auth.authorize_access_request.side_effect = {
+        "manager": Principal(str(tenant), str(manager), "manager"),
+        "employee": Principal(str(tenant), str(claimant), "staff", employee_id=11),
+    }.__getitem__
+    app = create_app(
+        auth, schedule_database=repo, fetch_stores=Mock(), fetch_employee_profile=Mock(),
+        fetch_employee_schedule=Mock(), availability_database=Mock(spec=db.GatewayDatabase),
+        onboarding_service=Mock(spec=OnboardingService),
+    )
+    return opening, app, {"Authorization": "Bearer employee"}, prior
+
+
+# spec: F75.ac1 — a stale rate re-dating (same id and value, same $20 premium) rejects the claim.
+@pytest.mark.skipif(not DSN, reason="requires migrated disposable PostgreSQL")
+def test_stale_rate_change_rejects_claim(market, claimant_pair, monkeypatch):
+    _, tenant, *_ = market
+    monkeypatch.setenv("OPEN_SHIFT_QUOTE_SECRET", "synthetic-workday-premium-signing-fixture")
+    opening, app, staff, _ = _spread_market(market, claimant_pair[0], "first_come")
+    path = f"/me/open-shifts/{opening['id']}"
+    with TestClient(app) as client:
+        preview = client.get(f"{path}/preview", headers=staff).json()
+        assert preview["premiums"] == [["TEST-SPREAD", "20.00"]], preview
+        # Re-date the applicable rate to a later still-in-force date; the $20 premium is unchanged.
+        with psycopg.connect(DSN) as conn:
+            conn.execute(
+                "UPDATE labor_rules SET effective_from='2026-11-01' WHERE tenant_id=%s AND rule_id='TEST-RATE'",
+                (tenant,),
+            )
+        response = client.post(
+            f"{path}/claim", json={"request_id": str(uuid4()), "quote": preview["quote"]}, headers=staff,
+        )
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"]["code"] == "new_quote_required"
+
+
+# spec: F75.ac1 — a stale same-price assignment change rejects at manager approval.
+@pytest.mark.skipif(not DSN, reason="requires migrated disposable PostgreSQL")
+def test_stale_assignment_change_rejects_approval(market, claimant_pair, monkeypatch):
+    repo, tenant, _, manager, *_ = market
+    monkeypatch.setenv("OPEN_SHIFT_QUOTE_SECRET", "synthetic-workday-premium-signing-fixture")
+    opening, app, staff, prior = _spread_market(market, claimant_pair[0], "approval")
+    path = f"/me/open-shifts/{opening['id']}"
+    with TestClient(app) as client:
+        preview = client.get(f"{path}/preview", headers=staff).json()
+        assert preview["premiums"] == [["TEST-SPREAD", "20.00"]], preview
+        claim = client.post(
+            f"{path}/claim", json={"request_id": str(uuid4()), "quote": preview["quote"]}, headers=staff,
+        )
+        assert claim.status_code == 200, claim.text
+        # Move the same-employer prior shift by an hour: still over ten hours, still $20, but the
+        # scoped assignment state changed, so the stored acknowledgement is stale at approval.
+        with psycopg.connect(DSN) as conn:
+            conn.execute("""
+                UPDATE shifts SET start_at = start_at - interval '1 hour', end_at = end_at - interval '1 hour'
+                WHERE tenant_id=%s AND shift_id=%s
+            """, (tenant, prior))
+        decision = client.post(
+            f"/schedule/open-shift-claims/{claim.json()['id']}/decision", json={"approve": True},
+            headers={"Authorization": "Bearer manager"},
+        )
+        assert decision.status_code == 409, decision.text
+        assert decision.json()["detail"]["code"] == "new_quote_required"
 
 
 if __name__ == "__main__":

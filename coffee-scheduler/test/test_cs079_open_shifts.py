@@ -64,6 +64,7 @@ def market(monkeypatch):
         repository.close()
         # Tenant rows are disposable fixtures. Tear down children in dependency order.
         with psycopg.connect(DSN) as conn:
+            conn.execute("DELETE FROM employer_workday_authority WHERE tenant_id = %s", (tenant,))
             conn.execute("DELETE FROM store_actual_supervision_reviews WHERE tenant_id = %s", (tenant,))
             conn.execute("DELETE FROM store_supervision_duty WHERE tenant_id = %s", (tenant,))
             conn.execute("DELETE FROM store_supervision_operating_days WHERE tenant_id = %s", (tenant,))
@@ -729,7 +730,7 @@ def test_preview_crossing_shift_start_cutoff_is_refused(market, claimant_pair, m
         conn.execute("UPDATE shifts SET start_at=%s, end_at=%s WHERE shift_id=%s",
                      (start, start + timedelta(hours=2), shift))
 
-    def crossing_eligible(conn, tenant_id, target, existing, row, now):
+    def crossing_eligible(conn, tenant_id, target, existing, row, now, entitlements=None):
         # Advance the real database clock past the shift-start cutoff while "evaluating".
         current, = conn.execute("SELECT clock_timestamp()").fetchone()
         gap = (target["start_at"] - current).total_seconds()

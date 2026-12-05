@@ -52,6 +52,7 @@ from otel.boundary import boundary_span, incoming_context, mark_error
 from .attendance_request import CorrectionRequest, PunchRequest
 from .auth_gateway import ACCESS_COOKIE_NAME, build_auth_service_from_env, extract_access_credential
 from .availability import AvailabilityQuery, AvailabilityReplacement, EmployeeAvailability
+from .callouts import CalloutReceipt, CalloutReport
 from .config import gateway_cors_origins_from_env
 from .credentials_request import CredentialCreate
 from .employee_schedule import EmployeeSchedule, ScheduleWeekQuery
@@ -719,6 +720,14 @@ def create_app(
     ) -> dict:
         return publication_call(
             publication_database().post_open_shift, principal.tenant_id, principal.user_id, shift_id, payload,
+        )
+
+    @app.post("/me/call-outs")
+    def employee_callout(body: CalloutReport, principal: Principal = Depends(employee_principal)) -> CalloutReceipt:
+        assert principal.employee_id is not None
+        return publication_call(
+            publication_database().report_callout, principal.tenant_id, principal.user_id,
+            principal.employee_id, body,
         )
 
     @app.get("/me/open-shifts")

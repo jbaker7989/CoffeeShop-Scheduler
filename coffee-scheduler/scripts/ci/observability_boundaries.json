@@ -350,9 +350,11 @@
         "_write_rule_evals|DB|conn.execute|23cdb1ccb903ddb59121": 1,
         "_write_rule_evals|DB|conn.execute|52ca4f898a4b9337ac26": 1,
         "load_snapshot|DB|psycopg.connect|a761f234df8a33df43a9": 1,
+        "load_workday_authority|DB|conn.execute|5e474d5520d71919693b": 1,
         "prepare_session|DB|conn.execute|1d47f68ade5971ee7db7": 1,
         "prepare_session|DB|conn.execute|485a32c527c7ff8d330e": 1,
-        "prepare_session|DB|conn.execute|be6d88d811721899640c": 1
+        "prepare_session|DB|conn.execute|be6d88d811721899640c": 1,
+        "same_employer_locations|DB|conn.execute|cb9e9b8156b9202b8e17": 1
       }
     },
     "compliance/rules_admin.py": {
@@ -1225,6 +1227,51 @@
       "sites": {
         "run|DB|cur.execute|58a70947b8971d3c233d": 1,
         "run|DB|psycopg.connect|755552d84286361ff9c1": 1
+      }
+    },
+    "db/migrations/versions/0051_cs021e_employer_workday_authority.py": {
+      "owner": "Labor Compliance",
+      "reason": "CS-021e employer/workday authority DDL: table, exclusion constraint, RLS policy, grants and evidence-write trigger run in the Alembic migration job outside the application runtime.",
+      "sites": {
+        "upgrade|DB|op.execute|a8f89a51881d2a233747": 1,
+        "upgrade|DB|op.execute|0cb8ff4570fc7b1f6296": 1,
+        "upgrade|DB|op.execute|f86b2ef273d6cc926153": 1,
+        "upgrade|DB|op.execute|a5da56b01f4b7a73212f": 1,
+        "upgrade|DB|op.execute|d5fb9414437fa0779ed0": 1,
+        "upgrade|DB|op.execute|84608d918fcc1feea463": 1,
+        "upgrade|DB|op.execute|6ac3be5c124b995ad50c": 1,
+        "downgrade|DB|op.execute|2f70c070803b2349ed6b": 1,
+        "downgrade|DB|op.execute|9c2cc6a78fc8efb98a69": 1
+      }
+    },
+    "db/migrations/versions/0052_cs021h_protected_leave_facts.py": {
+      "owner": "Labor Compliance",
+      "reason": "CS-021h protected-leave authority: cause-free table, FORCE-RLS policy, restricted SECURITY DEFINER accessor and grants are created by DDL (op.execute) in the Alembic migration job, outside the application runtime.",
+      "sites": {
+        "upgrade|DB|op.execute|64155c2c74961beec0af": 1,
+        "upgrade|DB|op.execute|351b8b94f3c9105a0395": 1,
+        "upgrade|DB|op.execute|a4ce25b91ca019c48884": 1,
+        "upgrade|DB|op.execute|64de5f30fe0d4b361e92": 1,
+        "upgrade|DB|op.execute|46450a3c06cdc4c2dd05": 1,
+        "upgrade|DB|op.execute|32490a26da11d7d290f3": 1,
+        "upgrade|DB|op.execute|3a812baacc5d2a35717a": 1,
+        "downgrade|DB|op.execute|f8572eda2a0f9db70725": 1,
+        "downgrade|DB|op.execute|6e3e96a0203982ab4d82": 1,
+        "downgrade|DB|op.execute|99f5f8765fac30605ab8": 1
+      }
+    },
+    "db/migrations/versions/0053_cs018b_callout_intake.py": {
+      "owner": "Workforce Operations",
+      "reason": "CS-018b call-out identity constraint and audit trigger are installed and removed in the Alembic migration job.",
+      "sites": {
+        "upgrade|DB|op.execute|6f57b6d005525a925dfe": 1,
+        "upgrade|DB|op.execute|7b15fedd10e373435f08": 1,
+        "upgrade|DB|op.execute|939a5be0620d87b6ae1d": 1,
+        "upgrade|DB|op.execute|73e62b98b878ce97bf88": 1,
+        "downgrade|DB|op.execute|260623b68d2ed6653257": 1,
+        "downgrade|DB|op.execute|42c8c4fa3a250bf6db73": 1,
+        "downgrade|DB|op.execute|4e202f386c0d310d9987": 1,
+        "downgrade|DB|op.execute|de33f068374df94f3e32": 1
       }
     }
   }
