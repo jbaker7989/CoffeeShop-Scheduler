@@ -1135,6 +1135,14 @@
         "downgrade|DB|op.execute|db47054f15612e805505": 1
       }
     },
+    "db/migrations/versions/0054_cs021f_meal_policy.py": {
+      "owner": "Labor Compliance",
+      "reason": "Alembic installs store meal policy storage, tenant RLS and an evidence write lock.",
+      "sites": {
+        "upgrade|DB|op.execute|119845ddce8c61abcb74": 1,
+        "downgrade|DB|op.execute|37736a841ad069ff6476": 1
+      }
+    },
     "db/partition_migrations.py": {
       "owner": "Data Platform",
       "reason": "Existing database operations in deployment or offline maintenance tooling.",

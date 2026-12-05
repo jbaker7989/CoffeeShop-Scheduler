@@ -15,6 +15,8 @@ from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
 
+from data_access.session import execute_statement
+
 from .supervision import Supervision
 
 AGENT = "labor-compliance-agent"
@@ -60,6 +62,10 @@ NON_WAIVABLE_BY_CONSENT_RULES = frozenset({"NYC-FWW-CLOPEN"})
 LAW_ID = re.compile(r"\b[A-Z]{2,}(?:-[A-Z0-9]+)+\b")
 FLAG = re.compile(r"^([A-Za-z_]+)=(TRUE|FALSE)$", re.I)
 CLOCK = re.compile(r"(\d{1,2}:\d{2})")
+OVERNIGHT_MEAL_RULE = "NY-MEAL-EARLY-LATE-START"
+NOON_MEAL_RULE = "NY-MEAL-NOON"
+SCOPED_MEAL_RULES = frozenset({OVERNIGHT_MEAL_RULE, NOON_MEAL_RULE})
+MAX_CONTINUOUS_WORK = timedelta(hours=6)
 
 
 class ComplianceError(Exception):
@@ -250,6 +256,19 @@ class DayFacts:
     day_before_school_day: bool
 
 
+@dataclass(frozen=True)
+class MealPeriodPolicy:
+    """An approved store opt-in effective on the local shift start date."""
+
+    tenant_id: str
+    location_id: int
+    effective_from: date
+
+    def applies(self, proposal: Proposal, shift_day: date) -> bool:
+        return (self.tenant_id == proposal.tenant_id and self.location_id == proposal.location_id
+                and shift_day >= self.effective_from)
+
+
 @dataclass
 class Snapshot:
     tenant_id: str
@@ -270,6 +289,7 @@ class Snapshot:
     # self-reported evidence/shift store) and fails closed on a cross-store or nonexistent assignment
     # station. Empty = no map loaded (pure-unit snapshots) ⇒ the canonical guard is inert. Appended LAST.
     station_location: dict[str, int] = field(default_factory=dict)
+    meal_period_policy: MealPeriodPolicy | None = None
 
 
 @dataclass(frozen=True)
@@ -486,8 +506,13 @@ def judge(
             continue
         applicable.append(rule)
     _require_context(applicable, proposal)
+    policy = snapshot.meal_period_policy
+    scoped_meals = policy is not None and policy.applies(proposal, shift_day)
     results = []
     for rule in sorted(applicable, key=lambda item: (item.rule_id, item.effective_from)):
+        if scoped_meals and rule.rule_id in SCOPED_MEAL_RULES:
+            results.append(_company_meal(rule, proposal, zone))
+            continue
         waiver = _waiver(rule, snapshot.waivers, proposal.employee_id, shift_day)
         if (
             waiver and rule.waivable_by_consent
@@ -847,6 +872,17 @@ def _read_snapshot(conn, proposal: Proposal) -> Snapshot:
         wage_floor = resolve_basic_minimum(rules, parts, workday_date)
     except ComplianceUnavailable:
         wage_floor = None
+    policy_row = execute_statement(
+        conn,
+        """SELECT effective_from FROM public.store_meal_period_policies
+           WHERE tenant_id = %s AND location_id = %s""",
+        (proposal.tenant_id, proposal.location_id),
+    ).fetchone()
+    policy = None if policy_row is None else MealPeriodPolicy(
+        str(proposal.tenant_id), proposal.location_id, policy_row[0],
+    )
+    if policy is not None and not SCOPED_MEAL_RULES.issubset(rule.rule_id for rule in rules):
+        raise ComplianceUnavailable("Company meal policy requires the canonical noon and overnight rules.")
     return Snapshot(
         tenant_id=str(proposal.tenant_id),
         timezone=tenant[0],
@@ -860,6 +896,7 @@ def _read_snapshot(conn, proposal: Proposal) -> Snapshot:
         wage_floor=wage_floor,
         station_duties=_read_station_duties(conn, proposal),
         station_location=_read_station_locations(conn),
+        meal_period_policy=policy,
     )
 
 
@@ -997,7 +1034,7 @@ def _validate_span_times(start, end, label) -> None:
         raise ComplianceConfigError(f"{label}.start must be timezone-aware")
     if end.tzinfo is None or end.utcoffset() is None:
         raise ComplianceConfigError(f"{label}.end must be timezone-aware")
-    if end <= start:
+    if _utc(end) <= _utc(start):
         raise ComplianceConfigError(f"{label}.end must be after {label}.start")
 
 
@@ -1125,6 +1162,52 @@ def _judge_rule(rule, snapshot, proposal, zone, shift_day, supervision: Supervis
             None, rule.value_num,
         )
     raise ComplianceConfigError(f"no handler for {key}")
+
+
+def _company_meal(rule: Rule, proposal: Proposal, zone: ZoneInfo) -> RuleResult:
+    overnight = rule.rule_id == OVERNIGHT_MEAL_RULE
+    minimum = 45 if overnight else 30
+    if (vocab_key(rule.metric, rule.operator, rule.unit) != ("break_minutes", ">=", "MINUTES")
+            or rule.enforcement != "HARD" or rule.value_num != minimum):
+        raise ComplianceConfigError("The approved company meal policy requires the standard meal rule.")
+    start, end = _utc(proposal.start_at), _utc(proposal.end_at)
+    local_start = start.astimezone(zone)
+    afternoon = local_start.time() >= time(13)
+    applies = end - start > MAX_CONTINUOUS_WORK
+    if overnight:
+        applies = applies and (afternoon or local_start.time() < time(6))
+        ok = not applies or _company_overnight_meal(proposal.breaks, start, end, minimum)
+    else:
+        noon_start = _utc(datetime.combine(local_start.date(), time(11), zone))
+        noon_end = _utc(datetime.combine(local_start.date(), time(14), zone))
+        applies = applies and not afternoon and start < noon_end and end > noon_start
+        ok = not applies or any(
+            max(noon_start, start) <= _utc(meal.start)
+            and _utc(meal.end) <= min(noon_end, end)
+            and _utc(meal.end) - _utc(meal.start) >= timedelta(minutes=minimum)
+            for meal in proposal.breaks
+        )
+    detail = ("company meal placement and work interval requirement"
+              if overnight else "company noon meal within the shift and noon window")
+    reason = f"{rule.rule_id} {detail}" if applies else f"{rule.rule_id} company meal condition not met"
+    outcome = _result(rule, "PASS" if ok else "FAIL", None, reason, None, rule.value_num)
+    return replace(outcome, verification_status="ASSUMPTION")
+
+
+def _company_overnight_meal(breaks: list[Break], start: datetime, end: datetime, minimum: int) -> bool:
+    midpoint = start + (end - start) / 2
+    complete_meals = sorted(
+        (lo, hi) for lo, hi in ((_utc(meal.start), _utc(meal.end)) for meal in breaks)
+        if start <= lo and hi <= end and hi - lo >= timedelta(minutes=minimum)
+    )
+    if not any(abs(lo - midpoint) <= timedelta(hours=1) for lo, _ in complete_meals):
+        return False
+    cursor = start
+    for lo, hi in complete_meals:
+        if lo - cursor > MAX_CONTINUOUS_WORK:
+            return False
+        cursor = max(cursor, hi)
+    return end - cursor <= MAX_CONTINUOUS_WORK
 
 
 def _meal(rule, proposal, zone) -> RuleResult:

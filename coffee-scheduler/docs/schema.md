@@ -466,6 +466,15 @@ to one per shift and employee. The insert trigger audits the reporting actor and
 coverage belongs to the manager. Audit events omit leave cause and classification.
 Downgrade refuses to discard retained call-out history.
 
+### 4.15 Store meal-period policies
+
+Migration 0054 adds `store_meal_period_policies`, a trusted opt-in per tenant and
+store with a local effective date and an approval reference. The foreign key
+prevents attaching a policy to another tenant's store. Scheduling roles have
+tenant-scoped read access. Policy writes use the shared schedule evidence lock.
+The migration seeds no policy rows and preserves retained policy evidence on
+downgrade by refusing to drop a populated table.
+
 ## 5. Decisions — resolved in migration `0001` (CS-047)
 1. **Store shape** — ✅ **split** into `stores` (identity) + `store_hours` (per-day), because ~12 tables FK to a
    store and the flat per-day grid is not unique on `location_id` (§3.3).

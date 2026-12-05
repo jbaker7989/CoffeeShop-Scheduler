@@ -28,7 +28,10 @@ Schedule publication already refuses to treat coverage flags as proof of
 recorded meals. Creating or editing persisted meal intervals is outside this
 rule change. The migration seeds no employer records. Provision the opt-in
 after confirming the canonical tenant, store, approval reference and effective
-date. General applications may only read the scoped policy.
+date. A database provisioning operator records those values in
+`store_meal_period_policies`. The approval reference should be an internal record
+identifier. The database policy has no fields for the memo or employee details.
+General applications may only read the scoped policy.
 
 [New York Labor Law §162](https://www.nysenate.gov/legislation/laws/LAB/162)
 and [NY DOL meal period guidance](https://forms.labor.ny.gov/WP/LS443.pdf).

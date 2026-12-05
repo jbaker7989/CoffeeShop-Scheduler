@@ -2,7 +2,7 @@
 
 import os
 import sys
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -12,9 +12,10 @@ import pytest
 if __spec__ is None:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from test_cs021_compliance_verification import NY, TENANT, _proposal, _rule, _snapshot
+
 from compliance.engine import Break, MealPeriodPolicy, evaluate
 from data_access.session import open_session_context
-from test_cs021_compliance_verification import NY, TENANT, _proposal, _rule, _snapshot
 
 OVERNIGHT = "NY-MEAL-EARLY-LATE-START"
 NOON = "NY-MEAL-NOON"
@@ -82,7 +83,7 @@ def test_overnight_uses_elapsed_time_at_the_fall_transition():
 
 # spec: F19.ac23 — exactly six continuous hours pass; one more second requires another meal.
 def test_continuous_work_is_checked_separately_from_the_window():
-    start, end = local(13), local(0, 45, day=11)
+    start, end = local(13), local(1, 45, day=11)
     meal = (local(19), local(19, 45))
     assert verdict(check(start, end, meal), OVERNIGHT) == "PASS"
     misplaced = (local(19, second=1), local(19, 45, second=1))
