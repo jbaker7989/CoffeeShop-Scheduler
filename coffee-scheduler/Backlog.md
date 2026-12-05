@@ -358,10 +358,9 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 - **Acceptance tests:** single/two/three-shift floors; short fixed vs irregular shift; report with no work; partial attendance; regular vs overtime attendance rate; missing rate fails closed; no tip-credit assumption introduced; replay yields one stable premium obligation identity (idempotent).
 
 ### CS-021b — NYC-FWW-CHANGE-PREMIUM tiered schedule-change premium matrix
-- **Feature:** [F19](./FEATURES.md)/[F28](./FEATURES.md) · **Priority:** P1 · **Size:** M · **Status:** Open · **Owner area:** Labor Compliance (engine) + n8n/Scheduler (schedule-change events)
-- **Dependency:** a typed original-vs-changed schedule record with publication timestamps, coverage/initiator evidence, and employer-category (covered fast-food) — none of which the current `Proposal`/workbook carry. The rule currently uses `metric=premium_amount` which the engine refuses to score (fail-closed, correct).
-- **Reproduction:** `_judge_rule` raises `ComplianceConfigError` for `premium_amount`; the `$10–$75` tiers are an unstructured `value_text`.
-- **Acceptance tests:** exact 14-day / 7-day / 24-hour notice boundaries (DST-spanning notice); increase vs decrease vs no-net-change; multiple changes; already-compensated change; wrong employer category; unknown applicability fails closed; employee request/consent kept separate from payment; stable change identity across retries.
+- **Feature:** [F19](./FEATURES.md)/[F28](./FEATURES.md) · **Priority:** P1 · **Size:** M · **Status:** In review (PR open) · **Owner area:** Labor Compliance (engine)
+- **Outcome:** The engine prices injected `ScheduleChangeEvent` records from the structured 3×3 matrix and emits one stable obligation per change. Malformed tiers or a missing record for a declared change fail closed. F19 AC17 covers the notice boundaries, employer coverage, consent, carve-outs, and quote deduplication.
+- **Dependency:** The production posted-schedule baseline belongs to [[CS-078]] and [[CS-018]]/[[CS-079]] (F14/F74). The workbook row stays VERIFY pending evidence review.
 
 ### CS-021c — FED-MINOR-1415-OCCUPATION typed duty/equipment evidence
 - **Feature:** [F19](./FEATURES.md)/[F24](./FEATURES.md) · **Priority:** P1 · **Size:** S · **Status:** Open · **Owner area:** Labor Compliance (engine) + Roster (F24 duty fields)
@@ -2481,7 +2480,7 @@ closing regression evidence.
 | CS-020 | F15 | P2 | M | Not started |
 | CS-021 | F19 | P1 | M | In progress — canonical workbook counts 23/7/1. Remaining operational evidence and rule work are tracked in CS-021a–h. |
 | CS-021a | F10/F19 | P1 | M | `NY-CALLIN-HOSP` — multi-shift 3/6/8h call-in floors + split attendance/basic-min rate. Needs report/attendance/shift-count contract. |
-| CS-021b | F19/F28 | P1 | M | `NYC-FWW-CHANGE-PREMIUM` — tiered schedule-change premium matrix. Needs typed schedule-change-event contract. |
+| CS-021b | F19/F28 | P1 | M | `NYC-FWW-CHANGE-PREMIUM` — tiered premiums for injected schedule changes. Production baseline deferred to F14/F74. |
 | CS-021c | F19/F24 | P1 | S | `FED-MINOR-1415-OCCUPATION` — typed duty/equipment evidence + espresso classification. Roster carries titles only. |
 | CS-021d | F19/F26 | P1 | M | In progress — supervising cert-holder over actual operating intervals + CS-022 effective-date reconciliation. |
 | CS-021e | F10/F19 | P1 | M | `NY-SPREAD-10H` — workday grouping, scoped basic-min floor, one-premium-per-workday identity. Needs DB workday model. |

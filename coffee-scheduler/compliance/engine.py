@@ -8,11 +8,13 @@ list them, and dropping them would make minor-occupation rules invisible.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from data_access.session import execute_statement
@@ -49,16 +51,16 @@ ROLES = frozenset({"Barista", "Register", "Shift lead"})
 WEEKLY_METRICS = frozenset({
     "hours_per_week", "hours_per_day", "days_per_week", "span_hours", "rest_hours_between_shifts",
 })
-# Specific statutory rules a generic consent waiver may NEVER suppress, so the protection is invariant
-# to a stale `waivable_by_consent=TRUE` field on an un-upgraded row. NYC Admin Code 20-1231 owes the
-# clopening pay regardless of written consent, so consent cannot flip its rest-rule FAIL to a "waived"
-# PASS. Scoped by rule_id, NOT by metric: a company rest-hours *policy* rule may still be consent-
-# waivable, so only the statutory clopening rule is listed here.
 # Future verified profiles must supply supervision evidence. The seeded workbook still uses the
 # legacy crew-headcount metric, whose supported vocabulary is pinned independently.
 SUPERVISION_VOCABULARY = ("supervising_certified_staff_on_site", ">=", "HEADCOUNT")
 EVALUABLE_VOCABULARY = SUPPORTED | {SUPERVISION_VOCABULARY}
-NON_WAIVABLE_BY_CONSENT_RULES = frozenset({"NYC-FWW-CLOPEN"})
+CHANGE_PREMIUM_RULE = "NYC-FWW-CHANGE-PREMIUM"
+# Preserve statutory pay under a stale waivable_by_consent=TRUE row (§§20-1222, 20-1231).
+NON_WAIVABLE_BY_CONSENT_RULES = frozenset({"NYC-FWW-CLOPEN", CHANGE_PREMIUM_RULE})
+CHANGE_NOTICE_BUCKETS = frozenset({"<14d", "<7d", "<24h"})
+CHANGE_IMPACTS = frozenset({"added", "no_impact", "reduced"})
+CHANGE_CLOSURE_REASONS = frozenset({"safety", "utility", "transit", "disaster", "emergency"})
 LAW_ID = re.compile(r"\b[A-Z]{2,}(?:-[A-Z0-9]+)+\b")
 FLAG = re.compile(r"^([A-Za-z_]+)=(TRUE|FALSE)$", re.I)
 CLOCK = re.compile(r"(\d{1,2}:\d{2})")
@@ -103,6 +105,25 @@ class ShiftSpan:
     # (to keep same-employer shifts and drop different-employer ones); overlap and weekly/minor rules
     # use every span regardless, so an untagged span (None) is unaffected by that scope.
     location_id: int | None = None
+
+
+@dataclass(frozen=True)
+class ScheduleChangeEvent:
+    """One change for the proposal's employee, containing only the affected shifts.
+
+    Empty original or changed tuples represent an addition or cancellation. `posted_on`
+    is the instant the change was communicated against the posted schedule.
+    """
+
+    original_shifts: tuple[ShiftSpan, ...]
+    changed_shifts: tuple[ShiftSpan, ...]
+    posted_on: datetime
+    initiator: Literal["employer", "employee"]
+    change_impact: Literal["added", "no_impact", "reduced"]
+    employee_requested_in_writing: bool = False
+    shift_trade: bool = False
+    employer_closure_reason: Literal["safety", "utility", "transit", "disaster", "emergency"] | None = None
+    triggers_overtime: bool = False
 
 
 @dataclass(frozen=True)
@@ -203,6 +224,7 @@ class Proposal:
     # evaluation. None = not provided → the conservative role-title allow-list is used unchanged.
     # Appended LAST, after protected_leave, so positional callers cannot shift into it.
     assignment_stations: tuple[str, ...] | None = None
+    schedule_change_event: ScheduleChangeEvent | None = None
 
 
 @dataclass(frozen=True)
@@ -367,6 +389,7 @@ class RuleResult:
     priority: int
     enforcement: str
     bound: Decimal | None = None
+    premium_identity: tuple | None = None
 
 
 @dataclass(frozen=True)
@@ -494,6 +517,8 @@ def judge(
         if not _jurisdiction_ok(rule, snapshot.jurisdictions):
             continue
         if not _age_ok(rule, age):
+            continue
+        if rule.rule_id == CHANGE_PREMIUM_RULE and not _trigger_ok(rule, proposal):
             continue
         if not _flag_ok(rule, snapshot.employer_flags):
             continue
@@ -1092,7 +1117,7 @@ def _judge_rule(rule, snapshot, proposal, zone, shift_day, supervision: Supervis
             None, rule.value_num,
         )
     if key == ("premium_amount", "", "USD"):
-        raise ComplianceConfigError(f"{rule.rule_id} premium tiers are prose; refusing to invent an amount")
+        return _schedule_change_premium(rule, snapshot, proposal)
     if key == ("rest_hours_between_shifts", ">=", "HOURS"):
         gap = _rest_gap(proposal, zone)
         if gap >= rule.value_num:
@@ -1487,12 +1512,109 @@ def _is_max(row) -> bool:
     return row.metric in {"hours_per_day", "hours_per_week", "days_per_week", "span_hours"}
 
 
-def _result(rule, result, cost, reason, waived, bound=None) -> RuleResult:
+def _result(rule, result, cost, reason, waived, bound=None, *, premium_identity=None) -> RuleResult:
     if result not in RESULTS:
         raise ComplianceConfigError(result)
     return RuleResult(
         rule.rule_id, result, cost, reason, rule.verification_status, waived,
-        rule.metric, rule.priority, rule.enforcement, bound,
+        rule.metric, rule.priority, rule.enforcement, bound, premium_identity,
+    )
+
+
+def _unique_tier_entries(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    entries = dict(pairs)
+    if len(entries) != len(pairs):
+        raise ValueError("duplicate tier key")
+    return entries
+
+
+def _change_tiers(rule: Rule) -> dict[str, dict[str, int]]:
+    """Read the Labor_Rules.value_text JSON object of whole USD amounts."""
+    error = f"{rule.rule_id} premium tiers are prose or invalid; refusing to invent an amount"
+    if rule.rule_id != CHANGE_PREMIUM_RULE or rule.value_num is not None:
+        raise ComplianceConfigError(error)
+    try:
+        matrix = json.loads(rule.value_text, object_pairs_hook=_unique_tier_entries)
+    except (ValueError, TypeError, RecursionError):
+        raise ComplianceConfigError(error) from None
+    if not isinstance(matrix, dict) or matrix.keys() != CHANGE_NOTICE_BUCKETS:
+        raise ComplianceConfigError(error)
+    for tier in matrix.values():
+        if not isinstance(tier, dict) or tier.keys() != CHANGE_IMPACTS:
+            raise ComplianceConfigError(error)
+        if any(type(amount) is not int or amount <= 0 for amount in tier.values()):
+            raise ComplianceConfigError(error)
+    return matrix
+
+
+def _change_shift_version(spans: tuple[ShiftSpan, ...]) -> tuple:
+    if not isinstance(spans, tuple):
+        raise ComplianceConfigError("schedule change requires original and changed shift tuples")
+    version = []
+    for span in spans:
+        if not isinstance(span, ShiftSpan) or not all(isinstance(dt, datetime) for dt in (span.start, span.end)):
+            raise ComplianceConfigError("schedule change requires valid shift spans")
+        _validate_span_times(span.start, span.end, "schedule change shift")
+        version.append((_utc(span.start).isoformat(), _utc(span.end).isoformat(),
+                        str(span.location_id or ""), str(span.shift_id or "")))
+    return tuple(sorted(version))
+
+
+def _schedule_change_premium(rule: Rule, snapshot: Snapshot, proposal: Proposal) -> RuleResult:
+    if rule.rule_id != CHANGE_PREMIUM_RULE:
+        raise ComplianceConfigError(f"{rule.rule_id} premium tiers are prose; refusing to invent an amount")
+    event = proposal.schedule_change_event
+    if not isinstance(event, ScheduleChangeEvent):
+        raise ComplianceConfigError(f"{rule.rule_id} requires a schedule change record")
+    if (
+        event.initiator not in ("employer", "employee")
+        or any(type(value) is not bool for value in (
+            event.employee_requested_in_writing, event.shift_trade, event.triggers_overtime,
+        ))
+        or (event.employer_closure_reason is not None
+            and (not isinstance(event.employer_closure_reason, str)
+                 or event.employer_closure_reason not in CHANGE_CLOSURE_REASONS))
+    ):
+        raise ComplianceConfigError(f"{rule.rule_id} has invalid initiator or carve-out evidence")
+    if (
+        event.initiator == "employee" or event.employee_requested_in_writing or event.shift_trade
+        or event.employer_closure_reason is not None or event.triggers_overtime
+    ):
+        return _result(rule, "PASS", None, f"{rule.rule_id} exempt schedule change", None)
+    if not isinstance(event.posted_on, datetime) or event.posted_on.utcoffset() is None:
+        raise ComplianceConfigError(f"{rule.rule_id} requires timezone-aware posted_on")
+    if not isinstance(event.change_impact, str) or event.change_impact not in CHANGE_IMPACTS:
+        raise ComplianceConfigError(f"{rule.rule_id} requires a valid change impact")
+    if (str(proposal.tenant_id) != str(snapshot.tenant_id) or proposal.employee_id != snapshot.employee.employee_id
+            or not proposal.employer_id):
+        raise ComplianceConfigError(f"{rule.rule_id} requires a scoped tenant, employer and employee")
+    original = _change_shift_version(event.original_shifts)
+    changed = _change_shift_version(event.changed_shifts)
+    if not original and not changed:
+        raise ComplianceConfigError(f"{rule.rule_id} change record has no affected shifts")
+    if original == changed:
+        return _result(rule, "PASS", None, f"{rule.rule_id} shift versions are identical", None)
+    posted_on = _utc(event.posted_on)
+    # A moved or canceled shift keeps its original start in the notice calculation.
+    first_start = min(_utc(span.start) for span in event.original_shifts + event.changed_shifts)
+    notice = first_start - posted_on
+    if notice >= timedelta(days=14):
+        return _result(rule, "PASS", None, f"{rule.rule_id} at least 14 days' notice", None)
+    # The plan assigns exact 24-hour and seven-day notice to the costlier tier.
+    if notice <= timedelta(hours=24):
+        bucket = "<24h"
+    elif notice <= timedelta(days=7):
+        bucket = "<7d"
+    else:
+        bucket = "<14d"
+    amount = Decimal(_change_tiers(rule)[bucket][event.change_impact])
+    identity = (
+        str(proposal.tenant_id), proposal.employer_id, proposal.employee_id,
+        (original, changed), posted_on.isoformat(), event.change_impact,
+    )
+    return _result(
+        rule, "PREMIUM", amount, f"{rule.rule_id} {bucket} notice, {event.change_impact} hours",
+        None, premium_identity=identity,
     )
 
 
@@ -1514,7 +1636,9 @@ def _trigger_ok(rule, proposal) -> bool:
         # ordinary schedule with no cover condition and no protected leave stays out of scope.
         return bool(proposal.requires_employee_to_find_cover) or _essta_context(proposal) == "protected"
     if key == ("premium_amount", "", "USD"):
-        return proposal.schedule_change
+        return proposal.schedule_change or (
+            rule.rule_id == CHANGE_PREMIUM_RULE and proposal.schedule_change_event is not None
+        )
     return True
 
 
@@ -1560,6 +1684,10 @@ def _age_ok(rule, age) -> bool:
 
 def _flag_ok(rule, flags) -> bool:
     spec = (rule.requires_employer_flag or "").strip()
+    if rule.rule_id == CHANGE_PREMIUM_RULE:
+        if spec and spec.upper() != "FWW_COVERED=TRUE":
+            raise ComplianceConfigError(f"{rule.rule_id} requires the fww_covered=TRUE employer flag")
+        spec = "fww_covered=TRUE"
     if not spec:
         return True
     match = FLAG.fullmatch(spec)

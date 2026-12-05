@@ -30,7 +30,7 @@ enforces the counts and statuses.
 | `NY-MEAL-EARLY-LATE-START` | VERIFY (blocked) | Source confirmed; "at a time midway" placement latitude is an unsettled edge not to be invented. |
 | `NY-CALLIN-HOSP` | VERIFY (blocked) | Engine models only the single-shift 3h floor at the regular rate. |
 | `FED-MINOR-1415-OCCUPATION` | VERIFY (blocked) | Role→duty mapping is a contested, conservative assumption. |
-| `NYC-FWW-CHANGE-PREMIUM` | VERIFY (blocked) | `premium_amount` tier string is unevaluable; engine raises. |
+| `NYC-FWW-CHANGE-PREMIUM` | VERIFY | The engine prices injected changes from the structured matrix. The production posted-schedule baseline is deferred to F14/F74. |
 | `NYC-FWW-CLOPEN` | VERIFY (blocked, [[CS-021g]]) | Round 3: consent cannot WAIVE the rule (data + engine-invariant); $100 premium still unpriced. |
 | `NYC-ESSTA-NO-REPLACE` | VERIFY (blocked, [[CS-021h]]) | Round 3: engine generalized to protected safe/sick/prenatal leave + fails closed; restricted classification reader staged. Production leave authority remains open. |
 | `NYC-FPC-COVERAGE` | **VERIFIED for the canonical demo** | The exact supervision rule supports the approved demo window. Production actual-supervision authority remains open. |
@@ -113,9 +113,12 @@ enforces the counts and statuses.
 
 ### NYC-FWW-CHANGE-PREMIUM — schedule-change premium
 - **Source:** NYC Admin Code § 20-1222; DCWP fast-food guidance.
-- **Engine coverage gap:** `metric = premium_amount`, `value_text = "Tiered $10–$75 …"` → the engine
-  **raises `ComplianceConfigError`** (correct fail-closed) but is therefore **unevaluable**. Must be split
-  into one structured row per tier with a modeled amount. **Blocker.** (AC3 test.)
+- **Engine coverage (CS-021b):** The `premium_amount` rule reads a JSON matrix in `value_text` with
+  the three notice buckets and three impacts in whole USD. It prices an injected `ScheduleChangeEvent`
+  for a covered employer and emits a stable per-change identity. The prose format still raises
+  `ComplianceConfigError` on a change requiring pricing. (AC3 and AC17 tests.)
+- **Remaining dependency:** CS-078 and CS-018/CS-079 supply the production posted-schedule baseline.
+  The row stays VERIFY pending the evidence-matrix review.
 
 ### NYC-FWW-CLOPEN — clopening rest / premium  *(consent-waiver guard round 3; [[CS-021g]])*
 - **Source:** NYC Admin Code § 20-1231. "The fast food employer **shall pay the employee $100 for each

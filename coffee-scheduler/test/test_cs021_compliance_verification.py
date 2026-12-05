@@ -36,6 +36,7 @@ from compliance.engine import (  # noqa: E402
     Employee,
     Proposal,
     Rule,
+    ScheduleChangeEvent,
     ShiftSpan,
     Snapshot,
     Waiver,
@@ -407,8 +408,16 @@ class NoInventedPremium(unittest.TestCase):
             consequence="Pay premium per change inside 14-day window", priority=71,
             verification_status="VERIFY",
         )
-        with self.assertRaises(ComplianceConfigError):
-            evaluate(_proposal(schedule_change=True), snapshot=_snapshot([change]))
+        proposed = _proposal(employer_id="employer-1")
+        proposed.schedule_change_event = ScheduleChangeEvent(
+            original_shifts=(),
+            changed_shifts=(ShiftSpan(proposed.start_at, proposed.end_at),),
+            posted_on=proposed.start_at - timedelta(days=2),
+            initiator="employer",
+            change_impact="added",
+        )
+        with self.assertRaisesRegex(ComplianceConfigError, "premium tiers"):
+            evaluate(proposed, snapshot=_snapshot([change], employer_flags={"fww_covered": True}))
 
 
 class SpreadBehaviorUnverified(unittest.TestCase):

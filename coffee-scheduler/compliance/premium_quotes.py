@@ -1,28 +1,40 @@
-"""Producer of schedule/crew-scoped :class:`PremiumQuote` obligations.
-
-Phase 0 ships the seam only: it yields nothing, so the solver objective is byte-identical
-to today. The parallel stories fill it in:
-
-* CS-021g — emit a ``pair``-scoped quote for a priced ``NYC-FWW-CLOPEN`` clopening, with a
-  stable ``(tenant, employer, employee, dayD, dayD+1, rule_id)`` identity, regardless of
-  consent.
-* CS-021b — emit a ``change``-scoped quote for a priced ``NYC-FWW-CHANGE-PREMIUM`` schedule
-  change, keyed by the changed shift against a posted-schedule baseline.
-
-Keeping the producer separate from ``legality_from_compliance`` (which is strictly
-per-candidate) lets CS-091 collect the schedule-scoped obligations once per solve.
-"""
+"""Produce schedule-scoped obligations once per solve from injected compliance evidence."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from dataclasses import replace
 from typing import Any
 
 from contracts.premium import PremiumQuote
 
+from .engine import CHANGE_PREMIUM_RULE, ComplianceConfigError, Proposal, Snapshot, judge
 
-def schedule_scoped_premium_quotes(inputs: Any, legality: Any = None) -> tuple[PremiumQuote, ...]:
-    """Return every schedule/crew-scoped premium obligation for this solve.
 
-    Phase 0: returns ``()``. CS-021g/CS-021b populate the clopening and change branches.
+def schedule_scoped_premium_quotes(
+    inputs: Any,
+    legality: Any = None,
+    *,
+    schedule_changes: Iterable[tuple[Snapshot, Proposal]] = (),
+) -> tuple[PremiumQuote, ...]:
+    """Quote injected changes against their scoped snapshots.
+
+    The publish and re-plan workflows own the future source of `schedule_changes`.
     """
-    return ()
+    quotes: dict[tuple, PremiumQuote] = {}
+    for snapshot, proposal in schedule_changes:
+        if proposal.schedule_change_event is None:
+            continue
+        rules = [rule for rule in snapshot.rules if rule.rule_id == CHANGE_PREMIUM_RULE]
+        if not rules:
+            continue
+        for result in judge(replace(snapshot, rules=rules), proposal).binding:
+            if result.result != "PREMIUM":
+                continue
+            quote = PremiumQuote(
+                result.rule_id, int(result.premium_cost_usd) * 100, "change", result.premium_identity,
+            )
+            prior = quotes.setdefault(quote.identity, quote)
+            if prior != quote:
+                raise ComplianceConfigError(f"{quote.rule_id} has conflicting prices for one change")
+    return tuple(quotes.values())
