@@ -9,7 +9,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from compliance import site_supervision
@@ -27,6 +27,9 @@ from contracts.forecast import (
     window_for,
 )
 from data_access.session import execute_statement, open_session_context
+
+if TYPE_CHECKING:
+    from compliance.engine import Proposal, Snapshot
 
 OVERHEAD_CATEGORY = "(per transaction overhead)"
 
@@ -200,6 +203,7 @@ class SolverInputs:
     demand_gaps: frozenset[tuple[int, str, datetime]]
     supervision_requirements: tuple[site_supervision.Requirement, ...] = ()
     supervision_timezone: ZoneInfo | None = None
+    clopening_evaluations: tuple[tuple[Snapshot, Proposal], ...] = ()
 
 
 def _value(row: Mapping[str, Any], name: str) -> Any:

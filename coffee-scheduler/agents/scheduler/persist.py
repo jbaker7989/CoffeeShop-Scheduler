@@ -52,7 +52,7 @@ def persist_schedule(
             end = shift_instant(shift.day, shift.end_hour, zone)
             if end <= start:
                 raise ValueError("shift end must be after shift start")
-            spans[shift.employee_id].append(engine.ShiftSpan(start, end))
+            spans[shift.employee_id].append(engine.ShiftSpan(start, end, worked=False))
             shifts.append((shift, start, end))
 
         issues = site_supervision.issues_for_week(conn, tenant_id, location_id, week_start, zone, [

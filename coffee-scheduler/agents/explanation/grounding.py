@@ -136,7 +136,7 @@ def _judge_shift(conn, tenant: str, shift: UUID, row: tuple) -> frozenset[RuleFa
             tenant_id=tenant, location_id=location, employee_id=employee_id, role=role,
             start_at=start, end_at=end, breaks=[], week_start=week_start,
             week_shifts=[
-                engine.ShiftSpan(peer_start, peer_end, str(peer_id))
+                engine.ShiftSpan(peer_start, peer_end, str(peer_id), worked=False)
                 for worker, peer_id, _, peer_start, peer_end, _ in roster if worker == employee_id
             ],
             week_complete=True, crew=sorted(crew, key=lambda member: member.employee_id), crew_complete=True,
