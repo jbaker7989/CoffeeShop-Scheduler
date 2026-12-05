@@ -202,6 +202,7 @@ Features yet to be built for the Predictive Smart Shift Scheduler (build target 
 ### F14. Call-out & swap workflow
 - **Status:** Not started · **Size:** L · **Priority:** P2
 - **Description:** Stateful LangGraph workflow for call-outs and swaps with long waits, loops and manager approval. Finds eligible, legal cover (skills, hours, minor limits, key-holder/FPC coverage) and **never requires a sick employee to find their own replacement** — this is the `NYC-ESSTA-NO-REPLACE` rule and must be cited by ID in the workflow's hard-stop branch so it is auditable. **Call-in pay premium**: `NY-CALLIN-HOSP` (paid the lesser of 3 hrs or scheduled shift on report-and-send-home) must be priced into the cost objective when a shift is cancelled after report time — the workflow surfaces the premium to payroll via F16. Both rules already exist in `Labor_Rules`; this feature wires them into behaviour.
+- **Cross-references:** CS-021h supplies the trusted call-out leave fact for F19.ac11–F19.ac18. The approved canonical call-out source belongs to CS-018.
 - **Expected outcome:** Realistic day-of operations that respect ESSTA cover rights, price call-in pay, and produce a replacement candidate the manager can approve — the headline "smart" capability.
 
 ### F15. Staff Comms (SMS) + consent
