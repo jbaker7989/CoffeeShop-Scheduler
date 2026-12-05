@@ -1,0 +1,52 @@
+{
+  "name": "Scheduled weather ingestion",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 6 * * 1"
+            }
+          ]
+        }
+      },
+      "id": "e8e684d0-15c3-4621-8320-753d264cc521",
+      "name": "Weekly schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "executeOnce": true,
+        "command": "set -eu\ncd \"${COFFEE_SCHEDULER_REPO_DIR:?Set COFFEE_SCHEDULER_REPO_DIR to the repository root}\"\n: \"${DATABASE_URL:?Set DATABASE_URL in the worker environment}\"\nwork_dir=$(mktemp -d)\ntrap 'rm -rf -- \"$work_dir\"' EXIT\npython3 data/build_weather_forecast.py --out \"$work_dir/weather_forecast.xlsx\"\npython3 scripts/etl_excel_to_postgres.py --database-url \"$DATABASE_URL\" --data-dir \"$work_dir\" --weather-only"
+      },
+      "id": "aa68d8fa-94aa-4da6-8e80-3f2fcfd612d1",
+      "name": "Build and load weather",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [240, 0],
+      "onError": "stopWorkflow"
+    }
+  ],
+  "connections": {
+    "Weekly schedule": {
+      "main": [
+        [
+          {
+            "node": "Build and load weather",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/New_York"
+  },
+  "active": false
+}
