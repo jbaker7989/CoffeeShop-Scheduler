@@ -13,7 +13,7 @@ EXPECTED_TABLES = {
     "calibration_log", "employees", "employee_availability", "employee_pii", "labor_rules",
     "consent_waivers", "events", "schedules", "shifts", "shift_assignments",
     "forecasts", "rule_eval_log", "rule_eval_log_default", "transactions",
-    "transactions_default", "weather_hourly", "weather_hourly_default", "weather_daily", "schedule_draft_runs",
+    "transactions_default", "store_meal_period_policies", "weather_hourly", "weather_hourly_default", "weather_daily", "schedule_draft_runs",
 }
 EXPECTED_ROLES = {"app_rw", "app_ro", "secrets_rw"}
 DB_DIR = Path(__file__).resolve().parents[1] / "db"

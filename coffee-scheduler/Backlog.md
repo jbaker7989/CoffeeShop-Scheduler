@@ -384,11 +384,10 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 - **Reproduction:** `_read_snapshot` sets `wage_floor = max(...)` of every `rate>=` rule (no date/jurisdiction scope), and spread is not grouped and deduplicated by workday. Tests now cover the exact elapsed-time threshold and DST in both directions.
 - **Acceptance tests:** exactly 10h vs one second over; split shifts incl. unpaid gaps; fall/spring DST; midnight/week boundary; stale/future/foreign rate rows ignored; ambiguous/missing floor fails closed; duplicate evaluation idempotent; employee serving two sites.
 
-### CS-021f — NY-MEAL-EARLY-LATE-START confirm §162(4) midway latitude
-- **Feature:** [F19](./FEATURES.md) · **Priority:** P1 · **Size:** S · **Status:** Open · **Owner area:** Labor Compliance (evidence)
-- **Dependency:** a supported interpretation of midway placement and exception evidence. The [NY DOL LS443 guidance](https://forms.labor.ny.gov/WP/LS443.pdf) restates the placement requirement without a numeric tolerance and describes shorter-period and single-worker cases. Engine handling is already DST-safe, exact-second, clipped to shift, and covers the midpoint strictly.
-- **Reproduction:** the engine requires one break to cover the exact midpoint; without sourced latitude this is a **bounded, stricter-than-required interpretation**, so the row stays `VERIFY` (promotion would rest on an unsourced interpretation of an ambiguous edge).
-- **Acceptance tests:** exactly 6h and 1s over; 13:00/06:00 start boundaries; next-day and DST transitions; multiple fragments; adjacent noon/evening obligations; out-of-shift breaks; once LS443 latitude is sourced, a break within the sourced tolerance passes and outside it fails.
+### CS-021f — NY-MEAL-EARLY-LATE-START meal placement
+- **Feature:** [F19](./FEATURES.md) · **Priority:** P1 · **Size:** S · **Status:** In progress · **Owner area:** Labor Compliance
+- **Candidate outcome:** Implements the approved Blue Coffee Shop meal policy for explicitly provisioned stores. The policy checks meal placement, consecutive work and local start and noon boundaries. See the [meal period contract](./docs/sdd-cs021f-meal-policy.md).
+- **Release gate:** Provision approved tenant and store scope with its effective date and source reference. The ±1-hour company policy leaves the statewide rule at VERIFY. Shorter-meal exceptions need separate authorization and evidence.
 
 ### CS-021g — NYC-FWW-CLOPEN price the $100 clopening premium
 - **Feature:** [F10](./FEATURES.md)/[F19](./FEATURES.md) · **Priority:** P1 · **Size:** M · **Status:** Open · **Owner area:** Labor Compliance (engine) + Payroll (obligation identity)
