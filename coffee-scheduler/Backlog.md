@@ -650,7 +650,7 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 
 ### CS-048 — Scheduled weather ingestion
 - **Feature:** [F48](./FEATURES.md) · **Priority:** P1 · **Size:** S
-- **Status:** Not started
+- **Status:** ⏳ In progress (2026-12-04) — builder refactor **landed**: `data/build_weather_forecast.py` is now importable + idempotent with `build()`/`check_completeness()` (fail-closed on any missing 06:00–22:00 store-hour, all-null counts as missing), atomic temp-write + rename, and shared-SDK telemetry (`weather-ingest`: span `weather.ingest`, counter `weather.rows_upserted`, histogram `weather.missing_hours`, `shutdown()` in `finally`). `n8n/weather_ingest.json` + README committed but **activation is blocked by [[BUG-099]]**: the ETL prunes DB rows absent from the current workbook snapshot, so a weekly partial-window load would delete prior weeks. **Not Done** until BUG-099 (incremental/weather-only ETL entry point) lands and the weekly rerun-no-duplicate / no-prior-week-loss test passes. Offline suite: 15 tests green (1 DB-gated skip); CS-001 validator still green.
 - **Developer:** Unassigned · **Started:** — · **Duration:** ~1d (est.)
 - **Description:** Turn the existing weather builder into an idempotent, observable data job.
 - **Detailed specifications:**
@@ -3166,3 +3166,13 @@ closing regression evidence.
   - Provisioning cannot create evidence for a mismatched tenant, store or station. Existing invalid or archived relationships cannot be used to broaden eligibility.
   - Publication and claim checks reject an assignment with a wrong-store station, and solver consumes only the canonical store mapping.
   - A disposable PostgreSQL regression uses production-like provisioning and application roles to prove wrong-store denial, valid same-store evaluation, and migration reversibility.
+## Defects — found during CS-048 development (2026-12-04)
+
+### BUG-099 — ETL prunes weather rows absent from the current snapshot → weekly incremental load wipes prior weeks
+- **Feature:** [F44](./FEATURES.md) + [F48](./FEATURES.md) · relates to [[CS-048]], [[CS-044]] · **Priority:** P1 · **Size:** M
+- **Status:** 🐞 Open · **Type:** Integration defect (blocks CS-048 n8n activation) · **Found:** 2026-12-04 (CS-048 development)
+- **Symptom:** `scripts/etl_excel_to_postgres.py` loads a full-snapshot workbook and, after upserting, runs `DELETE FROM <table> t WHERE <tenant scope> AND NOT EXISTS (SELECT 1 FROM <stage> s WHERE <keys>)` for each table (line ~297). `weather_hourly` / `weather_daily` are in `BULK_TABLES` and are pruned this way. A CS-048 weekly job that builds only a trailing window and runs this ETL would therefore **delete every weather row outside that window** — all prior weeks — defeating the idempotent-accumulation the story needs.
+- **Cause:** the ETL is a whole-snapshot reconciler (upsert-then-prune to match the file exactly), with no incremental/append mode. CS-048's design assumed the `ON CONFLICT` upsert alone was sufficient; the prune step was missed.
+- **Fix:** add an incremental ETL entry point (e.g. `--weather-only` / append mode) that upserts the window's `weather_hourly`/`weather_daily` rows and **skips the prune** for those tables, so earlier weeks are preserved. Gate it so full-snapshot loads still reconcile as today.
+- **Tests:** DB-gated — load week A, then week B via the incremental path; assert week A rows survive and week B is present; load week B twice → row counts unchanged (idempotent). Reproduce against CI's migrate→ETL→seed flow.
+- **Why it matters:** until this lands, the CS-048 `n8n/weather_ingest.json` weekly workflow **cannot be safely activated**; CS-048 stays In progress.
