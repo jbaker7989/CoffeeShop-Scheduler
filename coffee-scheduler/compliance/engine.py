@@ -423,6 +423,7 @@ def evaluate(proposal: Proposal, *, snapshot: Snapshot | None = None, persist: b
     _validate_proposal_times(proposal)
     if snapshot is None:
         snapshot = load_snapshot(proposal, dsn=dsn) if conn is None else load_scoped_snapshot(conn, proposal)
+    _require_active_company_meal_rules(snapshot, proposal)
     evaluation = judge(snapshot, proposal, supervision=supervision)
     if persist:
         when = clock or datetime.now(ZoneInfo("UTC"))
@@ -881,8 +882,6 @@ def _read_snapshot(conn, proposal: Proposal) -> Snapshot:
     policy = None if policy_row is None else MealPeriodPolicy(
         str(proposal.tenant_id), proposal.location_id, policy_row[0],
     )
-    if policy is not None and not SCOPED_MEAL_RULES.issubset(rule.rule_id for rule in rules):
-        raise ComplianceUnavailable("Company meal policy requires the canonical noon and overnight rules.")
     return Snapshot(
         tenant_id=str(proposal.tenant_id),
         timezone=tenant[0],
@@ -1162,6 +1161,21 @@ def _judge_rule(rule, snapshot, proposal, zone, shift_day, supervision: Supervis
             None, rule.value_num,
         )
     raise ComplianceConfigError(f"no handler for {key}")
+
+
+def _require_active_company_meal_rules(snapshot: Snapshot, proposal: Proposal) -> None:
+    policy = snapshot.meal_period_policy
+    if policy is None or not snapshot.timezone:
+        return
+    shift_day = proposal.start_at.astimezone(ZoneInfo(snapshot.timezone)).date()
+    if not policy.applies(proposal, shift_day):
+        return
+    active = [
+        rule.rule_id for rule in snapshot.rules if rule.rule_id in SCOPED_MEAL_RULES
+        and _in_force(rule, shift_day) and _jurisdiction_ok(rule, snapshot.jurisdictions)
+    ]
+    if len(active) != len(SCOPED_MEAL_RULES) or set(active) != SCOPED_MEAL_RULES:
+        raise ComplianceUnavailable("Company meal policy requires one active version of each meal rule.")
 
 
 def _company_meal(rule: Rule, proposal: Proposal, zone: ZoneInfo) -> RuleResult:
