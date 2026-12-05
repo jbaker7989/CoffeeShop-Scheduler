@@ -23,6 +23,10 @@ permissions:
 
 env:
   PYTHON_VERSION: "3.14"
+  # Run GitHub's JavaScript-based actions (checkout, setup-python) on Node 24 to clear the
+  # Node 20 end-of-life deprecation warnings ahead of GitHub's migration. Cosmetic: CI runs
+  # no Node tooling of its own, so this never affects test pass/fail.
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   # The suite skips DB-backed tests when DATABASE_URL is unset, so CI sets it explicitly.
   # The owner DSN is what local dev uses; app_rw is exercised by the tests themselves.
   DATABASE_URL: postgresql://coffeeshop:coffeeshop@localhost:5432/coffeeshop
