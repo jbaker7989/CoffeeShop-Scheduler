@@ -156,22 +156,27 @@ class RulesAdminTests(unittest.TestCase):
     def test_list_includes_badges_pay_only_and_reconciliation(self):
         rows = rules_admin.list_rules(self.conn, {"tenant_id": TENANT})
         self.assertEqual(31, len(rows))
-        self.assertEqual({"VERIFIED", "VERIFY", "ASSUMPTION"}, {r["verification_status"] for r in rows})
+        statuses = {row["rule_id"]: row["verification_status"] for row in rows}
+        self.assertEqual("VERIFIED", statuses["NYC-FPC-COVERAGE"])
+        self.assertEqual("ASSUMPTION", statuses["NYC-FWW-CHANGE-PREMIUM"])
+        self.assertEqual("ASSUMPTION", statuses["NYC-FWW-CLOPEN"])
+        self.assertLessEqual(set(statuses.values()), {"VERIFIED", "ASSUMPTION", "VERIFY"})
         self.assertIn("PAY_ONLY", {r["enforcement"] for r in rows})
         self.assertTrue(all(r["reconciliation_status"] in {"clean", "conflict", "unverified_law"} for r in rows))
 
     # spec: F34.ac2
     def test_unverified_blocking_rule_is_rejected(self):
-        old = rules_admin.get_rule(self.conn, "NY-CALLIN-HOSP", tenant_id=TENANT)
+        rule_id = "NYC-FWW-CHANGE-PREMIUM"
+        old = rules_admin.get_rule(self.conn, rule_id, tenant_id=TENANT)
         with self.assertRaisesRegex(rules_admin.ValidationError, "design decision required"):
-            rules_admin.patch_rule(self.conn, "NY-CALLIN-HOSP", {"enforcement": "HARD", "notes": None, "source_citation": None}, if_match=old["etag"], principal=self.principal)
+            rules_admin.patch_rule(self.conn, rule_id, {"enforcement": "HARD", "notes": None, "source_citation": None}, if_match=old["etag"], principal=self.principal)
 
     # spec: BUG-015 / F34.ac3
     def test_effective_date_gap_is_reported(self):
         old = rules_admin.get_rule(self.conn, "NYC-FPC-COVERAGE", tenant_id=TENANT)
         self.conn.execute("UPDATE coverage_rules SET validity = daterange(%s, %s, '[)') WHERE rule_id = 'COV-FPC'", (date(2026, 1, 1), date(2026, 2, 1)))
         with self.assertRaises(rules_admin.ReconciliationError) as caught:
-            rules_admin.patch_rule(self.conn, "NYC-FPC-COVERAGE", {"effective_to": date(2026, 3, 1)}, if_match=old["etag"], principal=self.principal)
+            rules_admin.patch_rule(self.conn, "NYC-FPC-COVERAGE", {"effective_to": date(2026, 1, 20)}, if_match=old["etag"], principal=self.principal)
         self.assertIn("effective_date_gap", str(caught.exception))
 
     # spec: BUG-016 / F34 effective-dated rule administration

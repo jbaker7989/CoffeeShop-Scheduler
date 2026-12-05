@@ -340,7 +340,7 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 
 ### CS-021 — Compliance verification pass
 - **Feature:** [F19](./FEATURES.md) · **Priority:** P1 (gate before any "legally accurate" demo) · **Size:** M
-- **Status:** Not started (21/31 rules already VERIFIED)
+- **Status:** ✅ Done (2026-12-04) — **0 `VERIFY` rows** (26 `VERIFIED` + 5 `ASSUMPTION`). `data/build_labor_rules.py` regenerates the workbook deterministically (reviewable diff, reproduces byte-for-byte); `test/test_cs021_rule_verification.py` gates zero-`VERIFY`, resolving sources, non-future `verified_on`, closed status vocabulary, and preserved safety-critical values. FWW rules → `ASSUMPTION` (demo tenant `fww_covered=FALSE`, so not a covered fast-food employer); `NY-TIPCREDIT-EXCLUDED` gained a written rationale + 12 NYCRR 146-1.3 citation. Two rules whose modeled value appears to contradict the statute are held as `ASSUMPTION` pending [[BUG-097]] (`NY-CALLIN-HOSP` cap) and [[BUG-098]] (`FED-MINOR-1415-OCCUPATION` allow-list) rather than falsely promoted to `VERIFIED`.
 - **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
 - **Description:** Close the 9 `VERIFY` rows + 1 `ASSUMPTION` against primary sources (not memory).
 - **Detailed specifications:**
@@ -2894,3 +2894,23 @@ closing regression evidence.
   - Apply `COV-KEYHOLDER-OPEN` only at the open hour and `COV-KEYHOLDER-CLOSE` only at the close hour, so differing headcounts are honoured per edge.
   - Fail closed with a typed error naming the rule id when an expected coverage rule is absent, keeping the current "missing rule" behaviour.
   - Add a test with `COV-KEYHOLDER-OPEN = 2`, `COV-KEYHOLDER-CLOSE = 1` asserting the open hour requires 2 and the close hour requires 1, which fails under the current matcher.
+
+## Defects — found during CS-021 verification (2026-12-04)
+
+### BUG-097 — NY-CALLIN-HOSP caps call-in pay by *any* scheduled shift, not a *regularly* scheduled shift
+- **Feature:** [F19](./FEATURES.md) · relates to [[CS-021]] · **Priority:** P2 · **Size:** S
+- **Status:** 🐞 Open · **Type:** Compliance-accuracy defect (modeled value vs statute) · **Found:** 2026-12-04 (CS-021 verification)
+- **Symptom:** `NY-CALLIN-HOSP` is held as `ASSUMPTION` (not `VERIFIED`) because the modeled rule/evaluator caps call-in pay at the "lesser of 3 hrs or scheduled shift", capping by *any* scheduled shift.
+- **Cause:** the NY hospitality wage order (12 NYCRR 146-1.5(a)(1)–(3),(b),(d)) limits that cap to a **regularly scheduled** shift — a fixed, repeating shift normally worked on the same weekday — not any shift. The three-hour floor itself matches.
+- **Fix:** model "regularly scheduled shift" explicitly; handle irregular short shifts, multiple shifts in a day, and the distinct rates for call-in/attendance vs the balance. Verify against 146-1.5 and then flip `NY-CALLIN-HOSP` to `VERIFIED` in `data/build_labor_rules.py`.
+- **Why it matters:** this is a `SOFT_COST` rule, so a wrong cap understates/overstates call-in premium cost in the schedule; it also blocks the CS-021 "legally accurate" claim for this rule. Any value change is solver-affecting — reproduce against CI's migrate→ETL→seed flow.
+- **Source:** [NY hospitality wage order (cr146)](https://dol.ny.gov/system/files/documents/2024/12/cr146.pdf#page=8)
+
+### BUG-098 — FED-MINOR-1415-OCCUPATION blanket Barista exclusion is unsupported by 29 CFR 570.34
+- **Feature:** [F19](./FEATURES.md) · relates to [[CS-021]], [[CS-021c]] · **Priority:** P2 · **Size:** S
+- **Status:** 🐞 Open · **Type:** Compliance-accuracy defect (over-restriction) · **Found:** 2026-12-04 (CS-021 verification)
+- **Symptom:** `FED-MINOR-1415-OCCUPATION` is held as `ASSUMPTION` (not `VERIFIED`) because it uses a `Register`-only allow-list for 14–15-year-olds and excludes `Barista` wholesale.
+- **Cause:** 29 CFR 570.34(i) permits 14–15yos to operate automatic coffee machines, including automatic espresso makers (75 FR 28409); cashiering and bagging are also permitted. A blanket Barista exclusion on equipment grounds is therefore unsupported.
+- **Fix:** review the actual `Barista` and `Shift lead` duties and equipment against 570.33/570.34 and widen the allow-list to the lawfully permitted tasks, rather than excluding the whole role. Then flip to `VERIFIED`.
+- **Why it matters:** `HARD` minor-occupation rule → over-restriction needlessly blocks lawful minor assignments and can make the solver infeasible for stores relying on minor baristas. Coordinate with [[CS-021c]] (minor duty evidence). Solver-affecting — reproduce against CI's migrate→ETL→seed flow.
+- **Source:** [29 CFR 570.34(i)](https://www.ecfr.gov/current/title-29/subtitle-B/chapter-V/subchapter-A/part-570/subpart-C/section-570.34#p-570.34(i))
