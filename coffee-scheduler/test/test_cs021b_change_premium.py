@@ -264,3 +264,7 @@ def test_identical_shift_versions_do_not_make_a_change(snapshot):
     event = change.schedule_change_event
     event = replace(event, changed_shifts=event.original_shifts, change_impact="no_impact")
     assert not premiums(snapshot, replace(change, schedule_change_event=event))
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__]))
