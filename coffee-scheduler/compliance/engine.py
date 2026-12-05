@@ -1195,12 +1195,13 @@ def _company_meal(rule: Rule, proposal: Proposal, zone: ZoneInfo) -> RuleResult:
 
 
 def _company_overnight_meal(breaks: list[Break], start: datetime, end: datetime, minimum: int) -> bool:
-    midpoint = start + (end - start) / 2
+    elapsed = end - start
     complete_meals = sorted(
         (lo, hi) for lo, hi in ((_utc(meal.start), _utc(meal.end)) for meal in breaks)
         if start <= lo and hi <= end and hi - lo >= timedelta(minutes=minimum)
     )
-    if not any(abs(lo - midpoint) <= timedelta(hours=1) for lo, _ in complete_meals):
+    # Double both sides instead of rounding a half-microsecond midpoint.
+    if not any(abs(2 * (lo - start) - elapsed) <= timedelta(hours=2) for lo, _ in complete_meals):
         return False
     cursor = start
     for lo, hi in complete_meals:
