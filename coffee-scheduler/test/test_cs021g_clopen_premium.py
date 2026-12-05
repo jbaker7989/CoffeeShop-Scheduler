@@ -153,3 +153,7 @@ class TestClopeningEvidence:
         result, = judge(_snapshot(), proposal).results
         assert result.result == "PREMIUM"
         assert result.pair_identity == IDENTITY
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__]))
