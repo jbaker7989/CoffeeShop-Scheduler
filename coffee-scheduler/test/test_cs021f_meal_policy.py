@@ -2,6 +2,7 @@
 
 import os
 import sys
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -14,7 +15,7 @@ if __spec__ is None:
 
 from test_cs021_compliance_verification import NY, TENANT, _proposal, _rule, _snapshot
 
-from compliance.engine import Break, MealPeriodPolicy, evaluate
+from compliance.engine import Break, ComplianceUnavailable, MealPeriodPolicy, evaluate
 from data_access.session import open_session_context
 
 OVERNIGHT = "NY-MEAL-EARLY-LATE-START"
@@ -142,6 +143,16 @@ def test_scope_and_effective_date():
     assert verdict(check(local(18), local(2, day=11), meal, location=6), OVERNIGHT) == "FAIL"
     future = MealPeriodPolicy(TENANT, 5, date(2027, 1, 11))
     assert verdict(check(local(18), local(2, day=11), meal, policy=future), OVERNIGHT) == "FAIL"
+
+
+# spec: F19.ac26 — stale legal input cannot silently skip active company meal checks.
+def test_active_policy_refuses_expired_rule():
+    noon = replace(RULES[1], effective_to=date(2027, 1, 10))
+    with pytest.raises(ComplianceUnavailable, match="meal policy requires one active"):
+        evaluate(
+            _proposal(start_at=local(6), end_at=local(12, 30)),
+            snapshot=_snapshot((RULES[0], noon), meal_period_policy=POLICY),
+        )
 
 
 def seed_tenant(conn, uid):
