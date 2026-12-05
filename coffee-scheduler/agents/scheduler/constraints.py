@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
@@ -13,7 +14,13 @@ from zoneinfo import ZoneInfo
 
 from ortools.sat.python import cp_model
 
-from agents.scheduler.coverage_policy import applies_to_store, coverage_headcount, hard_coverage_rules, peak_hours
+from agents.scheduler.coverage_policy import (
+    ObjectiveError,
+    applies_to_store,
+    coverage_headcount,
+    hard_coverage_rules,
+    peak_hours,
+)
 from agents.scheduler.inputs import AvailabilityWindow, EmployeeInput, SolverInputs
 from agents.scheduler.shifts import (
     RULE_MAX_CONSECUTIVE_DAYS,
@@ -29,7 +36,7 @@ from agents.scheduler.shifts import (
     workweek,
     workweek_days,
 )
-from compliance import site_supervision
+from compliance import premium_quotes, site_supervision
 from compliance.engine import (
     Evaluation,
     Proposal,
@@ -42,6 +49,7 @@ from compliance.engine import (
 )
 from compliance.supervision import Interval
 from contracts.forecast import CANONICAL_TZ
+from contracts.premium import PremiumQuote
 
 GROUPS = (
     "legality", "coverage_min_crew", "coverage_key_holder", "coverage_fpc", "coverage_peak_skill",
@@ -75,6 +83,29 @@ class SchedulingModel:
     premiums: dict[tuple[int, int], Decimal]
     full_weeks: tuple[tuple[int, int], ...]
     skipped_minimums: tuple[tuple[int, tuple[int, int]], ...]
+    # CS-091 shared contract: schedule/crew-scoped premium obligations priced in the
+    # objective (clopening pairs, FWW schedule changes). Default empty keeps the model and
+    # objective byte-identical until a producer emits quotes.
+    premium_quotes: tuple[PremiumQuote, ...] = ()
+    premium_rule_ids: frozenset[str] = frozenset()
+
+
+def premium_assignment_keys(quote: PremiumQuote) -> tuple[tuple[int, int], ...]:
+    """Read the ordered solver-side assignment keys named by a scoped quote."""
+    identity = getattr(quote, "identity", None)
+    if (
+        not isinstance(identity, tuple) or not identity
+        or (quote.scope == "pair" and len(identity) != 2)
+        or any(
+            not isinstance(key, tuple) or len(key) != 2
+            or any(type(part) is not int for part in key)
+            or key[1] < 0
+            for key in identity
+        )
+        or len(set(identity)) != len(identity)
+    ):
+        raise ObjectiveError(f"schedule-scoped premium {quote.rule_id!r}: invalid assignment identity {identity!r}")
+    return identity
 
 
 def _slot_start(slot: ShiftSlot) -> datetime:
@@ -230,7 +261,9 @@ def build_model(
         _enforce_supervision(model, inputs, slots, assign, assumptions[site_supervision.RULE_ID])
     excluded: dict[tuple[int, int], LegalityVerdict] = {}
     premiums: dict[tuple[int, int], Decimal] = {}
+    premium_rule_ids: set[str] = set()
     legality = legality or (lambda _employee, _slot: LegalityVerdict(True))
+    quotes = premium_quotes.schedule_scoped_premium_quotes(inputs, legality)
     for employee in employees:
         for slot_index, slot in enumerate(slots):
             verdict = legality(employee, slot)
@@ -245,6 +278,7 @@ def build_model(
                 verdict = LegalityVerdict(False, (*verdict.binding, permit_binding))
             if verdict.allowed and verdict.premiums:
                 premiums[(employee.employee_id, slot_index)] = sum((amount for _rule, amount in verdict.premiums), Decimal())
+                premium_rule_ids.update(rule_id for rule_id, _amount in verdict.premiums)
             if not verdict.allowed or verdict.binding:
                 excluded[(employee.employee_id, slot_index)] = verdict
                 model.Add(assign[(employee.employee_id, slot_index)] == 0).OnlyEnforceIf(assumptions["legality"])
@@ -378,6 +412,23 @@ def build_model(
     if rest_minutes_decimal != rest_minutes_decimal.to_integral_value():
         raise SolverModelError(f"shift_rules rule {RULE_MIN_REST_HOURS!r}: not an exact whole minute")
     rest_minutes = int(rest_minutes_decimal)
+    rest_exceptions: dict[tuple[int, int], set[int]] = {}
+    if inputs.premium_consents:
+        for quote in quotes:
+            if quote.scope != "pair" or quote.consent_required is not True:
+                continue
+            close, opening = premium_assignment_keys(quote)
+            if (quote.rule_id, (close, opening)) not in inputs.premium_consents:
+                continue
+            if close not in assign or opening not in assign:
+                raise ObjectiveError(f"schedule-scoped premium {quote.rule_id!r}: unknown assignment identity {quote.identity!r}")
+            close_index, open_index = close[1], opening[1]
+            close_end = index.minutes_from_base[close_index] + index.duration_minutes[close_index]
+            gap = index.minutes_from_base[open_index] - close_end
+            if close[0] == opening[0] and slots[close_index].day < slots[open_index].day and 0 <= gap < rest_minutes:
+                rest_exceptions.setdefault(close, set()).add(open_index)
+    ordered_slots = sorted(range(len(slots)), key=index.minutes_from_base.__getitem__) if rest_exceptions else []
+    ordered_starts = [index.minutes_from_base[i] for i in ordered_slots]
     days_by_week = workweek_days(calendar_days)
     full_weeks = tuple(iso_week for iso_week, week_days in days_by_week.items() if len(week_days) == 7)
     skipped_minimums: list[tuple[int, tuple[int, int]]] = []
@@ -417,6 +468,18 @@ def build_model(
             model.Add(active >= var + assumptions["shift_rules"] - 1)
             start_at = index.minutes_from_base[slot_index]
             size = index.duration_minutes[slot_index] + rest_minutes
+            if allowed_openings := rest_exceptions.get((employee.employee_id, slot_index)):
+                # Keep actual shift overlap hard. Replace this slot's rest padding with
+                # explicit conflicts only in its elapsed rest window, excluding the consented pairs.
+                size -= rest_minutes
+                end_at = start_at + size
+                first = bisect_left(ordered_starts, end_at)
+                last = bisect_left(ordered_starts, end_at + rest_minutes)
+                for other_index in ordered_slots[first:last]:
+                    if other_index not in allowed_openings:
+                        model.AddBoolOr(~var, ~assign[(employee.employee_id, other_index)]).OnlyEnforceIf(
+                            assumptions["shift_rules"]
+                        )
             intervals.append(model.NewOptionalIntervalVar(start_at, size, start_at + size, active,
                                                           f"rest_e{employee.employee_id}_s{slot_index}"))
         if intervals:
@@ -434,7 +497,10 @@ def build_model(
                     model.Add(var == 0).OnlyEnforceIf(assumptions["availability"])
             if (employee.employee_id, slot.day) in time_off_days:
                 model.Add(var == 0).OnlyEnforceIf(assumptions["time_off"])
-    return SchedulingModel(model, assign, assumptions, excluded, slots, index, premiums, full_weeks, tuple(skipped_minimums))
+    return SchedulingModel(
+        model, assign, assumptions, excluded, slots, index, premiums, full_weeks, tuple(skipped_minimums),
+        premium_quotes=quotes, premium_rule_ids=frozenset(premium_rule_ids),
+    )
 
 
 def _solver() -> cp_model.CpSolver:
