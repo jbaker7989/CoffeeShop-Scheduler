@@ -410,16 +410,105 @@ def load_snapshot(database_url, tenant_slug, data_dir=DEFAULT_DATA, include_pii=
         return LoadReport(source_counts, counts, anomalies)
 
 
+# Tables the incremental (--weather-only) path loads. weather_codes is global reference
+# data; weather_hourly/weather_daily are tenant-scoped and accumulate across weekly runs.
+WEATHER_TABLES = ("weather_codes", "weather_hourly", "weather_daily")
+
+
+def read_weather_snapshot(data_dir=DEFAULT_DATA):
+    """Read ONLY weather_forecast.xlsx into the three weather tables (BUG-099).
+
+    The incremental n8n job's --data-dir is a temp dir holding only the freshly built
+    weather workbook, so this deliberately does not require or read the other four
+    workbooks and runs no cross-table validation — only weather natural-key uniqueness.
+    """
+    data_dir = Path(data_dir)
+    weather = data_dir / "weather_forecast.xlsx"
+    if not weather.exists():
+        raise ETLValidationError(f"missing required workbook: {weather}")
+    t = {}
+    t["weather_codes"] = rows(weather, "Weather_Codes")
+    t["weather_hourly"] = with_tenant([{k: v for k, v in r.items() if k not in {"day_of_week", "store_location"}} for r in rows(weather, "Hourly_Sales_Weather")])
+    t["weather_daily"] = with_tenant([{k: v for k, v in r.items() if k not in {"day_of_week", "store_location"}} for r in rows(weather, "Daily_Sales_Weather")])
+    snapshot = Snapshot(t)
+    # Reuse the natural-key uniqueness guard, but only for the weather tables present.
+    for table in set(snapshot.tables) & set(KEYS):
+        keys = KEYS[table]
+        seen = set()
+        for row in snapshot.tables[table]:
+            key = tuple(row.get(k) for k in keys)
+            if any(v is None for v in key):
+                raise ETLValidationError(f"{table} has missing key {keys}")
+            if key in seen:
+                raise ETLValidationError(f"{table} has duplicate natural key {key}")
+            seen.add(key)
+    return snapshot
+
+
+def present_count(cur, table, stage):
+    """Rows of `stage` (this run's window) that now exist in the target table.
+
+    The natural-key join already carries `tenant_id` for the tenant-scoped weather
+    tables (and `weather_codes` is global), so no extra tenant filter is needed — and
+    the outer query only has `s` in scope. Unlike the whole-snapshot path this never
+    compares against the target total, so accumulated prior weeks are neither flagged
+    as an anomaly nor pruned (BUG-099).
+    """
+    keys = KEYS[table]
+    joins = " AND ".join(f"s.{ident(k)}=t.{ident(k)}" for k in keys)
+    sql = f"SELECT count(*) FROM {ident(stage)} s WHERE EXISTS (SELECT 1 FROM {ident(table)} t WHERE {joins})"
+    return cur.execute(sql).fetchone()[0]
+
+
+def load_weather_increment(database_url, tenant_slug, data_dir=DEFAULT_DATA, dry_run=False):
+    """Incrementally upsert the window's weather rows WITHOUT pruning prior weeks (BUG-099).
+
+    Upserts weather_codes/weather_hourly/weather_daily, skips the whole-snapshot prune,
+    and verifies by "every window row is present in the target" rather than total-count
+    equality. Fails closed if any staged row did not land.
+    """
+    snapshot = read_weather_snapshot(data_dir)
+    source_counts = {table: len(data) for table, data in snapshot.tables.items()}
+    with psycopg.connect(database_url) as conn, conn.cursor() as cur:
+        tenant = cur.execute("SELECT id FROM tenants WHERE slug=%s", (tenant_slug,)).fetchone()
+        if not tenant:
+            raise ETLValidationError(f"unknown tenant slug {tenant_slug!r}")
+        tenant_id = tenant[0]
+        for table, data in snapshot.tables.items():
+            if table != "weather_codes":
+                for row in data:
+                    row["tenant_id"] = tenant_id
+        stages = {}
+        for table in (t for t in WEATHER_TABLES if t in snapshot.tables):
+            stages[table] = copy_stage(cur, table, snapshot.tables[table])
+            upsert(cur, table, *stages[table])
+        # Verify every window row landed; never prune, never assert target==source totals.
+        present = {table: present_count(cur, table, stages[table][0]) for table in stages}
+        anomalies = [f"{t}: source={source_counts[t]} present={present[t]}" for t in present if present[t] != source_counts[t]]
+        if anomalies:
+            raise ETLValidationError("; ".join(anomalies))
+        if dry_run:
+            conn.rollback()
+        return LoadReport(source_counts, present, anomalies)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--database-url", required=True)
     parser.add_argument("--tenant-slug", default="maven-demo")
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA)
     parser.add_argument("--include-pii", action="store_true")
+    parser.add_argument("--weather-only", action="store_true",
+        help="Incremental mode: upsert only the weather tables and preserve prior weeks (BUG-099).")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--report-json", type=Path)
     args = parser.parse_args()
-    report = load_snapshot(args.database_url, args.tenant_slug, args.data_dir, args.include_pii, args.dry_run)
+    if args.weather_only and args.include_pii:
+        parser.error("--weather-only loads no PII; do not combine it with --include-pii")
+    if args.weather_only:
+        report = load_weather_increment(args.database_url, args.tenant_slug, args.data_dir, args.dry_run)
+    else:
+        report = load_snapshot(args.database_url, args.tenant_slug, args.data_dir, args.include_pii, args.dry_run)
     output = {"source_counts": report.source_counts, "target_counts": report.target_counts, "anomalies": report.anomalies}
     print(json.dumps(output, default=str, sort_keys=True))
     if args.report_json:
