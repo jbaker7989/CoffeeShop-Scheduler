@@ -58,7 +58,8 @@ WEEKLY_METRICS = frozenset({
 # legacy crew-headcount metric, whose supported vocabulary is pinned independently.
 SUPERVISION_VOCABULARY = ("supervising_certified_staff_on_site", ">=", "HEADCOUNT")
 EVALUABLE_VOCABULARY = SUPPORTED | {SUPERVISION_VOCABULARY}
-NON_WAIVABLE_BY_CONSENT_RULES = frozenset({"NYC-FWW-CLOPEN"})
+CLOPEN_RULE_ID = "NYC-FWW-CLOPEN"
+NON_WAIVABLE_BY_CONSENT_RULES = frozenset({CLOPEN_RULE_ID})
 LAW_ID = re.compile(r"\b[A-Z]{2,}(?:-[A-Z0-9]+)+\b")
 FLAG = re.compile(r"^([A-Za-z_]+)=(TRUE|FALSE)$", re.I)
 CLOCK = re.compile(r"(\d{1,2}:\d{2})")
@@ -103,6 +104,8 @@ class ShiftSpan:
     # (to keep same-employer shifts and drop different-employer ones); overlap and weekly/minor rules
     # use every span regardless, so an untagged span (None) is unaffected by that scope.
     location_id: int | None = None
+    # Schedule-only callers explicitly mark spans that do not establish attendance.
+    worked: bool = True
 
 
 @dataclass(frozen=True)
@@ -228,6 +231,7 @@ class Rule:
     effective_from: date
     effective_to: date | None
     verification_status: str
+    premium_amount_usd: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -290,6 +294,7 @@ class Snapshot:
     # station. Empty = no map loaded (pure-unit snapshots) ⇒ the canonical guard is inert. Appended LAST.
     station_location: dict[str, int] = field(default_factory=dict)
     meal_period_policy: MealPeriodPolicy | None = None
+    employer_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -367,6 +372,7 @@ class RuleResult:
     priority: int
     enforcement: str
     bound: Decimal | None = None
+    pair_identity: tuple[str, str | None, int, str, str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -832,7 +838,8 @@ def _read_snapshot(conn, proposal: Proposal) -> Snapshot:
         """SELECT rule_id, jurisdiction, enforcement, applies_age_min, applies_age_max,
                   applies_school_status, applies_day_type, applies_season, requires_employer_flag,
                   metric, operator, value_num, value_text, unit, consequence, waivable_by_consent,
-                  waiver_doc_required, priority, effective_from, effective_to, verification_status
+                  waiver_doc_required, priority, effective_from, effective_to, verification_status,
+                  premium_amount_usd
            FROM labor_rules"""
     ).fetchall())
     waivers = tuple(
@@ -896,6 +903,7 @@ def _read_snapshot(conn, proposal: Proposal) -> Snapshot:
         station_duties=_read_station_duties(conn, proposal),
         station_location=_read_station_locations(conn),
         meal_period_policy=policy,
+        employer_id=employers[0][0],
     )
 
 
@@ -968,6 +976,7 @@ def _rule_from_row(row) -> Rule:
         waivable_by_consent=bool(row[15]), waiver_doc_required=bool(row[16]),
         priority=row[17] or 0, effective_from=row[18], effective_to=row[19],
         verification_status=row[20] or "",
+        premium_amount_usd=None if row[21] is None else Decimal(row[21]),
     )
 
 
@@ -1094,6 +1103,8 @@ def _judge_rule(rule, snapshot, proposal, zone, shift_day, supervision: Supervis
     if key == ("premium_amount", "", "USD"):
         raise ComplianceConfigError(f"{rule.rule_id} premium tiers are prose; refusing to invent an amount")
     if key == ("rest_hours_between_shifts", ">=", "HOURS"):
+        if rule.rule_id == CLOPEN_RULE_ID:
+            return _clopening(rule, snapshot, proposal, zone)
         gap = _rest_gap(proposal, zone)
         if gap >= rule.value_num:
             return _result(rule, "PASS", None, f"{rule.rule_id} rest {gap}h >= {rule.value_num}", None, rule.value_num)
@@ -1845,16 +1856,62 @@ def _span_hours(proposal, zone, day, workday: Workday | None = None) -> Decimal:
     return _elapsed_hours(earliest, latest)
 
 
-def _rest_gap(proposal, zone) -> Decimal:
-    start = proposal.start_at.astimezone(zone)
-    prior = [
-        span.end.astimezone(zone)
-        for span in (proposal.week_shifts or [])
-        if span.end.astimezone(zone) <= start
-    ]
-    if not prior:
+def _previous_shift(proposal: Proposal, *, worked_only: bool = False) -> ShiftSpan | None:
+    start = _utc(proposal.start_at)
+    prior = (
+        span for span in proposal.week_shifts or []
+        if (not worked_only or span.worked is True) and _utc(span.end) <= start
+    )
+    return max(prior, key=lambda span: (_utc(span.end), _utc(span.start)), default=None)
+
+
+def _rest_gap(proposal, zone, *, prior: ShiftSpan | None = None) -> Decimal:
+    if prior is None:
+        prior = _previous_shift(proposal)
+    if prior is None:
         return Decimal(24)
-    return _hours(max(prior), start)
+    return _elapsed_hours(prior.end, proposal.start_at.astimezone(zone))
+
+
+def _clopening(rule: Rule, snapshot: Snapshot, proposal: Proposal, zone: ZoneInfo) -> RuleResult:
+    if proposal.spread_locations is not None:
+        proposal = replace(proposal, week_shifts=[
+            span for span in proposal.week_shifts or []
+            if span.location_id in (None, proposal.location_id) or span.location_id in proposal.spread_locations
+        ])
+    open_start, open_end = _utc(proposal.start_at), _utc(proposal.end_at)
+    opening_worked = any(
+        span.worked is True and (span.location_id is None or span.location_id == proposal.location_id)
+        and (span.shift_id is None or proposal.shift_id is None or span.shift_id == proposal.shift_id)
+        and _utc(span.start) == open_start and _utc(span.end) == open_end
+        for span in proposal.week_shifts or []
+    )
+    worked_close = _previous_shift(proposal, worked_only=True) if opening_worked else None
+    prior = worked_close or _previous_shift(proposal)
+    threshold = rule.value_num
+    if prior is None:
+        return _result(rule, "PASS", None, f"{rule.rule_id} no preceding shift", None, threshold)
+    gap = _rest_gap(proposal, zone, prior=prior)
+    if gap >= threshold:
+        return _result(rule, "PASS", None, f"{rule.rule_id} rest {gap}h >= {threshold}", None, threshold)
+    close_day = prior.start.astimezone(zone).date()
+    open_day = proposal.start_at.astimezone(zone).date()
+    if open_day != close_day + timedelta(days=1):
+        return _result(rule, "PASS", None, f"{rule.rule_id} shifts do not start on consecutive days", None, threshold)
+    if worked_close is None:
+        reason = f"{rule.rule_id} clopening rest {gap}h < {threshold} without worked-pair evidence"
+        return _result(rule, "FAIL", None, reason, None, threshold)
+    amount = rule.premium_amount_usd
+    if not isinstance(amount, Decimal) or not amount.is_finite() or amount <= 0:
+        raise ComplianceConfigError(f"{rule.rule_id} requires a finite positive premium_amount_usd")
+    close_workday = Workday(
+        snapshot.tenant_id, snapshot.employer_id or proposal.employer_id,
+        proposal.employee_id, close_day, zone.key,
+    )
+    *scope_and_close_day, _ = close_workday.quote_key(rule.rule_id)
+    identity = (*scope_and_close_day, open_day.isoformat(), rule.rule_id)
+    reason = f"{rule.rule_id} clopening pair with rest {gap}h < {threshold}; pair={identity!r}"
+    return replace(_result(rule, "PREMIUM", amount, reason, None, threshold), pair_identity=identity)
 
 
 def _break_hours(proposal) -> Decimal:

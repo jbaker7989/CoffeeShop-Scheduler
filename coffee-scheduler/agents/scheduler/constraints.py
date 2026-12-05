@@ -601,7 +601,7 @@ def legality_from_compliance(
     if dsn is None:
         # Snapshot access finishes while the scope is open. CP-SAT and decoding use only memory.
         example = datetime.combine(inputs.target_window[0], time(12), ZoneInfo(CANONICAL_TZ))
-        span = ShiftSpan(example, example + timedelta(hours=1))
+        span = ShiftSpan(example, example + timedelta(hours=1), worked=False)
         for employee in employees.values():
             snapshot_for(proposal_for(
                 employee.employee_id, employee.home_location_id, span,
@@ -614,7 +614,7 @@ def legality_from_compliance(
             raise SolverModelError(f"employee {employee_id}: absent from SolverInputs")
         slot = ShiftSlot(location_id, day, start, end)
         proposal = proposal_for(
-            employee_id, location_id, ShiftSpan(_slot_start(slot), _slot_end(slot)),
+            employee_id, location_id, ShiftSpan(_slot_start(slot), _slot_end(slot), worked=False),
             week_start=date.fromisocalendar(*workweek(day), 1),
         )
         evaluation: Evaluation = judge(snapshot_for(proposal), proposal)

@@ -339,7 +339,7 @@
         "_read_snapshot|DB|conn.execute|2bbb45e335ee93c64376": 1,
         "_read_snapshot|DB|conn.execute|2e3488660911eaf195ca": 1,
         "_read_snapshot|DB|conn.execute|3068caa13a843f6fdb53": 1,
-        "_read_snapshot|DB|conn.execute|44eee0488767468d0953": 1,
+        "_read_snapshot|DB|conn.execute|899cc41e7e807079755c": 1,
         "_read_snapshot|DB|conn.execute|9a5d2e15465ed8074fc4": 1,
         "_read_snapshot|DB|conn.execute|9ad37c765b6d7b5d2cc4": 1,
         "_read_snapshot|DB|conn.execute|f8acbee983c074cf0425": 1,
@@ -1141,6 +1141,14 @@
       "sites": {
         "upgrade|DB|op.execute|119845ddce8c61abcb74": 1,
         "downgrade|DB|op.execute|37736a841ad069ff6476": 1
+      }
+    },
+    "db/migrations/versions/0055_cs021g_clopen_premium.py": {
+      "owner": "Labor Compliance",
+      "reason": "Alembic adds and removes nullable storage for a rule's structured USD premium.",
+      "sites": {
+        "upgrade|DB|op.execute|8f574e4e68df2f6a6d66": 1,
+        "downgrade|DB|op.execute|0daf5b5fb13e080389c0": 1
       }
     },
     "db/partition_migrations.py": {
