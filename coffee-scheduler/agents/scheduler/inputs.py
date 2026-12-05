@@ -204,6 +204,10 @@ class SolverInputs:
     supervision_requirements: tuple[site_supervision.Requirement, ...] = ()
     supervision_timezone: ZoneInfo | None = None
     clopening_evaluations: tuple[tuple[Snapshot, Proposal], ...] = ()
+    # F14/F74 (CS-078 and CS-018/CS-079) will supply the published baseline and its type.
+    posted_schedule: object | None = None
+    # Explicit consent keyed by (rule_id, pair identity) in this solve's slot grid.
+    premium_consents: frozenset[tuple[str, tuple[tuple[int, int], tuple[int, int]]]] = frozenset()
 
 
 def _value(row: Mapping[str, Any], name: str) -> Any:
