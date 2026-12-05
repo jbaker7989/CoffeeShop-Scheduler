@@ -15,6 +15,17 @@ scope ∈ {per_assignment, pair, workday, crew, change}
 
 The producer (`compliance/premium_quotes.py::schedule_scoped_premium_quotes`) collects these once per solve; `objective.py::schedule_scoped_premium_parts` turns any quote into a CP-SAT term over the assignment variables its `identity` names, independent of which rule produced it. The pass **fails closed** rather than silently dropping a priced obligation.
 
+For the solver, the producer resolves each `pair`, `crew`, or `change` obligation to an ordered
+tuple of `(employee_id, slot_index)` keys in the current slot grid. The first assignment anchors
+the quote's store weight and the runner's once-per-obligation attribution. A clopening pair lists
+the closing shift first, including for cross-store pairs. The producer determines rule applicability.
+
+`SolverInputs.premium_consents` records explicit `(rule_id, pair_identity)` approvals for that grid.
+With a matching consent-required quote, the solver can waive the elapsed minimum rest for that
+exact close/open pair. The shift intervals and rest constraints for other pairs remain hard.
+`SolverInputs.posted_schedule` defaults to `None` and gates change pricing until F14/F74 supplies
+the published baseline. Scoped quotes reaching the objective must have positive integer cents.
+
 ## Acceptance criteria
 
 - **F11.ac70** — **Typed contract:** `PremiumQuote` validates fail-closed — rejects an empty `rule_id`, a `scope` outside `PREMIUM_SCOPES`, a non-int or `bool` `amount_cents`, a negative amount, and a non-tuple or empty `identity`. `amount_cents` is integer cents (solver-ready; no float/Decimal in the objective).
