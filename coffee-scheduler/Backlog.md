@@ -358,7 +358,7 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 - **Acceptance tests:** single/two/three-shift floors; short fixed vs irregular shift; report with no work; partial attendance; regular vs overtime attendance rate; missing rate fails closed; no tip-credit assumption introduced; replay yields one stable premium obligation identity (idempotent).
 
 ### CS-021b — NYC-FWW-CHANGE-PREMIUM tiered schedule-change premium matrix
-- **Feature:** [F19](./FEATURES.md)/[F28](./FEATURES.md) · **Priority:** P1 · **Size:** M · **Status:** In review (PR open) · **Owner area:** Labor Compliance (engine)
+- **Feature:** [F19](./FEATURES.md)/[F28](./FEATURES.md) · **Priority:** P1 · **Size:** M · **Status:** Done (PR #68) · **Owner area:** Labor Compliance (engine)
 - **Outcome:** The engine prices injected `ScheduleChangeEvent` records from the structured 3×3 matrix and emits one stable obligation per change. Malformed tiers or a missing record for a declared change fail closed. F19 AC17 covers the notice boundaries, employer coverage, consent, carve-outs, and quote deduplication.
 - **Dependency:** The production posted-schedule baseline belongs to [[CS-078]] and [[CS-018]]/[[CS-079]] (F14/F74). The workbook row stays VERIFY pending evidence review.
 
@@ -389,7 +389,7 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 - **Release gate:** Provision approved tenant and store scope with its effective date and source reference. The ±1-hour company policy leaves the statewide rule at VERIFY. Shorter-meal exceptions need separate authorization and evidence.
 
 ### CS-021g — NYC-FWW-CLOPEN price the $100 clopening premium
-- **Feature:** [F10](./FEATURES.md)/[F19](./FEATURES.md) · **Priority:** P1 · **Size:** M · **Status:** Open · **Owner area:** Labor Compliance (engine) + Payroll (obligation identity)
+- **Feature:** [F10](./FEATURES.md)/[F19](./FEATURES.md) · **Priority:** P1 · **Size:** M · **Status:** Done (PR #69) · **Owner area:** Labor Compliance (engine) + Payroll (obligation identity)
 - **Dependency:** a stable clopening-pair identity and pair-worked evidence (which qualifying two-day pair was actually worked), and a priced `$100`-per-instance obligation outcome. Round 3 already made consent unable to WAIVE the rule (canonical `waivable_by_consent=FALSE` + engine `NON_WAIVABLE_BY_CONSENT_RULES`), but the premium itself is unmodeled — so there is as yet **no priced premium** for consent to remove.
 - **Reproduction:** `rest_hours_between_shifts >= 11` returns PASS/FAIL only; the §20-1231 `$100` per-instance premium (owed regardless of consent) is not emitted as a PREMIUM.
 - **Acceptance tests:** exactly 11h; same-day pairs excluded; prior shift spanning midnight; DST; written request/consent present/absent (never removes pay); scheduled vs actually-worked context; repeated evaluation idempotent; refusal to infer that the premium was paid without evidence.
@@ -2480,12 +2480,12 @@ closing regression evidence.
 | CS-020 | F15 | P2 | M | Not started |
 | CS-021 | F19 | P1 | M | In progress — canonical workbook counts 23/7/1. Remaining operational evidence and rule work are tracked in CS-021a–h. |
 | CS-021a | F10/F19 | P1 | M | `NY-CALLIN-HOSP` — multi-shift 3/6/8h call-in floors + split attendance/basic-min rate. Needs report/attendance/shift-count contract. |
-| CS-021b | F19/F28 | P1 | M | `NYC-FWW-CHANGE-PREMIUM` — tiered premiums for injected schedule changes. Production baseline deferred to F14/F74. |
+| CS-021b | F19/F28 | P1 | M | Done (PR #68) — `NYC-FWW-CHANGE-PREMIUM` tiered premiums for injected schedule changes. Production baseline deferred to F14/F74. |
 | CS-021c | F19/F24 | P1 | S | `FED-MINOR-1415-OCCUPATION` — typed duty/equipment evidence + espresso classification. Roster carries titles only. |
 | CS-021d | F19/F26 | P1 | M | In progress — supervising cert-holder over actual operating intervals + CS-022 effective-date reconciliation. |
 | CS-021e | F10/F19 | P1 | M | `NY-SPREAD-10H` — workday grouping, scoped basic-min floor, one-premium-per-workday identity. Needs DB workday model. |
 | CS-021f | F19 | P1 | S | `NY-MEAL-EARLY-LATE-START` — confirm §162(4) "midway" latitude from LS443 or keep labeled bounded interpretation. |
-| CS-021g | F10/F19 | P1 | M | `NYC-FWW-CLOPEN` — price the $100 clopening premium with a stable pair identity + pair-worked evidence. |
+| CS-021g | F10/F19 | P1 | M | Done (PR #69) — `NYC-FWW-CLOPEN` $100 clopening premium with a stable pair identity + pair-worked evidence. |
 | CS-021h | F14/F19 | P1 | M | `NYC-ESSTA-NO-REPLACE` — trusted runtime producer that derives `protected_leave` from canonical leave records (not request), + integration regression. Gates ESSTA promotion. |
 | CS-022 | F26 | P1 | XS | ✅ Done — required Coverage-law canonical check on main. |
 | CS-023 | F27 | P2 | M | Not started |
@@ -2921,7 +2921,7 @@ closing regression evidence.
 
 ### CS-091 — Price the premiums the per-assignment pre-computation cannot see
 - **Feature:** [F11](./FEATURES.md) · **Priority:** P2 · **Size:** M
-- **Status:** Not started · **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Status:** Done (PR #67) · **Developer:** Codex + Claude · **Started:** 2026-12-05 · **Duration:** ~1d
 - **Description:** CS-016c prices premiums from `SchedulingModel.premiums`, which only carries verdicts from `PER_ASSIGNMENT_METRICS`. BUG-071 deliberately excluded crew- and schedule-scoped rules from the pre-computation, so premiums arising from them — Fair Workweek change premiums (`advance_notice_days`, `premium_amount`) and anything crew-dependent — are **never priced**. The objective therefore understates premium cost, and the solver cannot trade a premium off against the labour cost that triggers it.
 - **Detailed specifications:**
   - Enumerate which premium-bearing rules are schedule- or crew-dependent and therefore invisible to the per-assignment pass.
