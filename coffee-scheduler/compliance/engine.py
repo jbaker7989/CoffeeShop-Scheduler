@@ -322,6 +322,17 @@ class Snapshot:
     # ``minor_equipment_classifications``. Defaults empty, so every device is UNKNOWN (denied) unless an
     # approved record is loaded from the database. Appended LAST.
     equipment_catalog: tuple[EquipmentClassification, ...] = ()
+    # CS-021i: ``(shift_id, employee_id) -> reason`` for assignments whose station has a KNOWN canonical
+    # duty source that could not be evaluated (refresh failed, or producer evidence not current). Set
+    # only by the trusted lifecycle gate (api.duty_evidence), never from a request. The occupation rule
+    # FAILs such an assignment instead of using the role-title fallback. Empty by default (a truly
+    # absent source keeps the fallback). Appended LAST.
+    unevaluated_duty: dict[tuple[str, int], str] = field(default_factory=dict)
+    # CS-021i: ``(shift_id, employee_id)`` keys whose station has a KNOWN, current canonical duty source.
+    # Set only by the trusted lifecycle gate. Such an assignment PASSes only on complete, consistent,
+    # non-empty, fully permitted evidence; otherwise (incomplete, empty or conflicting) it FAILs and never
+    # falls back to the role title. Empty by default. Appended LAST.
+    known_duty_source: frozenset[tuple[str, int]] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -1448,6 +1459,14 @@ def _minor_duty_verdict(rule, proposal, snapshot, shift_day):
                     rule, "FAIL", None,
                     f"{rule.rule_id} assignment station {station!r} is not a station of store "
                     f"{proposal.location_id} (unsupported station reference)", None)
+    # CS-021i: a KNOWN canonical duty source that could not be evaluated for this assignment is not
+    # "absent evidence": its duties exist but are unjudged, so the role title must not stand in for them.
+    unevaluated = snapshot.unevaluated_duty.get((str(proposal.shift_id), proposal.employee_id))
+    if unevaluated is not None:
+        return _result(
+            rule, "FAIL", None,
+            f"{rule.rule_id} canonical duty evidence for this assignment could not be evaluated "
+            f"({unevaluated}); a known duty source never falls back to the role title", None)
     per_station = {station: _active_evidence(snapshot, proposal, station, shift_day)
                    for station in proposal.assignment_stations}
     for rows in per_station.values():
@@ -1464,6 +1483,12 @@ def _minor_duty_verdict(rule, proposal, snapshot, shift_day):
     if broadens:
         return _result(rule, "PASS", None,
                        f"{rule.rule_id} every assignment duty is permitted for this age band", None)
+    # CS-021i: a KNOWN canonical source that does not establish every duty (incomplete, empty or
+    # conflicting evidence) is not absent evidence: the role title must not stand in for it.
+    if (str(proposal.shift_id), proposal.employee_id) in snapshot.known_duty_source:
+        return _result(rule, "FAIL", None,
+                       f"{rule.rule_id} the known canonical duty source for this assignment is incomplete, "
+                       f"empty or conflicting; a known duty source never falls back to the role title", None)
     return None
 
 

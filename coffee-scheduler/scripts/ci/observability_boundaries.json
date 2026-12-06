@@ -1160,6 +1160,16 @@
         "downgrade|DB|op.execute|3f79ad96d49b93f0dfe1": 1
       }
     },
+    "db/migrations/versions/0058_cs021i_duty_producer.py": {
+      "owner": "Labor Compliance",
+      "reason": "Alembic installs the CS-021i canonical station duty roster (tenant RLS, read-only app grants, roster provisioning role), producer lineage and multi-device facts on minor_duty_evidence/minor_duty_fact, restrictive manual-writer policies, per-assignment provenance tables, and the trusted refresh, provenance and invalidation functions under the shared evidence write lock.",
+      "sites": {
+        "upgrade|DB|op.execute|b4f46a668a0386d25fa6": 1,
+        "upgrade|DB|op.execute|018a848802a486f8b0ab": 1,
+        "upgrade|DB|op.execute|f8cec70b6b0af7fcc5d9": 1,
+        "downgrade|DB|op.execute|57ebacc6b835041d0988": 1
+      }
+    },
     "db/partition_migrations.py": {
       "owner": "Data Platform",
       "reason": "Existing database operations in deployment or offline maintenance tooling.",

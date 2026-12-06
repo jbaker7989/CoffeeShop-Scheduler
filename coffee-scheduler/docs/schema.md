@@ -497,6 +497,43 @@ close an open version's `effective_to` once; a trigger refuses any other change,
 so corrections are new versions. Writes use the shared schedule evidence lock.
 The migration seeds no records and refuses to drop a populated catalog.
 
+### 4.17 Canonical station duty roster and produced duty evidence
+
+Migration 0058 adds the canonical, effective-dated station duty roster read by the
+CS-021i producer ([[CS-021i]], `docs/sdd-cs021i.md`):
+`station_duty_roster_versions` (one half-open validity period per station version,
+bound to the station's canonical store by composite FK, no overlapping versions, a
+completeness flag and a source reference) and `station_duty_roster_lines` (one row
+per `(duty_code, equipment_key)`, `UNIQUE NULLS NOT DISTINCT`, so a duty may use
+several devices; NULL = no device). Tenant RLS is forced; scheduling roles read only;
+`station_duty_roster_ops` inserts versions and lines, deletes lines and closes
+`valid_to`. `minor_duty_evidence` gains `source_version` and `source_digest`, and
+`minor_duty_fact` is re-keyed to `UNIQUE NULLS NOT DISTINCT (tenant_id, evidence_id,
+duty_code, device_class)`. Only the `SECURITY DEFINER` function
+`refresh_minor_duty_evidence(station, version, digest)` (EXECUTE: `app_rw`; `READ
+COMMITTED` only) writes producer rows: it takes the tenant schedule-evidence lock
+before reading the roster, copies duties from it and re-checks persisted facts on
+replay. An exclusion constraint allows at most one current producer row per station
+and period, and any roster change archives the station's producer rows in the same
+transaction. `minor_duty_ops` keeps its column-granted manual path for lineage-free
+rows; restrictive row policies (`manual_rows_only_update/delete`,
+`manual_facts_only_insert/update/delete`) stop it changing, archiving, deleting or
+re-facting a producer row.
+
+Per-assignment provenance: `minor_duty_assignment_provenance` (shift, employee,
+producer evidence row, store, station, venue-local date, source version/digest,
+catalog digest; unique per assignment, evidence row, station, venue-local date and
+catalog digest, so a shift moved to another date gets that date's own row) and
+`minor_duty_assignment_equipment` (per duty/device: `resolved` with the CS-021j
+`classification_id`, class, operation, effective period and approval reference,
+or `no_record`/`conflict` with no record). Both are forced-RLS, read-only to
+`app_ro`/`app_rw`, and written only by
+`record_minor_duty_assignment_provenance(shift_id, employee_id)` (EXECUTE:
+`app_rw`), which takes the evidence lock before reading the assignment, requires the
+producer row's header and facts to equal the roster, and returns the evidence,
+station and local date it derived. The migration seeds nothing and refuses to drop a recorded roster,
+produced evidence, provenance, or a multi-device duty that the 0050 key cannot hold.
+
 ## 5. Decisions — resolved in migration `0001` (CS-047)
 1. **Store shape** — ✅ **split** into `stores` (identity) + `store_hours` (per-day), because ~12 tables FK to a
    store and the flat per-day grid is not unique on `location_id` (§3.3).

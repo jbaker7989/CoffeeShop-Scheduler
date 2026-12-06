@@ -115,6 +115,13 @@ enforces the counts and statuses.
   URL and approval reference; unknown, unapproved, expired, future-only, conflicting or malformed entries
   deny (F19.ac28–ac36). The catalog ships **empty**: no device has an approval record yet, so the
   espresso-machine question above is still open and the row stays **VERIFY**.
+- **Duty producer ([[CS-021i]], candidate):** a trusted producer derives each assignment station's
+  duty/equipment evidence from the canonical, effective-dated station duty roster (migration 0058) and
+  resolves equipment through the CS-021j catalog on the shift date; requests cannot supply duties,
+  tenant, employee, source or classification (F19.ac37–ac50). A known roster source that cannot be
+  evaluated, or that is incomplete or empty, fails closed rather than falling back to the role title, and each judged assignment records
+  its source version and exact catalog record. No roster is recorded on any install, so the
+  `Register`-only fallback still applies everywhere and the row stays **VERIFY**.
 
 ### NYC-FWW-CHANGE-PREMIUM — schedule-change premium
 - **Source:** NYC Admin Code § 20-1222; DCWP fast-food guidance.

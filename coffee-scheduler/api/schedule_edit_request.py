@@ -44,8 +44,14 @@ class AssignmentAdd(AssignmentSpan):
     station_id: Annotated[str, Field(min_length=1, max_length=128)] | None = None
 
 
-def parse_assignment_id(value: str) -> tuple[UUID, int]:
-    match = AssignmentId.fullmatch(value)
+def canonical_assignment_id(value) -> tuple[UUID, int] | None:
+    """``(shift, employee)`` for the one canonical ``"<lowercase uuid>:<signed int32>"`` spelling, else None.
+
+    Shared by the draft-edit route and the CS-021i duty producer so both accept exactly the same
+    identifiers: no uppercase/braced/hex UUID aliases, no zero-padded, signed-zero or out-of-range
+    employee IDs, and bounded digit counts (so huge input never reaches ``int``).
+    """
+    match = AssignmentId.fullmatch(value) if type(value) is str else None
     if match:
         try:
             shift, employee = UUID(match[1]), int(match[2])
@@ -53,7 +59,14 @@ def parse_assignment_id(value: str) -> tuple[UUID, int]:
                 return shift, employee
         except ValueError:
             pass
-    raise HTTPException(400, detail="Invalid assignment ID.")
+    return None
+
+
+def parse_assignment_id(value: str) -> tuple[UUID, int]:
+    parsed = canonical_assignment_id(value)
+    if parsed is None:
+        raise HTTPException(400, detail="Invalid assignment ID.")
+    return parsed
 
 
 def parse_revision(value: str | None) -> int:
