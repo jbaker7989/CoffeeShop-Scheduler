@@ -110,6 +110,11 @@ enforces the counts and statuses.
   permitted duties. The `Register`-only list is a **conservative local duty restriction**, not a verified
   encoding of the full federal set. **Blocker** per the plan's explicit caution. (Allow-list behavior tested
   under F10.ac15.)
+- **Equipment catalog ([[CS-021j]], candidate):** device classes now come only from the approved,
+  effective-dated `minor_equipment_classifications` catalog (migration 0057) with CFR paragraph, source
+  URL and approval reference; unknown, unapproved, expired, future-only, conflicting or malformed entries
+  deny (F19.ac28–ac36). The catalog ships **empty**: no device has an approval record yet, so the
+  espresso-machine question above is still open and the row stays **VERIFY**.
 
 ### NYC-FWW-CHANGE-PREMIUM — schedule-change premium
 - **Source:** NYC Admin Code § 20-1222; DCWP fast-food guidance.

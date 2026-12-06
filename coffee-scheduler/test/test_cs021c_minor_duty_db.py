@@ -85,6 +85,26 @@ def _seed_evidence(conn, duties, *, complete=True, station=STATION, location_id=
     return evidence_id
 
 
+def _seed_test_catalog(conn):
+    """CS-021j: clear ``automatic_coffee_machine`` with a SYNTHETIC catalog record (not an approval).
+
+    Devices clear only through an approved catalog record, and production ships none. The positive
+    tests insert this fixture as the catalog provisioning role inside their rollback-scoped
+    transaction, then drop back to the owner.
+    """
+    conn.execute("SET LOCAL ROLE equipment_catalog_ops")
+    conn.execute(
+        """INSERT INTO minor_equipment_classifications
+               (tenant_id, equipment_key, operation_code, classification, cfr_citation, source_url,
+                approval_reference, approved_on, effective_from)
+           VALUES (%s, 'automatic_coffee_machine', 'operate_coffee_equipment', 'PERMITTED',
+                   '29 CFR 570.34(i)', %s, 'TEST-FIXTURE-NOT-APPROVED', %s, %s)""",
+        (TENANT, "https://www.ecfr.gov/current/title-29/subtitle-B/chapter-V/subchapter-A/part-570/"
+                 "subpart-C/section-570.34", date(2026, 1, 1), date(2026, 1, 1)),
+    )
+    conn.execute("RESET ROLE")
+
+
 def _minor_result(conn):
     """Load the real scoped snapshot, isolate the minor rule, and evaluate the Barista proposal."""
     proposal = _proposal()
@@ -99,6 +119,7 @@ def _minor_result(conn):
 # spec: F10.ac15 — complete trusted permitted evidence permits a Barista the title list would block.
 def test_db_complete_permitted_evidence_permits_barista():
     with _session() as conn:
+        _seed_test_catalog(conn)
         _seed_evidence(conn, [("cashiering", None), ("operate_coffee_equipment", "automatic_coffee_machine")])
         row, _ = _minor_result(conn)
         assert row.result == "PASS"
@@ -219,6 +240,7 @@ def test_db_active_incomplete_restriction_is_preserved():
 def test_db_supported_operation_device_pair_permits():
     pair = [("cashiering", None), ("operate_coffee_equipment", "automatic_coffee_machine")]
     with _session() as conn:
+        _seed_test_catalog(conn)
         _seed_evidence(conn, pair, station=STATION)
         assert _result_for(conn, MINOR_BARISTA, "Barista", STATION).result == "PASS"
 
@@ -253,6 +275,7 @@ def _solver_binding(conn):
 def test_db_solver_all_permitted_allows_candidate():
     permitted = [("cashiering", None), ("operate_coffee_equipment", "automatic_coffee_machine")]
     with _session() as conn:
+        _seed_test_catalog(conn)
         _seed_evidence(conn, permitted, station=STATION)
         _seed_evidence(conn, permitted, station=STATION_2)
         _, binding = _solver_binding(conn)
@@ -514,6 +537,7 @@ def test_db_bug096_preflight_denies_wrong_store_station():
 def test_db_bug096_same_store_legitimate_positive():
     pair = [("cashiering", None), ("operate_coffee_equipment", "automatic_coffee_machine")]
     with _session() as conn:
+        _seed_test_catalog(conn)
         _seed_evidence(conn, pair, station=STATION, location_id=5)
         assert _result_for(conn, MINOR_BARISTA, "Barista", STATION).result == "PASS"
 

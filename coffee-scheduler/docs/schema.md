@@ -481,6 +481,22 @@ tenant-scoped read access. Policy writes use the shared schedule evidence lock.
 The migration seeds no policy rows and preserves retained policy evidence on
 downgrade by refusing to drop a populated table.
 
+### 4.16 Minor equipment classifications
+
+Migration 0057 adds `minor_equipment_classifications`, the approved catalog that
+classifies a device key for 14–15-year-olds ([[CS-021j]], `docs/sdd-cs021j.md`).
+Each record carries the reviewed operation, a `PERMITTED`/`RESTRICTED` class, the
+reviewed equipment paragraph (only 29 CFR §570.34(i) for `PERMITTED` and §570.33(e)
+for `RESTRICTED`), an `https://` source on eCFR, DOL or the Federal Register, an
+approval reference (printable ASCII, no surrounding or whitespace-only value) and
+date, and a half-open effective period. Every date must lie in years 1–9999 so it
+round-trips to Python when the snapshot is loaded.
+A GiST exclusion rejects overlapping periods for one tenant and key. Tenant RLS is
+forced. Scheduling roles may only read. `equipment_catalog_ops` may insert and may
+close an open version's `effective_to` once; a trigger refuses any other change,
+so corrections are new versions. Writes use the shared schedule evidence lock.
+The migration seeds no records and refuses to drop a populated catalog.
+
 ## 5. Decisions — resolved in migration `0001` (CS-047)
 1. **Store shape** — ✅ **split** into `stores` (identity) + `store_hours` (per-day), because ~12 tables FK to a
    store and the flat per-day grid is not unique on `location_id` (§3.3).

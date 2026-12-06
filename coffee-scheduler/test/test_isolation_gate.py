@@ -66,6 +66,7 @@ TENANT_TABLES = [
     "auth_mfa_recovery_codes", "auth_login_attempts", "tenant_invitations", "audit_log",
     "onboarding_verification_tokens", "feature_sets", "forecast_features", "forecast_models",
     "minor_duty_evidence", "minor_duty_fact",  # CS-021c tenant-scoped duty/equipment evidence (0050)
+    "minor_equipment_classifications",  # CS-021j tenant-scoped approved equipment catalog (0057)
 ]
 PARTITION_PARENTS = ("rule_eval_log", "transactions", "weather_hourly")
 PROBE_TABLE = "stores"  # a plain domain table that owns maven-demo rows

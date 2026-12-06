@@ -344,6 +344,7 @@
         "_read_snapshot|DB|conn.execute|9ad37c765b6d7b5d2cc4": 1,
         "_read_snapshot|DB|conn.execute|f8acbee983c074cf0425": 1,
         "_read_snapshot|DB|conn.execute|feb424e498f1bddc036b": 1,
+        "_read_equipment_catalog|DB|conn.execute|fb0ae3e66c9574d3ccaf": 1,
         "_read_station_duties|DB|conn.execute|04027a8a25145af52684": 1,
         "_read_station_locations|DB|conn.execute|e6afb666a879c787109f": 1,
         "_require_scoped_session|DB|conn.execute|bb2b3cb496c000e76fb1": 1,
@@ -1149,6 +1150,14 @@
       "sites": {
         "upgrade|DB|op.execute|8f574e4e68df2f6a6d66": 1,
         "downgrade|DB|op.execute|0daf5b5fb13e080389c0": 1
+      }
+    },
+    "db/migrations/versions/0057_cs021j_equipment_catalog.py": {
+      "owner": "Labor Compliance",
+      "reason": "Alembic installs the CS-021j approved equipment classification catalog (tenant RLS, read-only app grants, close-only provisioning role, evidence write lock).",
+      "sites": {
+        "upgrade|DB|op.execute|751509324c207cc878c7": 1,
+        "downgrade|DB|op.execute|3f79ad96d49b93f0dfe1": 1
       }
     },
     "db/partition_migrations.py": {

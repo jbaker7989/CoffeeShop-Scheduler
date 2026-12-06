@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 
 from data_access.session import execute_statement
 
+from .equipment_catalog import EquipmentClassification, resolve_equipment
 from .supervision import Supervision
 
 AGENT = "labor-compliance-agent"
@@ -317,6 +318,10 @@ class Snapshot:
     station_location: dict[str, int] = field(default_factory=dict)
     meal_period_policy: MealPeriodPolicy | None = None
     employer_id: str | None = None
+    # CS-021j: the tenant's approved, effective-dated equipment classifications, read only from
+    # ``minor_equipment_classifications``. Defaults empty, so every device is UNKNOWN (denied) unless an
+    # approved record is loaded from the database. Appended LAST.
+    equipment_catalog: tuple[EquipmentClassification, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -929,6 +934,7 @@ def _read_snapshot(conn, proposal: Proposal) -> Snapshot:
         station_location=_read_station_locations(conn),
         meal_period_policy=policy,
         employer_id=employers[0][0],
+        equipment_catalog=_read_equipment_catalog(conn),
     )
 
 
@@ -947,6 +953,30 @@ def _read_station_locations(conn) -> dict[str, int]:
             "SELECT station_id, location_id FROM stations WHERE location_id IS NOT NULL"
         ).fetchall()
     }
+
+
+def _read_equipment_catalog(conn) -> tuple[EquipmentClassification, ...]:
+    """Load the tenant's approved equipment classifications in one RLS-scoped query (CS-021j).
+
+    Every version is read, not just the current one, so a historical shift resolves against the
+    record in force on its own date. The table is written only by ``equipment_catalog_ops``; no
+    request or proposal field reaches this reader, so a classification cannot be injected. One query
+    per snapshot, which the solver and publish gate cache per employee — no per-candidate N+1.
+    """
+    return tuple(
+        EquipmentClassification(
+            tenant_id=str(row[0]), classification_id=str(row[1]), equipment_key=row[2],
+            operation_code=row[3], classification=row[4], cfr_citation=row[5], source_url=row[6],
+            approval_reference=row[7], approved_on=row[8], effective_from=row[9], effective_to=row[10],
+        )
+        for row in conn.execute(
+            """SELECT tenant_id, classification_id, equipment_key, operation_code, classification,
+                      cfr_citation, source_url, approval_reference, approved_on, effective_from,
+                      effective_to
+               FROM minor_equipment_classifications
+               ORDER BY equipment_key, effective_from"""
+        ).fetchall()
+    )
 
 
 def _read_station_duties(conn, proposal) -> tuple[StationDutyEvidence, ...]:
@@ -1317,14 +1347,13 @@ def _permitted_roles(rule) -> frozenset[str]:
 # (BUG-094). A tenant fork that renames the rule simply keeps the allow-list until it, too, is named.
 MINOR_OCCUPATION_RULE_ID = "FED-MINOR-1415-OCCUPATION"
 
-# CS-021c duty/equipment classification — SYNTHETIC and illustrative, NOT an approved encoding of
-# 29 CFR §570.33/§570.34. OPERATIONS (what the minor does) and DEVICES (the machine) are SEPARATE
-# typed vocabularies (BUG-095): a duty's `duty_code` is looked up only in OPERATIONS and its
-# `device_class` only in DEVICES, so a device identifier in the operation field authorizes nothing and
-# vice versa. An operation flagged `requires_device` is a machine task that is lawful only with a
-# known, PERMITTED device whose `operation` matches. §570.34(i) permits "coffee grinders, automatic
-# coffee machines"; §570.33(e) prohibits power-driven food grinders. An unrecognized token is UNKNOWN
-# and never assumed permitted. This is why the rule stays VERIFY (see docs/sdd-cs021c.md).
+# CS-021c operation vocabulary. OPERATIONS (what the minor does) and devices (the machine) are
+# SEPARATE typed vocabularies (BUG-095): a duty's `duty_code` is looked up only in OPERATIONS and its
+# `device_class` only in the approved CS-021j equipment catalog, so a device identifier in the
+# operation field authorizes nothing and vice versa. An operation flagged `requires_device` is a
+# machine task that is lawful only with a device whose approved, in-force catalog record is PERMITTED
+# for that same operation. The former synthetic in-code device map is gone (CS-021j): with no approved
+# record, every device is UNKNOWN and denies. The rule stays VERIFY (docs/sdd-cs021c.md, sdd-cs021j.md).
 # OPERATIONS: duty_code -> (verdict, citation, requires_device)
 OPERATIONS: dict[str, tuple[str, str, bool]] = {
     "cashiering": ("PERMITTED", "29 CFR 570.34(d)", False),
@@ -1335,23 +1364,18 @@ OPERATIONS: dict[str, tuple[str, str, bool]] = {
     "commercial_mixer": ("RESTRICTED", "29 CFR 570.33(e)", True),
     "baking_cooking": ("RESTRICTED", "29 CFR 570.33(c)", False),
 }
-# DEVICES: device_class -> (verdict, citation, operation it is reviewed for)
-DEVICES: dict[str, tuple[str, str, str]] = {
-    "automatic_coffee_machine": ("PERMITTED", "29 CFR 570.34(i)", "operate_coffee_equipment"),
-    "coffee_grinder_automatic": ("PERMITTED", "29 CFR 570.34(i)", "operate_coffee_equipment"),
-    "power_food_grinder": ("RESTRICTED", "29 CFR 570.33(e)", "power_food_grinder"),
-    "commercial_mixer": ("RESTRICTED", "29 CFR 570.33(e)", "commercial_mixer"),
-}
 
 
-def classify_duty(duty: DutyFact) -> tuple[str, str | None]:
+def classify_duty(duty: DutyFact, catalog=(), on: date | None = None) -> tuple[str, str | None]:
     """Classify one duty as PERMITTED / RESTRICTED / UNKNOWN with its source citation.
 
-    The operation (`duty_code`) is validated against OPERATIONS and the device (`device_class`) against
-    DEVICES — never interchangeably (BUG-095). A restricted operation denies outright. A permitted
-    equipment operation requires a known, PERMITTED, compatible device: a missing, unknown, restricted
-    or incompatible device is not permitted and is never rescued by the operation. A permitted
-    non-equipment operation must carry NO device (a device there is an incompatible field).
+    The operation (`duty_code`) is validated against OPERATIONS and the device (`device_class`) only
+    through the approved equipment ``catalog`` in force ``on`` the shift date — never interchangeably
+    (BUG-095, CS-021j). A restricted operation denies outright. A permitted equipment operation
+    requires a device whose single in-force record is PERMITTED for that operation: a missing,
+    unknown, unapproved, expired, conflicting, malformed, restricted or incompatible device is not
+    permitted and is never rescued by the operation. A permitted non-equipment operation must carry NO
+    device (a device there is an incompatible field).
     """
     op = OPERATIONS.get(duty.duty_code)
     if op is None:
@@ -1365,15 +1389,15 @@ def classify_duty(duty: DutyFact) -> tuple[str, str | None]:
         return "PERMITTED", op_citation
     if duty.device_class is None:
         return "UNKNOWN", op_citation  # an equipment operation needs an identified reviewed device
-    device = DEVICES.get(duty.device_class)
-    if device is None:
-        return "UNKNOWN", None  # unknown device
-    dev_verdict, dev_citation, dev_operation = device
-    if dev_verdict != "PERMITTED":
-        return dev_verdict, dev_citation
-    if dev_operation != duty.duty_code:
-        return "UNKNOWN", None  # device reviewed for a different operation
-    return "PERMITTED", op_citation or dev_citation
+    resolution = resolve_equipment(catalog, duty.device_class, on)
+    if resolution.record is None:
+        return "UNKNOWN", None  # unknown/unapproved device, or an unusable catalog entry for it
+    device = resolution.record
+    if device.classification != "PERMITTED":
+        return device.classification, device.cfr_citation
+    if device.operation_code != duty.duty_code:
+        return "UNKNOWN", None  # device approved for a different operation
+    return "PERMITTED", op_citation
 
 
 def _active_evidence(snapshot, proposal, station_id, shift_day):
@@ -1429,7 +1453,7 @@ def _minor_duty_verdict(rule, proposal, snapshot, shift_day):
     for rows in per_station.values():
         for evidence in rows:
             for duty in evidence.duties:
-                verdict, citation = classify_duty(duty)
+                verdict, citation = classify_duty(duty, snapshot.equipment_catalog, shift_day)
                 if verdict != "PERMITTED":
                     where = f" {citation}" if citation else ""
                     return _result(rule, "FAIL", None,
