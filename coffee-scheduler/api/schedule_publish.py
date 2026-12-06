@@ -12,6 +12,8 @@ from psycopg.types.json import Jsonb
 from compliance import engine, site_supervision
 from data_access.session import execute_statement
 
+from . import duty_evidence
+
 
 class PublicationError(Exception):
     def __init__(self, status: int, message: str, issues: list[dict] | None = None):
@@ -23,7 +25,7 @@ class PublicationError(Exception):
 def check_assignments(
     conn, tenant_id, schedule_id, week, location, posted_on, rows, other_shifts=None, *,
     changed_assignment=None, only_changed=False, premiums=None, entitlements=None, require_verified=False,
-    site_checked=False, tenant_zone=None,
+    site_checked=False, tenant_zone=None, duty_unevaluated=None, duty_known=None,
 ):
     """Use the solver adapter's canonical judge with the actual week and crew."""
     by_employee = defaultdict(list)
@@ -105,6 +107,10 @@ def check_assignments(
                 cache_key = (employee, proposal.employer_id)
                 if cache_key not in snapshots:
                     loaded = engine.load_scoped_snapshot(conn, proposal)
+                    if duty_unevaluated:
+                        loaded = replace(loaded, unevaluated_duty=dict(duty_unevaluated))
+                    if duty_known:
+                        loaded = replace(loaded, known_duty_source=frozenset(duty_known))
                     if site_checked:
                         loaded = replace(loaded, rules=tuple(
                             rule for rule in loaded.rules
@@ -264,6 +270,12 @@ def _check(conn, tenant_id, target, rows, now, **options):
         posted_on = now.astimezone(zone).date()
     except (TypeError, ValueError, ZoneInfoNotFoundError):
         raise PublicationError(409, "The tenant timezone is unavailable.") from None
+    # CS-021i: make each assignment station's duty/equipment evidence current from the canonical
+    # roster before judging (app_rw), or check that it is current (read-only app_ro). An assignment
+    # whose station has a KNOWN source that failed to refresh or is not current is passed to the judge,
+    # which fails the minor-occupation rule for it; one whose known source is current but incomplete or
+    # empty fails too. Only a truly absent source keeps the role fallback.
+    duty_gate = duty_evidence.refresh_for_assignments(conn, target["location_id"], rows, zone)
     # Gather EVERY other published store assignment for these employees: overlap detection and the
     # weekly/minor-hours policies must see the full cross-store set regardless of employer (BUG-084).
     # Each span is tagged with its store so the spread-of-hours workday — and only it — can keep
@@ -304,6 +316,8 @@ def _check(conn, tenant_id, target, rows, now, **options):
         other_shifts,
         site_checked=True,
         tenant_zone=zone,
+        duty_unevaluated=duty_gate.unevaluated,
+        duty_known=duty_gate.known,
         **options,
     )
 

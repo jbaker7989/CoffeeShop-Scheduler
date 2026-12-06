@@ -35,6 +35,7 @@ from compliance.engine import (  # noqa: E402
     classify_duty,
     evaluate,
 )
+from compliance.equipment_catalog import EquipmentClassification  # noqa: E402
 
 NY = ZoneInfo("America/New_York")
 TENANT = "00000000-0000-0000-0000-000000000001"
@@ -65,6 +66,23 @@ def _minor(**kwargs):
     return Employee(**base)
 
 
+# CS-021j: devices are cleared only by an approved catalog record. These SYNTHETIC test fixtures stand
+# in for approved records so the duty-precedence tests below keep exercising a clearable device; the
+# approval reference says they are not approved, and production ships an empty catalog.
+TEST_CATALOG = tuple(
+    EquipmentClassification(
+        tenant_id=TENANT, classification_id=f"fixture-{key}", equipment_key=key,
+        operation_code="operate_coffee_equipment", classification="PERMITTED",
+        cfr_citation="29 CFR 570.34(i)",
+        source_url="https://www.ecfr.gov/current/title-29/subtitle-B/chapter-V/subchapter-A/part-570/"
+                   "subpart-C/section-570.34",
+        approval_reference="TEST-FIXTURE-NOT-APPROVED", approved_on=date(2026, 1, 1),
+        effective_from=date(2026, 1, 1), effective_to=None,
+    )
+    for key in ("automatic_coffee_machine", "coffee_grinder_automatic")
+)
+
+
 def _snapshot(rules, *, station_duties=(), employee=None, station_location=None):
     from compliance.engine import Snapshot
     return Snapshot(
@@ -74,6 +92,7 @@ def _snapshot(rules, *, station_duties=(), employee=None, station_location=None)
         labor_days={2026: date(2026, 9, 7)}, wage_floor=Decimal("17"),
         station_duties=tuple(station_duties),
         station_location=dict(station_location or {}),
+        equipment_catalog=TEST_CATALOG,
     )
 
 
@@ -532,7 +551,7 @@ def _solver_snapshot(station_duties):
         tenant_id=TENANT, timezone="America/New_York", jurisdictions=("NY-STATE", "NYC"),
         employer_flags={"fww_covered": False}, employee=_minor(), rules=(_rule(),), waivers=(),
         days={SHIFT_DAY: DayFacts(True, True)}, labor_days={2026: date(2026, 9, 7)},
-        wage_floor=Decimal("17"), station_duties=tuple(station_duties),
+        wage_floor=Decimal("17"), station_duties=tuple(station_duties), equipment_catalog=TEST_CATALOG,
     )
 
 

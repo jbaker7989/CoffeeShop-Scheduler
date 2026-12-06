@@ -304,6 +304,10 @@ class SchedulePublicationTests(unittest.TestCase):
     def test_migration_round_trip(self):
         migration = import_module("db.migrations.versions.0030_cs078_schedule_publish")
         dependents = (import_module(f"db.migrations.versions.{name}") for name in (
+            # CS-021i 0058 adds roster triggers that use lock_schedule_evidence_write() (0038).
+            "0058_cs021i_duty_producer",
+            # CS-021j 0057 adds a trigger that uses lock_schedule_evidence_write() (0038).
+            "0057_cs021j_equipment_catalog",
             "0054_cs021f_meal_policy", "0053_cs018b_callout_intake", "0051_cs021e_employer_workday_authority",
             # CS-021c 0050 adds triggers that use lock_schedule_evidence_write() (0038), so it must be
             # torn down before 0038's function can drop.

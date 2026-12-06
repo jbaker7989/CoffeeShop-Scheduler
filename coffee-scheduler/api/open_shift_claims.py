@@ -18,6 +18,7 @@ from agents.scheduler.shifts import RULE_MIN_REST_HOURS, SolverModelError, find_
 from compliance.engine import age_on
 from data_access.session import execute_statement
 
+from . import duty_evidence
 from .open_shifts import _vacancy, _validate_time
 from .schedule_coverage import check_coverage
 from .schedule_publish import PublicationError, _assignments, _check, _snapshot, lock_store_week, write_publication
@@ -410,6 +411,13 @@ def _confirm(conn, target, actor, claim_id, existing, row, now):
         INSERT INTO shift_assignments (tenant_id, shift_id, employee_id)
         VALUES (app_current_tenant(), %s, %s)
     """, (row["shift_id"], row["employee_id"]))
+    # CS-021i: the claimed assignment now exists, so record which canonical duty source version and
+    # catalog records it was judged on. Evidence that changed since the judgement refuses the claim.
+    try:
+        duty_evidence.record_assignment_provenance(conn, row["shift_id"], row["employee_id"])
+    except duty_evidence.DutyEvidenceUnavailable as exc:
+        if exc.reason != "unscoped_session":
+            _fail(409, "compliance_unavailable", "Duty evidence changed while confirming. Retry the claim.")
     version = target["version"] + 1
     ordered = sorted([*existing, row], key=lambda shift: (shift["start_at"], shift["shift_id"], shift["employee_id"]))
     write_publication(conn, target, actor, now, version, _snapshot(existing), _snapshot(ordered))

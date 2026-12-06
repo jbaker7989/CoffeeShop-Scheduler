@@ -83,6 +83,11 @@ Evaluate **every** duty across all assignment stations:
 
 ### Classification mapping (synthetic, illustrative — not an approved encoding)
 
+> **Superseded for devices by [[CS-021j]]** (`docs/sdd-cs021j.md`): the in-code `DEVICES` map below
+> was removed. A device now clears only through an approved, in-force record in the
+> `minor_equipment_classifications` catalog (migration 0057), which ships empty. The `OPERATIONS`
+> vocabulary is unchanged.
+
 Keyed by resolved `device_class` when present, else `duty_code`; an unrecognized key ⇒ UNKNOWN.
 
 - **PERMITTED:** `cashiering` §570.34(d), `price_marking` §570.34(e), `bagging_carryout` §570.34(f),

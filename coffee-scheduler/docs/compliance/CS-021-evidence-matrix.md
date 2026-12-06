@@ -110,6 +110,18 @@ enforces the counts and statuses.
   permitted duties. The `Register`-only list is a **conservative local duty restriction**, not a verified
   encoding of the full federal set. **Blocker** per the plan's explicit caution. (Allow-list behavior tested
   under F10.ac15.)
+- **Equipment catalog ([[CS-021j]], candidate):** device classes now come only from the approved,
+  effective-dated `minor_equipment_classifications` catalog (migration 0057) with CFR paragraph, source
+  URL and approval reference; unknown, unapproved, expired, future-only, conflicting or malformed entries
+  deny (F19.ac28–ac36). The catalog ships **empty**: no device has an approval record yet, so the
+  espresso-machine question above is still open and the row stays **VERIFY**.
+- **Duty producer ([[CS-021i]], candidate):** a trusted producer derives each assignment station's
+  duty/equipment evidence from the canonical, effective-dated station duty roster (migration 0058) and
+  resolves equipment through the CS-021j catalog on the shift date; requests cannot supply duties,
+  tenant, employee, source or classification (F19.ac37–ac50). A known roster source that cannot be
+  evaluated, or that is incomplete or empty, fails closed rather than falling back to the role title, and each judged assignment records
+  its source version and exact catalog record. No roster is recorded on any install, so the
+  `Register`-only fallback still applies everywhere and the row stays **VERIFY**.
 
 ### NYC-FWW-CHANGE-PREMIUM — schedule-change premium
 - **Source:** NYC Admin Code § 20-1222; DCWP fast-food guidance.

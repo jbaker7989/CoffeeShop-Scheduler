@@ -1,7 +1,7 @@
 # PostgreSQL schema & ERD — Coffee Shop Scheduler (F47 / CS-047)
 
 **Status:** Implemented in migration `0001` (applied to the local data plane; §5 decisions resolved) · **Owner:** TBD · **Date:** 2026-11-12
-**Decision:** the schema is **multi-tenant-ready from day one** — every domain table carries `tenant_id`
+**Decision:** the schema is **multi-tenant-ready from day one** — every tenant-owned domain table carries `tenant_id`
 and is protected by Row-Level Security, with `maven-demo` as the sole seed tenant. The SaaS features
 (F60–F70) then add auth/billing/admin *around* an already-isolated core rather than reworking every table.
 See [`../../PLAN.md`](../../PLAN.md) and [`architecture/saas-multi-tenancy.md`](./architecture/saas-multi-tenancy.md).
@@ -14,16 +14,21 @@ the workbooks become ETL inputs (F44) and export targets (F46).
 
 ## 1. Conventions
 
-### 1.1 Tenancy & isolation (applies to every *domain* table)
-- Every domain table has `tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE`.
-- Every domain table: `ENABLE` **and** `FORCE ROW LEVEL SECURITY`, with a policy
+### 1.1 Tenancy & isolation (applies to every *tenant-owned* domain table)
+- Every tenant-owned domain table has `tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE`.
+- Every tenant-owned domain table: `ENABLE` **and** `FORCE ROW LEVEL SECURITY`, with a policy
   `USING (tenant_id = current_setting('app.tenant_id', true)::uuid)` **and** the same `WITH CHECK`.
 - The application connects as a **non-owner** role (`app_rw` / `app_ro`) without `BYPASSRLS`; only the
   `migrator` role bypasses RLS (migrations + ETL). `current_setting(..., true)` returns NULL when unset,
   so a query with no tenant context matches **zero rows** (fail-closed).
-- Every index and every former global `UNIQUE` is **prefixed with `tenant_id`**, so two tenants can reuse
+- Every tenant-owned table index and every former global `UNIQUE` is **prefixed with `tenant_id`**, so two tenants can reuse
   the same natural key (`rule_id`, `location_id`, …) independently.
-- **Exceptions (global, no `tenant_id`, no RLS):** `tenants`, `weather_codes` (WMO standard lookup).
+- **Explicit table categories:**
+  - `tenants` is the global root, has no `tenant_id`, and is protected by self-scoped RLS; application roles may read only the current tenant row and cannot mutate it directly.
+  - `weather_codes` is the sole shared global reference table in the F47 data plane. It has no `tenant_id` or RLS; `app_rw` and `app_ro` have `SELECT` only. The migration/ETL owner is the only writer, and tenant snapshot loads upsert codes without pruning them.
+  - `labor_rule_templates` is a global, reviewed policy registry added by CS-062. It has no `tenant_id` or RLS and no direct grants to application roles; only narrowly scoped security-definer onboarding functions read it. Migrations own changes.
+  - `employee_pii` is **not** a global exception: it has `tenant_id` and RLS, while direct access is restricted to `secrets_rw`.
+- Any future table without `tenant_id` must be added to the appropriate named category above with its RLS and writer policy before it is created. A missing `tenant_id` alone never establishes that a table is global.
 
 ### 1.2 Naming & types
 - Tables & columns: `snake_case`, plural table names. Surrogate PKs are `UUID DEFAULT gen_random_uuid()`
@@ -58,8 +63,8 @@ A partitioned table's primary key **must include the partition key**, so those P
 | Role | Grants | Used by |
 |---|---|---|
 | `migrator` | owner + `BYPASSRLS` | Alembic migrations, ETL (F44) |
-| `app_rw` | `SELECT/INSERT/UPDATE/DELETE` on domain tables, **no** `BYPASSRLS` | Solver, manager UI, write paths |
-| `app_ro` | `SELECT` only | Labor-Compliance agent, analytics, read paths |
+| `app_rw` | `SELECT/INSERT/UPDATE/DELETE` on tenant-owned domain tables; `SELECT` only on `tenants` and `weather_codes`; no direct access to `labor_rule_templates`; **no** `BYPASSRLS` | Solver, manager UI, write paths |
+| `app_ro` | `SELECT` on tenant-owned domain tables, `tenants`, and `weather_codes`; no direct access to `labor_rule_templates` | Labor-Compliance agent, analytics, read paths |
 | `secrets_rw` | DML on `employee_pii` / future `tenant_secrets` only | the narrow path that needs PII/secrets |
 | `supervision_ops` | Tenant-scoped read and write on reviewed supervision records, with access to the tenant timezone and scheduling evidence lock | Operations import of reviewed supervision plans |
 
@@ -168,8 +173,9 @@ Seed row: `maven-demo` (`active`, `pro`, `NY-STATE+NYC`).
 authenticate before verification, but provisioning (and the future solver `/schedule` surface) requires it.
 `onboarding_verification_tokens` is tenant-scoped, RLS-enabled token infrastructure with a composite
 `(tenant_id,user_id)` FK, a unique peppered `token_digest`, expiry, consumption timestamp, and creation
-timestamp; raw verification secrets are never stored. `labor_rule_templates` is deliberately global/no-RLS
-(like `weather_codes`), keyed by `(jurisdiction, rule_id, effective_from)`. Migration `0016` snapshots the
+timestamp; raw verification secrets are never stored. `labor_rule_templates` is deliberately global/no-RLS,
+but not directly readable by application roles; the security-definer onboarding port is its only runtime reader.
+It is keyed by `(jurisdiction, rule_id, effective_from)`. Migration `0016` snapshots the
 reviewed Maven `US-FED`/`NY-STATE`/`NYC` rules under the verified tenant jurisdiction `NY-STATE+NYC`.
 Provisioning refuses a jurisdiction that has no template; it never falls back to NY rules.
 
@@ -474,6 +480,59 @@ prevents attaching a policy to another tenant's store. Scheduling roles have
 tenant-scoped read access. Policy writes use the shared schedule evidence lock.
 The migration seeds no policy rows and preserves retained policy evidence on
 downgrade by refusing to drop a populated table.
+
+### 4.16 Minor equipment classifications
+
+Migration 0057 adds `minor_equipment_classifications`, the approved catalog that
+classifies a device key for 14–15-year-olds ([[CS-021j]], `docs/sdd-cs021j.md`).
+Each record carries the reviewed operation, a `PERMITTED`/`RESTRICTED` class, the
+reviewed equipment paragraph (only 29 CFR §570.34(i) for `PERMITTED` and §570.33(e)
+for `RESTRICTED`), an `https://` source on eCFR, DOL or the Federal Register, an
+approval reference (printable ASCII, no surrounding or whitespace-only value) and
+date, and a half-open effective period. Every date must lie in years 1–9999 so it
+round-trips to Python when the snapshot is loaded.
+A GiST exclusion rejects overlapping periods for one tenant and key. Tenant RLS is
+forced. Scheduling roles may only read. `equipment_catalog_ops` may insert and may
+close an open version's `effective_to` once; a trigger refuses any other change,
+so corrections are new versions. Writes use the shared schedule evidence lock.
+The migration seeds no records and refuses to drop a populated catalog.
+
+### 4.17 Canonical station duty roster and produced duty evidence
+
+Migration 0058 adds the canonical, effective-dated station duty roster read by the
+CS-021i producer ([[CS-021i]], `docs/sdd-cs021i.md`):
+`station_duty_roster_versions` (one half-open validity period per station version,
+bound to the station's canonical store by composite FK, no overlapping versions, a
+completeness flag and a source reference) and `station_duty_roster_lines` (one row
+per `(duty_code, equipment_key)`, `UNIQUE NULLS NOT DISTINCT`, so a duty may use
+several devices; NULL = no device). Tenant RLS is forced; scheduling roles read only;
+`station_duty_roster_ops` inserts versions and lines, deletes lines and closes
+`valid_to`. `minor_duty_evidence` gains `source_version` and `source_digest`, and
+`minor_duty_fact` is re-keyed to `UNIQUE NULLS NOT DISTINCT (tenant_id, evidence_id,
+duty_code, device_class)`. Only the `SECURITY DEFINER` function
+`refresh_minor_duty_evidence(station, version, digest)` (EXECUTE: `app_rw`; `READ
+COMMITTED` only) writes producer rows: it takes the tenant schedule-evidence lock
+before reading the roster, copies duties from it and re-checks persisted facts on
+replay. An exclusion constraint allows at most one current producer row per station
+and period, and any roster change archives the station's producer rows in the same
+transaction. `minor_duty_ops` keeps its column-granted manual path for lineage-free
+rows; restrictive row policies (`manual_rows_only_update/delete`,
+`manual_facts_only_insert/update/delete`) stop it changing, archiving, deleting or
+re-facting a producer row.
+
+Per-assignment provenance: `minor_duty_assignment_provenance` (shift, employee,
+producer evidence row, store, station, venue-local date, source version/digest,
+catalog digest; unique per assignment, evidence row, station, venue-local date and
+catalog digest, so a shift moved to another date gets that date's own row) and
+`minor_duty_assignment_equipment` (per duty/device: `resolved` with the CS-021j
+`classification_id`, class, operation, effective period and approval reference,
+or `no_record`/`conflict` with no record). Both are forced-RLS, read-only to
+`app_ro`/`app_rw`, and written only by
+`record_minor_duty_assignment_provenance(shift_id, employee_id)` (EXECUTE:
+`app_rw`), which takes the evidence lock before reading the assignment, requires the
+producer row's header and facts to equal the roster, and returns the evidence,
+station and local date it derived. The migration seeds nothing and refuses to drop a recorded roster,
+produced evidence, provenance, or a multi-device duty that the 0050 key cannot hold.
 
 ## 5. Decisions — resolved in migration `0001` (CS-047)
 1. **Store shape** — ✅ **split** into `stores` (identity) + `store_hours` (per-day), because ~12 tables FK to a
