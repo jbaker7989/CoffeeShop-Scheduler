@@ -340,7 +340,7 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 
 ### CS-021 — Compliance verification pass
 - **Feature:** [F19](./FEATURES.md) · **Priority:** P1 (gate before any "legally accurate" demo) · **Size:** M
-- **Status:** In progress. The canonical workbook has 23 `VERIFIED` rules, 7 `VERIFY` rules and 1 documented `ASSUMPTION`. The approved NYC supervision rule applies to the demo candidate. Production actual-supervision intake and remaining rule work are tracked in CS-021a–h. See the [evidence matrix](./docs/compliance/CS-021-evidence-matrix.md) and [remaining-rules plan](./docs/plans/CS-021-remaining-rules.md).
+- **Status:** In progress. The canonical workbook has 23 `VERIFIED` rules, 7 `VERIFY` rules and 1 documented `ASSUMPTION`. The approved NYC supervision rule applies to the demo candidate. Production actual-supervision intake and remaining rule work are tracked in CS-021a–l. See the [evidence matrix](./docs/compliance/CS-021-evidence-matrix.md) and [remaining-rules plan](./docs/plans/CS-021-remaining-rules.md).
 - **Developer:** Claude (implementation and tests), Codex (validation) · **Started:** 2026-11-28
 - **Description:** Close the 9 `VERIFY` rows + 1 `ASSUMPTION` against primary sources (not memory).
 - **Detailed specifications:**
@@ -363,8 +363,9 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 - **Dependency:** The production posted-schedule baseline belongs to [[CS-078]] and [[CS-018]]/[[CS-079]] (F14/F74). The workbook row stays VERIFY pending evidence review.
 
 ### CS-021c — FED-MINOR-1415-OCCUPATION typed duty/equipment evidence
-- **Feature:** [F19](./FEATURES.md)/[F24](./FEATURES.md) · **Priority:** P1 · **Size:** S · **Status:** Open · **Owner area:** Labor Compliance (engine) + Roster (F24 duty fields)
-- **Candidate outcome:** Migration 0050 binds duty evidence to the canonical tenant, store and station. Solver, publication and claim eligibility consume the scoped evidence. The [CS-021c contract](./docs/sdd-cs021c.md) records the conservative fallback and the approved equipment evidence still required for activation.
+- **Feature:** [F19](./FEATURES.md)/[F24](./FEATURES.md) · **Priority:** P1 · **Size:** S · **Status:** ✅ Done (2026-12-05) — engine coverage shipped; rule stays VERIFY (activation tracked in [[CS-021i]]/[[CS-021j]]/[[CS-021k]]) · **Owner area:** Labor Compliance (engine) + Roster (F24 duty fields)
+- **Outcome:** Migration 0050 binds duty evidence to the canonical tenant, store and station; solver, publication and claim eligibility consume the scoped evidence; `_role_eligibility` falls back to a conservative `Register`-only allow-list where no duty evidence is provisioned (fail-closed). The [CS-021c contract](./docs/sdd-cs021c.md) records the conservative fallback. `FED-MINOR-1415-OCCUPATION` **stays `verification_status = VERIFY`**: the engine covers it but promotion needs a trusted runtime producer and an approved equipment-classification catalog, which are now their own stories.
+- **Deferred to follow-on stories (close-out 2026-12-05):** trusted runtime duty/equipment producer → [[CS-021i]]; approved real-device espresso/equipment classification catalog (29 CFR §570.33(e) vs §570.34(i)) → [[CS-021j]]; solver per-slot duty wiring → [[CS-021k]]. Until CS-021i + CS-021j land, the rule cannot promote.
 - **Dependency:** typed duties/equipment per assignment (roster carries role **titles** only). Authoritative classification of espresso/coffee equipment under 29 CFR §570.33(e) vs §570.34(i) ("coffee grinders, automatic coffee machines" are permitted; "food grinders" are prohibited) — see [US DOL restaurant child-labor fact sheet 2A](https://www.dol.gov/agencies/whd/fact-sheets/2a-child-labor-restaurants).
 - **Reproduction:** `_role_eligibility` decides on the role title via a conservative `Register`-only allow-list; it cannot distinguish a cashier-only shift from a mixed cashier/prep shift, and the Barista=barred rationale rests on a contested espresso reading.
 - **Acceptance tests:** ages 13/14/15/16; cashiering-only vs mixed cashier/prep; permitted device vs prohibited equipment; unknown equipment fails closed; a shift assigned to multiple stations; expanding eligibility requires actual duty evidence, never a title alone.
@@ -384,9 +385,9 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 - **Acceptance tests:** exactly 10h vs one second over; split shifts incl. unpaid gaps; fall/spring DST; midnight/week boundary; stale/future/foreign rate rows ignored; ambiguous/missing floor fails closed; duplicate evaluation idempotent; employee serving two sites.
 
 ### CS-021f — NY-MEAL-EARLY-LATE-START meal placement
-- **Feature:** [F19](./FEATURES.md) · **Priority:** P1 · **Size:** S · **Status:** In progress · **Owner area:** Labor Compliance
-- **Candidate outcome:** Implements the approved Blue Coffee Shop meal policy for explicitly provisioned stores. The policy checks meal placement, consecutive work and local start and noon boundaries. See the [meal period contract](./docs/sdd-cs021f-meal-policy.md).
-- **Release gate:** Provision approved tenant and store scope with its effective date and source reference. The ±1-hour company policy leaves the statewide rule at VERIFY. Shorter-meal exceptions need separate authorization and evidence.
+- **Feature:** [F19](./FEATURES.md) · **Priority:** P1 · **Size:** S · **Status:** ✅ Done (2026-12-05) — engine + migration 0054 shipped; rule stays VERIFY (activation tracked in [[CS-021l]]) · **Owner area:** Labor Compliance
+- **Outcome:** Implements the approved Blue Coffee Shop meal policy for explicitly provisioned stores. The policy checks meal placement, consecutive work and local start and noon boundaries (F19.ac22, F19.ac27); only trusted provisioning can change a store's meal policy. See the [meal period contract](./docs/sdd-cs021f-meal-policy.md). Migration 0054 ships the schema but seeds **no** employer records, so the rule stays dormant until a store is provisioned.
+- **Deferred to follow-on story (close-out 2026-12-05):** operational provisioning of the approved tenant/store scope in `store_meal_period_policies` (effective date + approval/source reference) **and** LS443 source confirmation of the §162(4) "midway" latitude → [[CS-021l]]. The ±1-hour company policy is an opt-in; the statewide rule stays VERIFY until LS443 confirms the interpretation. Shorter-meal exceptions need separate authorization and evidence.
 
 ### CS-021g — NYC-FWW-CLOPEN price the $100 clopening premium
 - **Feature:** [F10](./FEATURES.md)/[F19](./FEATURES.md) · **Priority:** P1 · **Size:** M · **Status:** Done (PR #69) · **Owner area:** Labor Compliance (engine) + Payroll (obligation identity)
@@ -400,6 +401,33 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 - **Dependency:** a runtime path that derives `Proposal.protected_leave` (and `requires_employee_to_find_cover`) from **canonical leave/call-out records**, not from attacker-controllable request input — the AGENTS trust-boundary rule forbids request-selected authority. The engine contract and fail-closed behavior are already done; only the trusted producer + its integration regression are missing.
 - **Reproduction:** `grep -rn "protected_leave" --include=*.py` shows the field is set only in tests; no production caller supplies it, so the safe/prenatal-leave protection never fires at runtime. (The legacy `call_out_reason=="sick"` path also has no production producer deriving a trusted sick flag.)
 - **Acceptance tests (incl. an integration regression):** the call-out/leave producer sets `protected_leave` from a canonical leave record; a spoofed request value cannot set it; required-cover on a canonical protected leave FAILs end to end; an ordinary change PASSes; unknown/contradictory canonical facts fail closed; the leave cause never appears in outputs, logs, prompts or fixtures. **Promotion of `NYC-ESSTA-NO-REPLACE` to `VERIFIED` is gated on this story.**
+
+### CS-021i — FED-MINOR-1415-OCCUPATION trusted runtime duty/equipment producer
+- **Feature:** [F19](./FEATURES.md)/[F24](./FEATURES.md) · **Priority:** P1 · **Size:** M · **Status:** Open · **Owner area:** Roster / scheduling intake (producer) + Labor Compliance (contract)
+- **Split from:** [[CS-021c]] (engine coverage Done 2026-12-05). The judge path reads duty/equipment evidence correctly; no production path **populates** it.
+- **Dependency:** a runtime path that derives typed per-assignment duty/equipment facts from **canonical roster records** (not role titles alone, not request input), landing in the migration-0050 duty-evidence tables that today only the `minor_duty_ops` role can provision. Follows the trust-boundary pattern of [[CS-021h]].
+- **Reproduction:** the duty-evidence tables are unprovisioned on a stock install, so `_role_eligibility` falls back to the conservative `Register`-only allow-list and cannot distinguish a cashier-only shift from a mixed cashier/prep shift.
+- **Acceptance tests (incl. an integration regression):** the producer sets duty/equipment facts from canonical roster data; a spoofed request value cannot set them; a mixed cashier/prep shift evaluates on real duties end to end; unprovisioned stores still fail closed to `Register`-only; expanding eligibility requires actual duty evidence, never a title alone. Partner to [[CS-021j]].
+
+### CS-021j — Approved espresso/equipment child-labor classification catalog
+- **Feature:** [F19](./FEATURES.md)/[F24](./FEATURES.md) · **Priority:** P1 · **Size:** S · **Status:** Open · **Owner area:** Labor Compliance (legal evidence) + Data
+- **Split from:** [[CS-021c]]. The shipped espresso/equipment mapping is **synthetic/illustrative**, not an approved encoding.
+- **Dependency:** an authoritative classification of each coffee-shop device under 29 CFR §570.33(e) vs §570.34(i) ("coffee grinders, automatic coffee machines" permitted; "food grinders" prohibited) — see [US DOL restaurant child-labor fact sheet 2A](https://www.dol.gov/agencies/whd/fact-sheets/2a-child-labor-restaurants) — recorded with its source reference so it can be evidence-matrix gated.
+- **Acceptance tests:** permitted device vs prohibited equipment classified from the approved catalog; unknown equipment fails closed; the catalog carries a source reference and effective date; the Barista=barred rationale rests on the approved encoding, not a contested reading.
+- **Promotion of `FED-MINOR-1415-OCCUPATION` to `VERIFIED` is gated on this story + [[CS-021i]].**
+
+### CS-021k — Solver per-slot duty wiring for minor occupation
+- **Feature:** [F19](./FEATURES.md)/[F24](./FEATURES.md) · **Priority:** P2 · **Size:** M · **Status:** Open · **Owner area:** Scheduler (CP-SAT candidate evaluation)
+- **Split from:** [[CS-021c]]. The judge path evaluates per-slot duty evidence; the CP-SAT candidate path still uses the conservative role-title allow-list.
+- **Dependency:** wiring per-slot duty/equipment evidence (from [[CS-021i]]) into CP-SAT candidate eligibility, so the solver proposes mixed-duty shifts only where real duties permit them. Does not gate rule promotion; improves solver fidelity once the producer exists.
+- **Acceptance tests:** a candidate slot with provisioned permitted duties is schedulable for an eligible minor; a slot with prohibited equipment is not; absent duty evidence the solver stays conservative (`Register`-only); parity between solver eligibility and the judge path on the same evidence.
+
+### CS-021l — NY-MEAL-EARLY-LATE-START store provisioning + LS443 confirmation
+- **Feature:** [F19](./FEATURES.md) · **Priority:** P1 · **Size:** S · **Status:** Open · **Owner area:** Labor Compliance + DB provisioning operator
+- **Split from:** [[CS-021f]] (engine + migration 0054 Done 2026-12-05).
+- **Dependency:** (1) a trusted provisioning operator inserts the approved tenant/store scope into `store_meal_period_policies` with an **effective date** and an **approval/source reference** (F19.ac27 — only trusted provisioning may change a store's meal policy); (2) **LS443 source confirmation** of the §162(4) "midway" latitude, or the statewide rule stays a labeled bounded interpretation under the ±1-hour company-policy reading.
+- **Reproduction:** migration 0054 seeds no employer records, so the meal-placement policy never activates; the statewide rule cannot promote without the LS443 reading.
+- **Acceptance tests:** a provisioned store enforces meal placement with the recorded effective date; provisioning requires an approval/source reference; without LS443 confirmation the statewide `NY-MEAL-EARLY-LATE-START` stays VERIFY; shorter-meal exceptions require separate authorization/evidence. **Promotion of the statewide rule to `VERIFIED` is gated on the LS443 confirmation.**
 
 ### CS-022 — Coverage↔Law reconciliation CI check
 - **Feature:** [F26](./FEATURES.md) · **Priority:** P1 · **Size:** XS
@@ -2478,15 +2506,19 @@ closing regression evidence.
 | CS-018c | F14 | P2 | S | Not started |
 | CS-019 | F16 | P2 | M | Not started |
 | CS-020 | F15 | P2 | M | Not started |
-| CS-021 | F19 | P1 | M | In progress — canonical workbook counts 23/7/1. Remaining operational evidence and rule work are tracked in CS-021a–h. |
+| CS-021 | F19 | P1 | M | In progress — canonical workbook counts 23/7/1. Remaining operational evidence and rule work are tracked in CS-021a–l. |
 | CS-021a | F10/F19 | P1 | M | `NY-CALLIN-HOSP` — multi-shift 3/6/8h call-in floors + split attendance/basic-min rate. Needs report/attendance/shift-count contract. |
 | CS-021b | F19/F28 | P1 | M | Done (PR #68) — `NYC-FWW-CHANGE-PREMIUM` tiered premiums for injected schedule changes. Production baseline deferred to F14/F74. |
-| CS-021c | F19/F24 | P1 | S | `FED-MINOR-1415-OCCUPATION` — typed duty/equipment evidence + espresso classification. Roster carries titles only. |
+| CS-021c | F19/F24 | P1 | S | ✅ Done (2026-12-05) — `FED-MINOR-1415-OCCUPATION` engine coverage + migration 0050; rule stays VERIFY. Activation split to CS-021i/j/k. |
 | CS-021d | F19/F26 | P1 | M | In progress — supervising cert-holder over actual operating intervals + CS-022 effective-date reconciliation. |
 | CS-021e | F10/F19 | P1 | M | `NY-SPREAD-10H` — workday grouping, scoped basic-min floor, one-premium-per-workday identity. Needs DB workday model. |
-| CS-021f | F19 | P1 | S | `NY-MEAL-EARLY-LATE-START` — confirm §162(4) "midway" latitude from LS443 or keep labeled bounded interpretation. |
+| CS-021f | F19 | P1 | S | ✅ Done (2026-12-05) — `NY-MEAL-EARLY-LATE-START` engine + migration 0054; rule stays VERIFY. Provisioning + LS443 confirmation split to CS-021l. |
 | CS-021g | F10/F19 | P1 | M | Done (PR #69) — `NYC-FWW-CLOPEN` $100 clopening premium with a stable pair identity + pair-worked evidence. |
 | CS-021h | F14/F19 | P1 | M | `NYC-ESSTA-NO-REPLACE` — trusted runtime producer that derives `protected_leave` from canonical leave records (not request), + integration regression. Gates ESSTA promotion. |
+| CS-021i | F19/F24 | P1 | M | Open — trusted runtime duty/equipment producer for `FED-MINOR-1415-OCCUPATION` (split from CS-021c). Gates promotion with CS-021j. |
+| CS-021j | F19/F24 | P1 | S | Open — approved espresso/equipment child-labor classification catalog (29 CFR §570.33(e)/§570.34(i), split from CS-021c). Gates promotion with CS-021i. |
+| CS-021k | F19/F24 | P2 | M | Open — solver per-slot duty wiring into CP-SAT (split from CS-021c). Fidelity only; not a promotion gate. |
+| CS-021l | F19 | P1 | S | Open — `store_meal_period_policies` provisioning + LS443 §162(4) confirmation (split from CS-021f). Gates statewide meal-rule promotion. |
 | CS-022 | F26 | P1 | XS | ✅ Done — required Coverage-law canonical check on main. |
 | CS-023 | F27 | P2 | M | Not started |
 | CS-024 | F28 | P2 | S | Not started |
