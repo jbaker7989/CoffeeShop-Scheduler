@@ -1,13 +1,13 @@
 # Multi-tenancy — SaaS conversion architecture
 
 **Status:** Proposed · **Owner:** TBD · **Decision date:** 2026-11-12
-**Decisions (from Plan Mode):** shared schema with `tenant_id` on every row · SMB coffee shops (1–10 stores per tenant) · Maven Roasters data becomes the demo / seed tenant.
+**Decisions (from Plan Mode):** shared schema with `tenant_id` on every tenant-owned row, plus explicitly catalogued global/control-plane tables · SMB coffee shops (1–10 stores per tenant) · Maven Roasters data becomes the demo / seed tenant.
 
 ---
 
 ## Summary
 
-Convert the single-tenant Maven Roasters deployment into a multi-tenant SaaS serving SMB coffee shops. Every domain table gets a `tenant_id` foreign key; Postgres Row-Level Security policies enforce isolation. A new `tenants` table is the root; per-tenant users, RBAC, configuration, billing, and observability stack on top. The existing Maven data (3 stores, 40 staff, 31 rules) is backfilled as the seed tenant.
+Convert the single-tenant Maven Roasters deployment into a multi-tenant SaaS serving SMB coffee shops. Every tenant-owned domain table gets a `tenant_id` foreign key; PostgreSQL Row-Level Security policies enforce isolation. Explicit global reference and control-plane tables follow their documented grant and RLS policies. A new `tenants` table is the root; per-tenant users, RBAC, configuration, billing, and observability stack on top. The existing Maven data (3 stores, 40 staff, 31 rules) is backfilled as the seed tenant.
 
 The LLM/agent/solver architecture is unchanged in shape — the tenant context propagates as a request-scoped variable, and the deterministic engine doesn't care which tenant it's solving for. What's new is everything *around* the engine: auth, billing, onboarding, SaaS admin, and isolation tests.
 
@@ -18,7 +18,7 @@ The LLM/agent/solver architecture is unchanged in shape — the tenant context p
 | Layer | Today (single-tenant) | Tomorrow (multi-tenant SaaS) |
 |---|---|---|
 | Identity | None (no auth) | Per-tenant users + cross-tenant SaaS admins |
-| Data plane | Postgres stack (F42–F47), not started | Same Postgres stack + `tenant_id` on every table + RLS |
+| Data plane | Postgres stack (F42–F47), not started | Same Postgres stack + `tenant_id` and RLS on tenant-owned tables; explicit global-table policy |
 | Tenant routing | None (single deployment) | Subdomain (`acme.coffeescheduler.com`) or path prefix (`/t/acme/`) |
 | Configuration | Hardcoded NY jurisdiction, Maven's 3 stores | Per-tenant jurisdiction, stores, hours, integrations |
 | Manager UI | Per-store, scoped to one tenant | Same UI, scoped to current tenant; tenant switcher for users in multiple tenants |
@@ -49,9 +49,9 @@ CREATE TABLE tenants (
 );
 ```
 
-### 2.2 `tenant_id` on every domain table
+### 2.2 Tenant-owned tables and named global exceptions
 
-Every existing table from F47 gets `tenant_id UUID NOT NULL REFERENCES tenants(id)`. Tables affected: `employees`, `labor_rules`, `school_calendar`, `holidays`, `consent_waivers`, `rule_eval_log`, `store_profiles`, `stations`, `throughput_standards`, `coverage_rules`, `fixed_tasks`, `shift_rules`, `cost_targets`, `demand_adjustments`, `calibration_log`, `transactions`, `weather_hourly`, `weather_daily`, `product_taxonomy`, `events`. New tables (`schedules`, `forecasts`) also carry `tenant_id`.
+Every tenant-owned domain table from F47 gets `tenant_id UUID NOT NULL REFERENCES tenants(id)`. The enumerated global/shared tables are intentionally outside this rule and have distinct policies documented in [`../schema.md`](../schema.md): `weather_codes` is the only shared reference table, with SELECT-only access for `app_rw`/`app_ro` and writes owned by the migration/ETL role; `tenants` is a global root with self-scoped RLS and no direct application writes; `labor_rule_templates` is a global policy registry with no direct application-role access and is read only by the security-definer onboarding function. `employee_pii` is tenant-scoped and RLS-protected, not an exception. Any new table without `tenant_id` must be explicitly classified and given a policy before it is introduced. New tenant-owned tables (`schedules`, `forecasts`) also carry `tenant_id`.
 
 ### 2.3 Composite indexes
 

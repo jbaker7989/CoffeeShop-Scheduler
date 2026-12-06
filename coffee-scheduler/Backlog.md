@@ -896,12 +896,12 @@ Postgres data plane (F42–F47); until that lands they are **Blocked**.
 
 ### CS-060 — Tenancy model & Row-Level Security (umbrella)
 - **Feature:** [F60](./FEATURES.md) · **Priority:** P0 · **Size:** M
-- **Status:** ◑ Core landed via migration `0001` (shipped under CS-047); **unblocked** (the F42–F47 data plane is Done — CS-042/043/044/047). `0001` already provides the `tenants` table, `tenant_id` + `ENABLE`/`FORCE` RLS + `NULLIF` `tenant_isolation` policy (USING + WITH CHECK) on domain tables, the non-owner `app_rw`/`app_ro`/`secrets_rw` roles, the `maven-demo` seed, and the pooling-safe `SET LOCAL` session pattern. **Remaining = hardening**, tracked by BUG-020 (tenants-root RLS), BUG-021 (default-partition RLS), BUG-022 (fail-closed cast), BUG-023 (global-table carve-out), BUG-024 (online-migration gotchas), BUG-025 (session guards) + a reusable session-context middleware (ties F45/CS-045). F60 ACs tightened 2026-11-14.
+- **Status:** ◑ Core landed via migration `0001` (shipped under CS-047); **unblocked** (the F42–F47 data plane is Done — CS-042/043/044/047). `0001` already provides the `tenants` table, `tenant_id` + `ENABLE`/`FORCE` RLS + `NULLIF` `tenant_isolation` policy (USING + WITH CHECK) on domain tables, the non-owner `app_rw`/`app_ro`/`secrets_rw` roles, the `maven-demo` seed, and the pooling-safe `SET LOCAL` session pattern. **Remaining = hardening**, tracked by BUG-020 (tenants-root RLS), BUG-021 (default-partition RLS), BUG-022 (fail-closed cast), BUG-024 (online-migration gotchas), BUG-025 (session guards) + a reusable session-context middleware (ties F45/CS-045). BUG-023's global-table carve-out is fixed. F60 ACs tightened 2026-11-14.
 - **Developer:** Unassigned · **Started:** — · **Duration:** ~5d (est., sum of sub-stories)
 - **Description:** The foundation: `tenant_id` on every domain table, Postgres RLS as the isolation guarantee, and the session plumbing that sets tenant context per request. Broken into three sub-stories.
 
 #### CS-060a — Schema, `tenant_id` & scale-safe migration
-- **Feature:** [F60](./FEATURES.md) · **Priority:** P0 · **Size:** M · **Status:** ✅ Done via migration `0001` — schema built tenant-aware from inception (`tenant_id NOT NULL` + composite `(tenant_id, …)` indexes on every domain table; `maven-demo` seed; ETL takes `--tenant-slug`). Greenfield, so the scale-safe backfill / `CONCURRENTLY` / `NOT VALID`→`VALIDATE` procedure was not needed — it applies to any **future** online column add (BUG-024). Global reference-table carve-out refinement: BUG-023.
+- **Feature:** [F60](./FEATURES.md) · **Priority:** P0 · **Size:** M · **Status:** ✅ Done via migration `0001` — schema built tenant-aware from inception (`tenant_id NOT NULL` + composite `(tenant_id, …)` indexes on every tenant-owned domain table; `maven-demo` seed; ETL takes `--tenant-slug`). Greenfield, so the scale-safe backfill / `CONCURRENTLY` / `NOT VALID`→`VALIDATE` procedure was not needed — it applies to any **future** online column add (BUG-024). Global reference-table carve-out refined by BUG-023.
 - **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
 - **Detailed specifications:**
   - Add `tenants` root table; add `tenant_id UUID NOT NULL REFERENCES tenants(id)` to every F47 domain table; recreate every index / global `UNIQUE` with a leading `tenant_id` (F60.AC1).
@@ -1797,7 +1797,7 @@ closing regression evidence.
 
 ### BUG-023 — F60: "every domain table gets `tenant_id`" is over-broad for global reference tables
 - **Feature:** [F60](./FEATURES.md) (CS-060) · **Priority:** P3 · **Size:** XS · **Pattern:** D5
-- **Status:** 🐞 Open · **Type:** Defect (spec over-generalization) · relates to [[BUG-009]]
+- **Status:** ✅ Fixed (migration `0056_bug023_global_reference_policy`) · **Type:** Defect (spec over-generalization) · relates to [[BUG-009]]
 - **Developer:** Unassigned · **Found:** 2026-11-14 · **Duration:** ~0.25d (est.)
 - **Description:** F60.AC1 says **every** domain table gets `tenant_id UUID NOT NULL`. But global reference
   tables are correctly tenant-less: `weather_codes` has no `tenant_id` and only `SELECT` for `app_rw`
@@ -1808,6 +1808,16 @@ closing regression evidence.
   writes (ties to the BUG-009 per-tenant-prune guard).
 - **Proposed fix:** carve out a named set of global reference tables in F60.AC1; state their grant/write
   policy explicitly.
+- **Acceptance criteria:**
+  - **AC1** — The F60/schema contract names every global table by category and states whether it has RLS, which application roles may read it, and which controlled path may write it. For the current schema: `weather_codes` is the sole F47 shared reference table (`app_rw`/`app_ro` SELECT only; migration/ETL owner writes); `tenants` is the self-RLS-protected global root; `labor_rule_templates` is a global policy registry inaccessible directly to application roles and read by the security-definer onboarding function. `employee_pii` remains tenant-scoped.
+  - **AC2** — Every F47 tenant-owned domain table retains `tenant_id NOT NULL` and RLS; the named global reference set is disjoint from that domain-table set.
+  - **AC3** — PostgreSQL reports SELECT but no INSERT, UPDATE, DELETE, or TRUNCATE privilege on `weather_codes` for `app_rw` and `app_ro`; neither application role has direct privileges on `labor_rule_templates`; `tenants` grants remain SELECT-only and its existing self-scoping RLS remains enabled.
+  - **AC4** — Tenant-scoped ETL prune operations never delete rows from any named global reference table; full snapshot and incremental weather loads remain upsert-only for `weather_codes`.
+  - **AC5** — A catalog-driven regression detects a newly added F47 tenant-owned table without `tenant_id`/RLS, an unnamed global reference table, or privilege drift on the named global tables.
+- **Edge / adversarial cases:** application DML including TRUNCATE is denied even when a tenant context is set; missing tenant context does not change global-reference write grants; a second tenant snapshot missing a known weather code cannot prune it; a future table with no `tenant_id` fails the classification check unless it is explicitly registered under an approved global category; the database owner/ETL path retains its existing ability to perform controlled upserts.
+- **Cross-references:** F60.ac1/ac5; `docs/schema.md` §1.1/§1.5/§3.1a; `docs/architecture/saas-multi-tenancy.md` §2.2; migration `0001`; BUG-009; `scripts/etl_excel_to_postgres.py::tables_to_prune`.
+- **Expected outcome:** Global reference data has an explicit, least-privilege write policy and cannot be mutated or pruned by tenant application paths.
+- **Resolution:** `docs/schema.md` and `docs/architecture/saas-multi-tenancy.md` now distinguish the tenant root, shared reference data, and global policy registry, including RLS, reader, and writer policy. Migration `0056` normalizes `tenants` and `weather_codes` to SELECT-only for `app_rw`/`app_ro`, and removes direct app-role access to `labor_rule_templates`. The integration test checks effective ACLs and denied DML/TRUNCATE; catalog tests protect the named table categories and the tenant ETL prune boundary. Verified on disposable PostgreSQL 16 with the BUG-023 tests, existing tenant RLS tests, and migration round-trip.
 - **Risk if unfixed:** a literal implementation adds spurious `tenant_id` to reference data, or leaves
   global-table writes ungoverned.
 
@@ -2629,7 +2639,7 @@ closing regression evidence.
 | BUG-020 | F60 | P1 | S | ✅ Fixed (`0004`) — tenants ENABLE RLS + self-policy; app roles see only own tenant; 4 tests |
 | BUG-021 | F60 | P2 | S | ✅ Fixed (`0007` + `ensure_partition_rls`) — partition children RLS/FORCE; isolation gate green |
 | BUG-022 | F60 | P2 | XS | ✅ Fixed — `app_current_tenant()` fail-closed; catalog-driven test proves 0 rows (not a cast 500) across all 42 tenant_isolation tables |
-| BUG-023 | F60 | P3 | XS | 🐞 Open — AC1 "every domain table gets tenant_id" over-broad vs global reference tables |
+| BUG-023 | F60 | P3 | XS | ✅ Fixed — explicit global-table categories, application ACLs, and catalog/ETL regression coverage |
 | BUG-024 | F60 | P2 | S | ✅ Fixed — partition_migrations helpers (ON ONLY + CONCURRENTLY + ATTACH; no NULL-tenant window) |
 | BUG-025 | F60 | P2 | XS | ✅ Fixed — autocommit refused + transaction-local role/tenant (no pool leak); `test_bug025_pooling_session.py` |
 | BUG-041 | F61 | P2 | XS | ✅ Fixed — known invitation SQL conflicts map to 409; live pooled route and redemption regressions |

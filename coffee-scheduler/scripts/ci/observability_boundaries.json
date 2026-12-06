@@ -1289,6 +1289,15 @@
         "downgrade|DB|op.execute|4e202f386c0d310d9987": 1,
         "downgrade|DB|op.execute|de33f068374df94f3e32": 1
       }
+    },
+    "db/migrations/versions/0056_bug023_global_reference_policy.py": {
+      "owner": "Database",
+      "reason": "BUG-023 global-table ACLs are normalized by DDL in the Alembic migration job, outside application runtime database access.",
+      "sites": {
+        "_reset_select_only|DB|op.execute|9827bc846acd1de3e57d": 1,
+        "_reset_select_only|DB|op.execute|fca8bb91461ae2f86859": 1,
+        "_reset_no_direct_access|DB|op.execute|9827bc846acd1de3e57d": 1
+      }
     }
   }
 }
