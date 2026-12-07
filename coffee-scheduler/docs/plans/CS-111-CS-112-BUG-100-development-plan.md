@@ -1,8 +1,8 @@
 # Attendance corrections, unscheduled hours, and database test isolation
 
-**Status** — Proposed for development  
-**Updated** — 2026-12-07  
-**Audience** — Scheduler engineering, attendance operations, and payroll integration owners  
+**Status** — Proposed for development\
+**Updated** — 2026-12-07\
+**Audience** — Scheduler engineering, attendance operations, and payroll integration owners\
 **Review trigger** — Confirm the attendance review policy before publishing any approval-qualified totals. Review the write-path inventory before implementing correction concurrency controls.
 
 ## Scope and delivery order

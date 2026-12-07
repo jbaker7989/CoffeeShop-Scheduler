@@ -3295,3 +3295,21 @@ closing regression evidence.
 - **Feature:** Manager UI development workflow · **Priority:** P3 · **Status:** Open · **Found:** Independent baseline validation on `bc1f2fd`
 - **Observed:** In a clean `coffee_shop/` checkout after `npm ci`, the documented `npx tsc --noEmit` command fails at `app/layout.tsx` with `TS2304: Cannot find name 'LayoutProps'`. Running `npx next typegen` first makes typechecking pass.
 - **Acceptance criteria:** A developer and CI can run the documented typecheck from a fresh install with no pre-existing `.next` directory. The command generates the needed route types and still fails on a genuine TypeScript error.
+
+### BUG-104 — A punch correction can move an unpaired break outside its session
+
+- **Feature:** F73 · **Priority:** P0 · **Status:** Open · **Found:** Codex validation of CS-111 at `504566b`
+- **Observed:** With a 22:00 clock-in, an unpaired 23:00 break-end and a 06:00 clock-out, preview and approval accepted moving the break-end to 21:45. Comparing the number of incomplete sessions missed the newly orphaned punch.
+- **Acceptance criteria:** Preview identifies the invalid order. Approval rejects it and leaves the effective punch, corrections, audit rows and recorded time unchanged. An existing unrelated incomplete session still permits an otherwise valid edit.
+
+### BUG-105 — Manager attendance returns HTTP 500 for a linked punch
+
+- **Feature:** F73 · **Priority:** P0 · **Status:** Open · **Found:** Authenticated desktop and phone validation of CS-111 at `504566b`
+- **Observed:** Rendering a linked punch passes a store-name function across the Next.js server-to-client component boundary. The attendance page fails before the manager can review a correction.
+- **Acceptance criteria:** The real manager attendance page renders linked punches on desktop and phone. A manager can review without writing, approve once, and see the refreshed result. Stale and interrupted requests recover with the correct recorded state.
+
+### BUG-106 — Other database tests can connect to shared loopback services without an explicit target
+
+- **Feature:** Test isolation · **Priority:** P2 · **Status:** Open · **Found:** BUG-100 development on `bc1f2fd`
+- **Observed:** The CS-031 test reached the shared PgBouncer listener when its gateway target was absent. Other test modules, including scheduler inputs, forecast contracts and tenant stamping, contain implicit localhost PostgreSQL targets. Some perform connection checks during import.
+- **Acceptance criteria:** Inventory affected test entry points, including collection. With the relevant variables absent or blank, they make zero database connections and gate database cases explicitly. Configured disposable targets still run the cases, and setup failures remain visible. Verify with isolated listening and closed ports.
