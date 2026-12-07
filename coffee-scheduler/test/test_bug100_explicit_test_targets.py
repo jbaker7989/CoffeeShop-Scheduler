@@ -14,6 +14,7 @@ and seeded the way CI seeds it. Never point them at the shared demo database:
 import importlib.util
 import io
 import os
+import subprocess
 import sys
 import types
 import unittest
@@ -60,8 +61,18 @@ def run_cases(module, env, driver, names=DB_CASES, cls_name="PostgresIsolation")
     clean = {key: value for key, value in os.environ.items() if key not in TARGET_VARS}
     clean.update(env)
     stream = io.StringIO()
-    with mock.patch.dict(os.environ, clean, clear=True), mock.patch.dict(sys.modules, {"psycopg": driver}):
-        result = unittest.TextTestRunner(stream=stream, verbosity=2).run(suite)
+    # Swap only the driver key: restoring all of sys.modules would drop C extensions (numpy) that
+    # an offline case imports mid-run, and they cannot be imported twice in one process.
+    saved = sys.modules.get("psycopg")
+    sys.modules["psycopg"] = driver
+    try:
+        with mock.patch.dict(os.environ, clean, clear=True):
+            result = unittest.TextTestRunner(stream=stream, verbosity=2).run(suite)
+    finally:
+        if saved is None:
+            sys.modules.pop("psycopg", None)
+        else:
+            sys.modules["psycopg"] = saved
     return result, stream.getvalue()
 
 
@@ -167,16 +178,38 @@ class ConfiguredTargetsFailVisibly(unittest.TestCase):
             self.assertNotIn(SECRET, trace, name)
         self.assertNotIn(SECRET, report)
 
+    # spec: F10.ac11 / BUG-100.3 — pytest prints each traceback frame's arguments, so the real
+    # driver's refusal must not surface the password through a helper's parameters either.
+    @unittest.skipUnless(importlib.util.find_spec("pytest") and importlib.util.find_spec("psycopg"),
+                         "pytest and psycopg are required to render a real pytest failure report")
+    def test_pytest_failure_report_omits_the_password(self):
+        # Port 1 on loopback is closed, so the driver is refused without contacting any service.
+        env = {key: value for key, value in os.environ.items() if key not in TARGET_VARS}
+        env.update(
+            DATABASE_URL=f"postgresql://bug100:{SECRET}@127.0.0.1:1/bug100",
+            PGBOUNCER_URL=f"postgresql://bug100:{SECRET}@127.0.0.1:1/bug100",
+        )
+        completed = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--tb=long",
+             f"{TEST_DIR / 'test_labor_compliance.py'}::PostgresIsolation"],
+            cwd=TEST_DIR.parent, env=env, capture_output=True, text=True, timeout=120, check=False,
+        )
+        report = completed.stdout + completed.stderr
+        self.assertNotEqual(completed.returncode, 0, report[-2000:])
+        self.assertIn("3 failed", report)
+        self.assertNotIn(SECRET, report)
+
 
 def _direct_target():
     value = os.environ.get("DATABASE_URL", "")
     return value if value.strip() else None
 
 
-def _fixture_counts(dsn, schedule_id, shift_id):
+def _fixture_counts(schedule_id, shift_id):
+    # Resolve the target here rather than taking it as an argument: pytest prints frame arguments.
     import psycopg
 
-    with psycopg.connect(dsn) as fresh:
+    with psycopg.connect(_direct_target()) as fresh:
         return fresh.execute(
             """SELECT (SELECT count(*) FROM schedules WHERE schedule_id = %(s)s),
                       (SELECT count(*) FROM shifts WHERE shift_id = %(h)s OR schedule_id = %(s)s),
@@ -197,7 +230,7 @@ class PersistenceFixturesStayInsideTheTestTransaction(unittest.TestCase):
         def spy(item, **kwargs):
             evaluation = real(item, **kwargs)
             seen["ids"] = (item.schedule_id, item.shift_id)
-            seen["during"] = _fixture_counts(_direct_target(), *seen["ids"])
+            seen["during"] = _fixture_counts(*seen["ids"])
             after_evaluate(item, kwargs)
             return evaluation
 
@@ -205,7 +238,7 @@ class PersistenceFixturesStayInsideTheTestTransaction(unittest.TestCase):
         with mock.patch.object(module, "evaluate", spy):
             result = unittest.TextTestRunner(stream=io.StringIO()).run(unittest.TestSuite([case]))
         self.assertIn("ids", seen, "the persistence case never reached evaluate")
-        return result, seen, _fixture_counts(_direct_target(), *seen["ids"])
+        return result, seen, _fixture_counts(*seen["ids"])
 
     # spec: F10.ac10 / BUG-100.4 — on success, fixture and log rows are never visible to another
     # connection, and a fresh connection afterwards finds zero rows for the generated IDs.
