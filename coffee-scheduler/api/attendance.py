@@ -786,5 +786,11 @@ def board(conn, store: int | None, day: date | None) -> dict:
         SELECT employee_id, first_name, last_name FROM employees
         WHERE tenant_id = public.app_current_tenant() AND employee_id = ANY(%s::integer[])
     """, ([row.employee_id for row in rows],))
+    # The immediate predecessor of each corrected punch, so the board shows before and after (CS-111).
+    predecessors = list({str(p.corrected_from) for row in rows for p in row.punches if p.corrected_from})
+    previous = _query(conn, """
+        SELECT id, punched_at FROM time_entries
+        WHERE tenant_id = public.app_current_tenant() AND id = ANY(%s::uuid[])
+    """, (predecessors,)) if predecessors else []
     return {"day": day, "timezone": zone.key, "rows": _with_reviews(conn, rows, include_actor=True),
-            "employees": names}
+            "employees": names, "previous_punch_times": {str(p["id"]): p["punched_at"] for p in previous}}

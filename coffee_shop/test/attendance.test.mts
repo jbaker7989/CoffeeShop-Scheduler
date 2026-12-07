@@ -369,7 +369,7 @@ test("the refreshed board shows a corrected punch's previous and effective time"
     board: { day: today, timezone, employees: [], rows: [{ ...row, punches: [corrected] }],
       previous_punch_times: { "punch-a": "2027-04-06T02:00:00Z" } },
   }));
-  assert.match(markup, /Clock in · 10:10\sPM EDT · Corrected from 10:00\sPM EDT/);
+  assert.match(markup, /Clock in · 10:10\sPM EDT(<[^>]+>)* · Corrected from 10:00\sPM EDT/);
   assert.match(markup, /Badge reader lag/);
 });
 

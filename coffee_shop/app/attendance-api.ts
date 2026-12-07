@@ -57,6 +57,8 @@ export type AttendanceBoard = {
   timezone: string;
   rows: Variance[];
   employees: { employee_id: number; first_name: string | null; last_name: string | null }[];
+  // Corrected punch ID → the immediate predecessor's time, for the before/after display.
+  previous_punch_times?: Record<string, string>;
 };
 
 export function localTime(timestamp: string, timezone: string) {

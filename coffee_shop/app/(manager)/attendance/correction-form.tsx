@@ -79,8 +79,7 @@ export type CorrectionAction =
   | { type: "start" }
   | { type: "previewed"; preview: CorrectionPreview }
   | { type: "previewFailed"; error: unknown }
-  | { type: "approveFailed"; error: unknown }
-  | { type: "reloaded" };
+  | { type: "approveFailed"; error: unknown };
 
 const message = (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback;
 
@@ -92,12 +91,15 @@ export function correctionReducer(state: CorrectionState, action: CorrectionActi
     case "start":
       return { ...state, busy: true, notice: "" };
     case "previewed":
-      return { ...state, busy: false, preview: action.preview };
+      // A fresh preview is a fresh read of the effective punch, so it also ends a lost-response state.
+      return { ...state, busy: false, preview: action.preview, lost: false };
     case "previewFailed":
+      if (action.error instanceof AttendanceRequestError && action.error.code === "attendance_changed") {
+        // The punch already has a replacement, possibly the lost approval itself: no write is offered.
+        return { ...state, busy: false, preview: undefined, lost: true,
+          notice: "This punch was already corrected. Reload attendance to see the recorded result." };
+      }
       return { ...state, busy: false, preview: undefined, notice: message(action.error, "Unable to review correction.") };
-    case "reloaded":
-      // The refreshed board shows the punch's current state; a corrected punch is replaced in it.
-      return { ...state, lost: false, notice: "" };
     case "approveFailed": {
       const error = action.error;
       const code = error instanceof AttendanceRequestError ? error.code : undefined;
@@ -116,19 +118,20 @@ export function correctionReducer(state: CorrectionState, action: CorrectionActi
   }
 }
 
-export function CorrectionForm({ punch, storeName = (id) => id === null ? "Unassigned" : `Store #${id}` }: {
+export function CorrectionForm({ punch, storeNames = {} }: {
   punch: Punch;
-  storeName?: (locationId: number | null) => string;
+  storeNames?: Record<string, string>;
 }) {
+  const storeName = (id: number | null) => id === null ? "Unassigned" : storeNames[String(id)] ?? `Store #${id}`;
   const router = useRouter();
   const [state, dispatch] = useReducer(correctionReducer, {
     time: punch.punched_at, note: "", busy: false, notice: "", lost: false,
   });
   const { time, note, preview, busy, notice, lost } = state;
 
-  async function review(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy || lost) return;
+  async function review(event?: FormEvent<HTMLFormElement>) {
+    event?.preventDefault();
+    if (busy) return;
     dispatch({ type: "start" });
     try {
       dispatch({ type: "previewed", preview: await previewCorrection(punch, time.trim(), note.trim()) });
@@ -162,19 +165,22 @@ export function CorrectionForm({ punch, storeName = (id) => id === null ? "Unass
           <textarea className="rounded border p-2" name="note" value={note} maxLength={1000} required
             onChange={(event) => dispatch({ type: "edit", field: "note", value: event.target.value })} />
         </label>
-        <button className="rounded border px-3 py-1 disabled:opacity-50" disabled={busy || lost}>
+        <button className="rounded border px-3 py-1 disabled:opacity-50" disabled={busy}>
           {busy && !preview ? "Reviewing…" : "Review correction"}
         </button>
       </form>
       {preview && <CorrectionImpact preview={preview} storeName={storeName} busy={busy} onApprove={approve} />}
       {notice && <p role="alert" className="text-red-800">{notice}</p>}
       {lost && (
-        <button type="button" className="rounded border px-3 py-1" onClick={() => {
-          router.refresh();
-          dispatch({ type: "reloaded" });
-        }}>
-          Reload attendance
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="rounded border px-3 py-1 disabled:opacity-50" disabled={busy}
+            onClick={() => void review()}>
+            Check correction status
+          </button>
+          <button type="button" className="rounded border px-3 py-1" onClick={() => router.refresh()}>
+            Reload attendance
+          </button>
+        </div>
       )}
     </details>
   );
