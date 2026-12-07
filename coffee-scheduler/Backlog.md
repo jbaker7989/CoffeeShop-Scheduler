@@ -3282,3 +3282,16 @@ closing regression evidence.
   - The correct citation is reported with an empty catalog and in a mixed cashiering/baking assignment. An equipment approval cannot override the restricted operation.
   - The documentation identifies §570.34(c) as the referenced cooking exception and the canonical rule stays `VERIFY`.
 - **Proposed fix:** Correct the existing citation in `OPERATIONS` and the CS-021c SDD, and pin the citation in a focused duty-verdict regression. Leave evaluation of individual cooking exceptions for separately reviewed policy work.
+
+### BUG-102 — Auto-logout closes a corrected session using the original clock-in
+
+- **Feature:** F73 · **Priority:** P0 · **Status:** Open · **Found:** Independent CS-111 baseline validation on `bc1f2fd`
+- **Observed:** In a disposable PostgreSQL fixture, correcting an open 22:00 clock-in to 22:15 still produced a 06:00 system clock-out when the sweep ran at 06:01. A second sweep at 06:16 skipped the session. The employee lost 15 recorded minutes.
+- **Acceptance criteria:** The first sweep leaves the session open. The second inserts one 06:15 system clock-out and one alert linked to the effective clock-in. The recorded session reaches eight hours before any applicable break deduction. Repeating the sweep leaves both counts unchanged. Cover corrections and sweep concurrency under the CS-111 approval protocol.
+- **Release dependency:** Validate with CS-111 before closing the correction story.
+
+### BUG-103 — Documented frontend typecheck fails in a fresh checkout
+
+- **Feature:** Manager UI development workflow · **Priority:** P3 · **Status:** Open · **Found:** Independent baseline validation on `bc1f2fd`
+- **Observed:** In a clean `coffee_shop/` checkout after `npm ci`, the documented `npx tsc --noEmit` command fails at `app/layout.tsx` with `TS2304: Cannot find name 'LayoutProps'`. Running `npx next typegen` first makes typechecking pass.
+- **Acceptance criteria:** A developer and CI can run the documented typecheck from a fresh install with no pre-existing `.next` directory. The command generates the needed route types and still fails on a genuine TypeScript error.
