@@ -179,8 +179,11 @@ def calculate_variance(
             opening = next((p for p in session.punches if p.kind == "clock_in"), None)
             worked = None if session.clock_in is None or session.clock_out is None else (
                 session.clock_out - session.clock_in - session.break_time).total_seconds() / 60
+            # An incomplete session has no trustworthy duration of its own (BUG-107). The row aggregate
+            # keeps the existing recorded-minutes contract, which counts any clocked-out span.
             row.sessions.append(SessionSummary(
-                opening.id if opening else None, session.clock_in, session.clock_out, worked, session.incomplete,
+                opening.id if opening else None, session.clock_in, session.clock_out,
+                None if session.incomplete else worked, session.incomplete,
                 "scheduled" if shift else "unscheduled" if shift_id is None else "off_schedule_day",
             ))
             if worked is None:
