@@ -287,6 +287,19 @@ class CorrectionPreviewDatabaseTests(unittest.TestCase):
         as_role(self.conn, "app_employee", self.tenant, 11)
         self.assertEqual(timesheet(self.conn, 11, DAY)["rows"], [row])
 
+    # spec: F73.ac25 — the refreshed board carries the corrected punch's previous time
+    def test_the_board_reports_the_previous_time_of_each_corrected_punch(self):
+        from api.attendance import board
+
+        reviewed = self.preview(self.clock_in, "2027-04-05T22:15:00-04:00")["revision"]
+        revised = self.approve(self.request(self.clock_in, "2027-04-05T22:15:00-04:00", revision=reviewed))
+        as_role(self.conn, "app_ro", self.tenant)
+        result = board(self.conn, None, DAY)
+        self.assertEqual(result["previous_punch_times"], {str(self.clock_in): local(4, 5, 22)})
+        punches = [p for row in result["rows"] for p in row.punches]
+        self.assertIn(revised["id"], [p.id for p in punches])
+        self.assertNotIn(self.clock_in, [p.id for p in punches])
+
     # spec: F73.ac20
     def test_the_480_minute_reproduction_is_rejected_and_leaves_attendance_intact(self):
         preview = self.preview(self.clock_in, "2027-04-06T06:15:00-04:00")

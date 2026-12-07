@@ -40,7 +40,9 @@ registerHooks({
 const { ClockControls } = await import("../app/(employee)/clock/clock-controls.tsx");
 const { TimesheetDetails } = await import("../app/(employee)/timesheet/timesheet-details.tsx");
 const { BoardDetails } = await import("../app/(manager)/attendance/board-details.tsx");
-const { CorrectionImpact, correctionReducer } = await import("../app/(manager)/attendance/correction-form.tsx");
+const { CorrectionForm, CorrectionImpact, correctionReducer } = await import(
+  "../app/(manager)/attendance/correction-form.tsx"
+);
 
 const today = "2027-04-05";
 const timezone = "America/New_York";
@@ -323,4 +325,66 @@ test("a conflicting or lost decision surfaces a typed error for reconciliation",
     assert.equal(error.code, "network");
     return true;
   });
+});
+
+// Collect the elements of a type from a server-rendered tree, expanding the table's row renderer.
+function findElements(node: unknown, type: unknown, found: { props: Record<string, unknown> }[] = []) {
+  if (Array.isArray(node)) {
+    for (const child of node) findElements(child, type, found);
+  } else if (node && typeof node === "object" && "props" in node) {
+    const element = node as { type: unknown; props: Record<string, unknown> };
+    if (element.type === type) found.push(element);
+    findElements(element.props.children, type, found);
+    if (typeof element.props.details === "function" && Array.isArray(element.props.rows)) {
+      for (const item of element.props.rows) findElements((element.props.details as (row: unknown) => unknown)(item), type, found);
+    }
+  }
+  return found;
+}
+
+function serializable(value: unknown): boolean {
+  if (typeof value === "function" || typeof value === "symbol") return false;
+  if (Array.isArray(value)) return value.every(serializable);
+  if (value && typeof value === "object") return Object.values(value).every(serializable);
+  return true;
+}
+
+// spec: F73.ac25 — BUG-105: server-rendered board passes only serializable props to the client form
+test("the server board passes only serializable props to the client correction form", () => {
+  const tree = BoardDetails({
+    board: { day: today, timezone, employees: [], rows: [row] },
+    stores: [{ location_id: 3, store_location: "Main Street" }],
+  });
+  const forms = findElements(tree, CorrectionForm);
+  assert.equal(forms.length, 1);
+  for (const form of forms) assert.ok(serializable(form.props), `non-serializable props: ${Object.keys(form.props)}`);
+  assert.equal((form0(forms).storeNames as Record<string, string>)["3"], "Main Street");
+});
+const form0 = (forms: { props: Record<string, unknown> }[]) => forms[0].props;
+
+// spec: F73.ac25 — the refreshed board keeps the approved correction's previous and effective times
+test("the refreshed board shows a corrected punch's previous and effective time", () => {
+  const corrected = { ...punch, id: "punch-z", corrected_from: "punch-a", correction_note: "Badge reader lag" };
+  const markup = renderToStaticMarkup(createElement(BoardDetails, {
+    board: { day: today, timezone, employees: [], rows: [{ ...row, punches: [corrected] }],
+      previous_punch_times: { "punch-a": "2027-04-06T02:00:00Z" } },
+  }));
+  assert.match(markup, /Clock in · 10:10\sPM EDT · Corrected from 10:00\sPM EDT/);
+  assert.match(markup, /Badge reader lag/);
+});
+
+// spec: F73.ac25 — a lost approval re-reads the punch before another write is offered
+test("a lost approval offers a fresh check, not a blind retry", () => {
+  const lost = { time: preview.proposed_punched_at, note: "Lag", busy: false, notice: "Lost", lost: true };
+  const fresh = correctionReducer(lost, { type: "previewed", preview });
+  assert.equal(fresh.lost, false);
+  assert.equal(fresh.preview, preview);
+  const done = correctionReducer({ ...lost, busy: true }, {
+    type: "previewFailed", error: new AttendanceRequestError("Already corrected.", 409, "attendance_changed"),
+  });
+  assert.equal(done.lost, true);
+  assert.equal(done.preview, undefined);
+  assert.match(done.notice, /already corrected.*reload attendance/i);
+  const pending = correctionReducer(lost, { type: "start" });
+  assert.equal(pending.lost, true);
 });
