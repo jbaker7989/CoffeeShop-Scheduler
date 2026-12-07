@@ -23,7 +23,7 @@ from unittest import mock
 
 TEST_DIR = Path(__file__).resolve().parent
 TARGET_VARS = ("DATABASE_URL", "PGBOUNCER_DATABASE_URL", "PGBOUNCER_URL")
-SECRET = "Bug100-S3cret-sentinel"
+LEAK_MARKER = "Bug100LeakMarker"
 DIRECT_CASES = ("test_persist_writes_rule_eval_log_under_rls", "test_wrong_tenant_is_not_a_legal_shift")
 POOLER_CASE = "test_pgbouncer_session_state_clears_after_commit_and_rollback"
 DB_CASES = (*DIRECT_CASES, POOLER_CASE)
@@ -168,15 +168,15 @@ class ConfiguredTargetsFailVisibly(unittest.TestCase):
     # (never a skip), and the report omits the password even when the driver echoes it.
     def test_unreachable_explicit_target_fails_without_leaking_the_password(self):
         module = load_labor_compliance({})
-        direct = f"postgresql://bug100:{SECRET}@127.0.0.1:1/bug100"
-        pooled = f"postgresql://bug100:{SECRET}@127.0.0.1:2/bug100"
-        driver = fake_psycopg(error_message=f"connection to {direct} failed: password {SECRET} rejected")
+        direct = f"postgresql://bug100:{LEAK_MARKER}@127.0.0.1:1/bug100"
+        pooled = f"postgresql://bug100:{LEAK_MARKER}@127.0.0.1:2/bug100"
+        driver = fake_psycopg(error_message=f"connection to {direct} failed: password {LEAK_MARKER} rejected")
         result, report = run_cases(module, {"DATABASE_URL": direct, "PGBOUNCER_URL": pooled}, driver)
         for name in DB_CASES:
             kind, trace = outcome(result, name)
             self.assertIn(kind, ("error", "failure"), name)
-            self.assertNotIn(SECRET, trace, name)
-        self.assertNotIn(SECRET, report)
+            self.assertNotIn(LEAK_MARKER, trace, name)
+        self.assertNotIn(LEAK_MARKER, report)
 
     # spec: F10.ac11 / BUG-100.3 — pytest prints each traceback frame's arguments, so the real
     # driver's refusal must not surface the password through a helper's parameters either.
@@ -186,8 +186,8 @@ class ConfiguredTargetsFailVisibly(unittest.TestCase):
         # Port 1 on loopback is closed, so the driver is refused without contacting any service.
         env = {key: value for key, value in os.environ.items() if key not in TARGET_VARS}
         env.update(
-            DATABASE_URL=f"postgresql://bug100:{SECRET}@127.0.0.1:1/bug100",
-            PGBOUNCER_URL=f"postgresql://bug100:{SECRET}@127.0.0.1:1/bug100",
+            DATABASE_URL=f"postgresql://bug100:{LEAK_MARKER}@127.0.0.1:1/bug100",
+            PGBOUNCER_URL=f"postgresql://bug100:{LEAK_MARKER}@127.0.0.1:1/bug100",
         )
         completed = subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--tb=long",
@@ -197,7 +197,7 @@ class ConfiguredTargetsFailVisibly(unittest.TestCase):
         report = completed.stdout + completed.stderr
         self.assertNotEqual(completed.returncode, 0, report[-2000:])
         self.assertIn("3 failed", report)
-        self.assertNotIn(SECRET, report)
+        self.assertNotIn(LEAK_MARKER, report)
 
 
 def _direct_target():
