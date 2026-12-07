@@ -261,12 +261,28 @@ def _worked(session: _Session) -> float | None:
     return (session.clock_out - session.clock_in - session.break_time).total_seconds() / 60
 
 
+def _inconsistencies(sessions: list[_Session]) -> set[tuple[str, UUID]]:
+    """Name each pairing inconsistency by the punch that carries it.
+
+    A punch outside any work session is ``orphan``; an incomplete work session is identified by
+    its clock-in. Identities, not counts, are compared, so a correction cannot trade an existing
+    inconsistency for a new one (BUG-104).
+    """
+    found = set()
+    for session in sessions:
+        if session.clock_in is None:
+            found.update(("orphan", p.id) for p in session.punches)
+        elif session.incomplete:
+            found.add(("incomplete", session.punches[0].id))
+    return found
+
+
 def _stream_validation(before: list[Punch], after: list[Punch], candidate: Punch) -> str | None:
     """Reject a proposal that adds a pairing inconsistency to its linked stream.
 
-    Counting keeps an existing incomplete stream repairable: a correction may fix or keep an
-    inconsistency, but it may not add one. Equal instants are rejected only when the candidate
-    introduces them, so ties already in the stream keep their capture-order behavior.
+    A correction may repair or keep an existing inconsistency, so an existing incomplete stream
+    stays repairable, but it may not introduce one. Equal instants are rejected only when the
+    candidate introduces them, so ties already in the stream keep their capture-order behavior.
     """
     old, new = list(_sessions(before)), list(_sessions(after))
 
@@ -275,7 +291,7 @@ def _stream_validation(before: list[Punch], after: list[Punch], candidate: Punch
 
     if empty(new) > empty(old):
         return "zero_duration_session"
-    if sum(s.incomplete for s in new) > sum(s.incomplete for s in old):
+    if _inconsistencies(new) - _inconsistencies(old):
         owner = next(s for s in new if any(p is candidate for p in s.punches))
         if candidate.kind in ("break_start", "break_end") and owner.clock_in is None:
             return "break_outside_session"
