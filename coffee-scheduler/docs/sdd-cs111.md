@@ -39,12 +39,17 @@ F73.ac18 are reserved for separate in-flight manager correction-form work, so th
   before/after time, affected dates and stores, and actual-time and variance changes, and offers Approve only for
   an approvable preview. Approve is disabled while the preview or approval is in flight. A stale approval keeps the
   typed time and reason, drops the previous approval action and asks the manager to review again. An approval
-  whose response is lost asks the manager to reload attendance before another write is offered.
+  whose response is lost offers no retry; a status check re-reads the punch through the preview and reports an
+  existing replacement as already corrected. The server-rendered board passes only plain data to the client form
+  (BUG-105), and after approval the refreshed board shows the corrected punch's previous time, its effective time
+  and the reason.
 
 ## Edge and adversarial cases
 
 - The 480-minute audit reproduction: moving a 10:00 PM clock-in to 6:15 AM after a 6:00 AM clock-out is rejected
   as `invalid_punch_order` and the original day keeps 480 actual minutes.
+- Inconsistencies are compared by punch identity, not by count, so a correction cannot trade an existing
+  inconsistency for a new one, such as orphaning a legacy unpaired break (BUG-104).
 - A superseded punch is not an effective punch; preview and approval report `attendance_changed`.
 - A reused punch identifier from another tenant behaves exactly like an unknown identifier.
 - Direct callers of `api.attendance.correct` receive the same validation and revision guard as the HTTP route.
