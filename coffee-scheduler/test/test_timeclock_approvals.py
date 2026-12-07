@@ -156,5 +156,33 @@ class DecisionRouteContract(unittest.TestCase):
         self.assertEqual((response.status_code, response.json()["detail"]), (404, "Approval request not found."))
 
 
+# spec: F73.ac29
+class DecisionConflictEncoding(DecisionRouteContract):
+    """The recorded decision carries database types; the conflict response must still encode them."""
+
+    def test_managers_decide_as_the_authenticated_actor(self):
+        pass
+
+    def test_staff_read_only_and_forged_actor_fields_never_reach_storage(self):
+        pass
+
+    def test_conflicts_return_the_recorded_decision_and_unknown_ids_are_not_found(self):
+        from datetime import UTC, datetime
+        from uuid import UUID
+
+        from api.attendance import AttendanceError
+
+        client, storage = self.client("manager")
+        actor = UUID(self.ACTOR)
+        storage.decide_unscheduled_approval.side_effect = AttendanceError(
+            409, "This request was already disputed.", code="decision_conflict",
+            extra={"decision": {"status": "rejected", "decided_at": datetime(2027, 4, 6, 13, tzinfo=UTC),
+                                "decided_by": actor}})
+        response = self.decide(client)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["detail"]["decision"], {
+            "status": "rejected", "decided_at": "2027-04-06T13:00:00+00:00", "decided_by": self.ACTOR})
+
+
 if __name__ == "__main__":
     unittest.main()
