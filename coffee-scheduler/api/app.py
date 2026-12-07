@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request, Response, status
+from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
 from opentelemetry.trace import SpanKind
 from pydantic import BaseModel, ConfigDict, Field
@@ -595,7 +596,8 @@ def create_app(
         try:
             return call(*args, **kwargs)
         except AttendanceError as exc:
-            detail = {"code": exc.code, "message": exc.detail, **exc.extra} if exc.code else exc.detail
+            # Scoped extras such as a recorded decision hold database types (datetime, UUID).
+            detail = jsonable_encoder({"code": exc.code, "message": exc.detail, **exc.extra}) if exc.code else exc.detail
             raise HTTPException(status_code=exc.status, detail=detail) from None
 
     @app.post("/me/punch")

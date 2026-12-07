@@ -155,18 +155,8 @@ class DecisionRouteContract(unittest.TestCase):
         response = self.decide(client)
         self.assertEqual((response.status_code, response.json()["detail"]), (404, "Approval request not found."))
 
-
-# spec: F73.ac29
-class DecisionConflictEncoding(DecisionRouteContract):
-    """The recorded decision carries database types; the conflict response must still encode them."""
-
-    def test_managers_decide_as_the_authenticated_actor(self):
-        pass
-
-    def test_staff_read_only_and_forged_actor_fields_never_reach_storage(self):
-        pass
-
-    def test_conflicts_return_the_recorded_decision_and_unknown_ids_are_not_found(self):
+    def test_a_conflict_encodes_the_recorded_decision_database_types(self):
+        # The recorded decision carries datetime and UUID values from PostgreSQL.
         from datetime import UTC, datetime
         from uuid import UUID
 
