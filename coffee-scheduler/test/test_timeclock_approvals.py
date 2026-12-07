@@ -95,5 +95,66 @@ class AutoLogoutConstants(unittest.TestCase):
             auto_logout.evaluate(object(), datetime(2026, 1, 1))  # naive datetime
 
 
+# spec: F73.ac29
+# spec: F73.ac30
+class DecisionRouteContract(unittest.TestCase):
+    TENANT, ACTOR, APPROVAL = str(uuid4()), str(uuid4()), uuid4()
+
+    def client(self, role):
+        from unittest.mock import Mock
+
+        from fastapi.testclient import TestClient
+
+        from api.app import create_app
+        from auth.service import Principal, TenantAuthService
+
+        auth = Mock(spec=TenantAuthService)
+        auth.authorize_access_request.return_value = Principal(
+            self.TENANT, self.ACTOR, role, employee_id=11 if role == "staff" else None)
+        storage = Mock()
+        app = create_app(auth, fetch_employee_schedule=Mock(), fetch_stores=Mock(), fetch_employee_profile=Mock(),
+                         availability_database=storage, onboarding_service=Mock())
+        return TestClient(app, headers={"Authorization": "Bearer signed"}), storage
+
+    def decide(self, client, decision="approve", **body):
+        return client.post(f"/attendance/unscheduled-approvals/{self.APPROVAL}/decide",
+                           json={"decision": decision, **body})
+
+    def test_managers_decide_as_the_authenticated_actor(self):
+        for role in ("owner", "manager"):
+            with self.subTest(role=role):
+                client, storage = self.client(role)
+                storage.decide_unscheduled_approval.return_value = {"id": str(self.APPROVAL), "status": "approved"}
+                response = self.decide(client)
+                self.assertEqual(response.status_code, 200)
+                storage.decide_unscheduled_approval.assert_called_once_with(
+                    self.TENANT, self.ACTOR, self.APPROVAL, "approve")
+
+    def test_staff_read_only_and_forged_actor_fields_never_reach_storage(self):
+        for role in ("staff", "read_only"):
+            with self.subTest(role=role):
+                client, storage = self.client(role)
+                self.assertEqual(self.decide(client).status_code, 403)
+                self.assertEqual(storage.mock_calls, [])
+        client, storage = self.client("manager")
+        self.assertEqual(self.decide(client, decided_by=str(uuid4())).status_code, 422)
+        self.assertEqual(storage.mock_calls, [])
+
+    def test_conflicts_return_the_recorded_decision_and_unknown_ids_are_not_found(self):
+        from api.attendance import AttendanceError
+
+        client, storage = self.client("manager")
+        recorded = {"status": "approved", "decided_at": "2027-04-06T13:00:00Z", "decided_by": self.ACTOR}
+        storage.decide_unscheduled_approval.side_effect = AttendanceError(
+            409, "This request was already approved.", code="decision_conflict", extra={"decision": recorded})
+        response = self.decide(client, "reject")
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["detail"], {
+            "code": "decision_conflict", "message": "This request was already approved.", "decision": recorded})
+        storage.decide_unscheduled_approval.side_effect = AttendanceError(404, "Approval request not found.")
+        response = self.decide(client)
+        self.assertEqual((response.status_code, response.json()["detail"]), (404, "Approval request not found."))
+
+
 if __name__ == "__main__":
     unittest.main()

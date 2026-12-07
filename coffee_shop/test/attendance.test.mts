@@ -6,7 +6,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import {
-  AttendanceRequestError, attendancePath, correctPunch, previewCorrection, recordPunch, timesheetPath,
+  AttendanceRequestError, attendancePath, correctPunch, decideUnscheduledApproval, previewCorrection, recordPunch,
+  reviewLabels, timesheetPath,
 } from "../app/attendance-api.ts";
 
 const app = new URL("../app/", import.meta.url).href;
@@ -249,4 +250,77 @@ test("a stale approval keeps the typed values and requires a fresh review; a los
   const edited = correctionReducer({ ...reviewed, busy: false }, { type: "edit", field: "time", value: "x" });
   assert.equal(edited.preview, undefined);
   assert.equal(edited.time, "x");
+});
+
+const session = (id: string, start: string, end: string | null, minutes: number | null, status?: string) => ({
+  clock_in_id: id, clock_in_at: start, clock_out_at: end, recorded_minutes: minutes,
+  incomplete: minutes === null, origin: status ? "unscheduled" : "scheduled",
+  review: status ? { status, decided_at: null } : null,
+});
+const reviewedRow = {
+  ...row, location_id: null, unscheduled: true, scheduled_minutes: 0, actual_minutes: 720, variance_minutes: 720,
+  sessions: [
+    session("in-a", "2027-04-05T12:00:00Z", "2027-04-05T20:00:00Z", 480, "rejected"),
+    session("in-b", "2027-04-05T22:00:00Z", "2027-04-06T02:00:00Z", 240, "pending"),
+    session("in-c", "2027-04-06T02:30:00Z", null, null, "none"),
+  ],
+};
+
+// spec: F73.ac32
+test("review labels never imply payability and the total is labelled recorded time", () => {
+  assert.deepEqual(reviewLabels, {
+    pending: "Pending review", approved: "Approved", rejected: "Disputed", none: "No approval record",
+  });
+  const markup = renderToStaticMarkup(createElement(BoardDetails, {
+    board: { day: today, timezone, employees: [], rows: [reviewedRow] },
+  }));
+  assert.match(markup, /<th[^>]*>Recorded time<\/th>/);
+  assert.doesNotMatch(markup, /<th[^>]*>Actual<\/th>/);
+  assert.match(markup, /12h 0m/);
+});
+
+// spec: F73.ac26
+// spec: F73.ac32
+test("the manager board shows each unscheduled session with its own status and recorded minutes", () => {
+  const markup = renderToStaticMarkup(createElement(BoardDetails, {
+    board: { day: today, timezone, employees: [], rows: [reviewedRow] },
+  }));
+  assert.match(markup, /8:00\sAM EDT.*4:00\sPM EDT.*8h 0m recorded.*Disputed/);
+  assert.match(markup, /6:00\sPM EDT.*10:00\sPM EDT.*4h 0m recorded.*Pending review/);
+  assert.match(markup, /10:30\sPM EDT.*Incomplete.*No approval record/);
+});
+
+// spec: F73.ac28
+// spec: F73.ac32
+test("the employee timesheet shows the status of two sessions in one row", () => {
+  const markup = renderToStaticMarkup(createElement(TimesheetDetails, {
+    timesheet: { today, week: today, timezone, rows: [{
+      ...reviewedRow, sessions: [
+        session("in-a", "2027-04-05T12:00:00Z", "2027-04-05T20:00:00Z", 480, "approved"),
+        session("in-b", "2027-04-05T22:00:00Z", "2027-04-06T02:00:00Z", 240, "pending"),
+      ],
+    }] },
+  }));
+  assert.match(markup, /<th[^>]*>Recorded time<\/th>/);
+  assert.match(markup, /8h 0m recorded.*Approved.*4h 0m recorded.*Pending review/);
+});
+
+// spec: F73.ac32
+test("a conflicting or lost decision surfaces a typed error for reconciliation", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ detail: {
+    code: "decision_conflict", message: "This request was already approved.",
+    decision: { status: "approved", decided_at: "2027-04-06T13:00:00Z", decided_by: "manager-a" },
+  } }, { status: 409 }));
+  await assert.rejects(decideUnscheduledApproval("approval-a", "reject"), (error) => {
+    assert.ok(error instanceof AttendanceRequestError);
+    assert.equal(error.code, "decision_conflict");
+    assert.match(error.message, /already approved/);
+    return true;
+  });
+  t.mock.method(globalThis, "fetch", async () => { throw new TypeError("offline"); });
+  await assert.rejects(decideUnscheduledApproval("approval-a", "approve"), (error) => {
+    assert.ok(error instanceof AttendanceRequestError);
+    assert.equal(error.code, "network");
+    return true;
+  });
 });
