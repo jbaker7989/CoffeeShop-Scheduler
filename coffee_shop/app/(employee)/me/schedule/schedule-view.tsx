@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { weekNav } from "../../../schedule/grid";
+import { weekNav, weekStartFor } from "../../../schedule/grid";
 import { readSchedule, type ScheduleIdentity, type ScheduleResult } from "./schedule-api";
 import { ScheduleWeek } from "./schedule-week";
 
@@ -43,6 +43,19 @@ export function ScheduleView({ identity, initialWeek, updatedWeeks }: {
         <button type="button" className={button} onClick={() => setWeek((current) => weekNav(current, 1))}>
           Next week
         </button>
+        <label className="flex items-center gap-2 text-sm">
+          <span className="font-medium">Jump to:</span>
+          <input
+            type="date"
+            aria-label="Jump to the week of a date"
+            className={button}
+            value={week}
+            onChange={(event) => {
+              const start = weekStartFor(event.target.value);
+              if (start) setWeek(start);
+            }}
+          />
+        </label>
       </nav>
       <LoadedWeek key={`${identity.tenantId}:${identity.employeeId}:${week}`} {...identity} weekStart={week} />
     </section>

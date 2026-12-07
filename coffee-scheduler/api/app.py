@@ -49,7 +49,7 @@ from auth.service import (
 from compliance.expiry import UPCOMING_EXPIRY_DAYS
 from otel.boundary import boundary_span, incoming_context, mark_error
 
-from .attendance_request import CorrectionRequest, PunchRequest
+from .attendance_request import CorrectionRequest, PunchRequest, UnscheduledApprovalDecision
 from .auth_gateway import ACCESS_COOKIE_NAME, build_auth_service_from_env, extract_access_credential
 from .availability import AvailabilityQuery, AvailabilityReplacement, EmployeeAvailability
 from .callouts import CalloutReceipt, CalloutReport
@@ -611,6 +611,12 @@ def create_app(
             availability_database.fetch_timesheet, principal.tenant_id, principal.employee_id, week, clock=clock,
         )
 
+    @app.get("/me/managers")
+    def employee_managers(principal: Principal = Depends(employee_principal)) -> dict[str, list[dict]]:
+        # The managers an employee may route an unscheduled clock-in to for approval.
+        return {"managers": availability_database.fetch_tenant_managers(
+            principal.tenant_id, principal.employee_id)}
+
     @app.get("/attendance")
     def attendance_board(
         principal: Principal = Depends(schedule_manager),
@@ -619,9 +625,41 @@ def create_app(
     ) -> dict:
         return attendance_call(availability_database.fetch_attendance, principal.tenant_id, store, day)
 
+    @app.get("/attendance/unscheduled-approvals")
+    def unscheduled_approvals(principal: Principal = Depends(schedule_manager)) -> dict[str, list[dict]]:
+        return {"approvals": availability_database.fetch_unscheduled_approvals(principal.tenant_id)}
+
+    @app.post("/attendance/unscheduled-approvals/{approval_id}/decide")
+    def decide_unscheduled_approval(
+        approval_id: UUID, body: UnscheduledApprovalDecision,
+        principal: Principal = Depends(schedule_manager),
+    ) -> dict:
+        decided = availability_database.decide_unscheduled_approval(
+            principal.tenant_id, approval_id, body.decision)
+        if decided is None:
+            raise HTTPException(status_code=404, detail="Approval request not found or already decided.")
+        return decided
+
     @app.post("/attendance/evaluate-no-shows")
     def evaluate_no_shows(principal: Principal = Depends(schedule_manager)) -> dict:
         return attendance_call(availability_database.evaluate_no_shows, principal.tenant_id)
+
+    @app.post("/attendance/auto-logout/run")
+    def run_auto_logout(principal: Principal = Depends(schedule_manager)) -> dict:
+        return attendance_call(availability_database.run_auto_logout, principal.tenant_id)
+
+    @app.get("/attendance/auto-logout-alerts")
+    def auto_logout_alerts(principal: Principal = Depends(schedule_manager)) -> dict:
+        return attendance_call(availability_database.fetch_auto_logout_alerts, principal.tenant_id)
+
+    @app.post("/attendance/auto-logout-alerts/{alert_id}/read")
+    def read_auto_logout_alert(
+        alert_id: UUID, principal: Principal = Depends(schedule_manager),
+    ) -> dict:
+        alert = availability_database.mark_auto_logout_alert_read(principal.tenant_id, alert_id)
+        if alert is None:
+            raise HTTPException(status_code=404, detail="Alert not found.")
+        return alert
 
     @app.get("/attendance/cover-requests")
     def cover_requests(principal: Principal = Depends(schedule_manager)) -> dict:
@@ -634,6 +672,13 @@ def create_app(
         return attendance_call(
             availability_database.correct_punch, principal.tenant_id, principal.user_id, shift_id, body,
         )
+
+    @app.get("/employees")
+    def employees(
+        principal: Principal = Depends(require_role("owner", "manager", "read_only")),
+    ) -> dict[str, list[dict]]:
+        # The active roster, ascending by employee_id, for manager selection lists.
+        return {"employees": availability_database.fetch_employees(principal.tenant_id)}
 
     @app.get("/stores")
     def stores(principal: Principal = Depends(require_role("owner", "manager", "read_only"))) -> dict[str, list[dict]]:

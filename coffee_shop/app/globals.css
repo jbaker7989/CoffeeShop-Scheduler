@@ -1,13 +1,35 @@
 @import "tailwindcss";
 
 :root {
-  --background: #f7f5f0;
-  --foreground: #1f271f;
+  --background: #f4f6f1;
+  --foreground: #16201a;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
+
+  /* Brand — vivid emerald green (modern refresh of the old sage) */
+  --color-brand: #157a46;
+  --color-brand-strong: #0f5f36;
+  --color-brand-soft: #e6f6ec;
+  --color-brand-ring: #9fe0bd;
+
+  /* Accent — warm amber, for energy and glow */
+  --color-accent: #f0a63a;
+  --color-accent-strong: #e08f28;
+
+  /* Neutrals / surfaces */
+  --color-surface: #ffffff;
+  --color-line: #e1e5dd;
+  --color-muted: #5f6b5d;
+
+  /* Feedback */
+  --color-danger: #c62828;
+  --color-danger-strong: #9f1f1f;
+  --color-danger-soft: #fdeceb;
+  --color-danger-line: #f3b4b0;
+
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
 }

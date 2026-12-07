@@ -1170,6 +1170,30 @@
         "downgrade|DB|op.execute|57ebacc6b835041d0988": 1
       }
     },
+    "db/migrations/versions/0059_unscheduled_punch_approval.py": {
+      "owner": "Time & Attendance",
+      "reason": "Alembic installs the unscheduled clock-in approval table (tenant RLS, employee/manager app-role policies and grants) and the list_scheduled_managers SECURITY DEFINER lookup used to populate the approver picker.",
+      "sites": {
+        "upgrade|DB|op.execute|6675cc047b2b1339de29": 1,
+        "downgrade|DB|op.execute|360a77c41d595084fc72": 1
+      }
+    },
+    "db/migrations/versions/0060_auto_logout.py": {
+      "owner": "Time & Attendance",
+      "reason": "Alembic adds the 'system' punch source and the auto_logout_alerts table (tenant RLS, app-role grants) that the 8-hour auto-logout sweep writes and managers read.",
+      "sites": {
+        "upgrade|DB|op.execute|a945282f50068692b0c1": 1,
+        "downgrade|DB|op.execute|0476833d0bc7a538df53": 1
+      }
+    },
+    "db/migrations/versions/0061_scheduled_managers.py": {
+      "owner": "Time & Attendance",
+      "reason": "Alembic replaces list_tenant_managers with list_scheduled_managers(day) so an unscheduled clock-in can only route to a manager scheduled on that venue-local day.",
+      "sites": {
+        "upgrade|DB|op.execute|e5f649275bfa09377e57": 1,
+        "downgrade|DB|op.execute|50e86411c9c42d0886d7": 1
+      }
+    },
     "db/partition_migrations.py": {
       "owner": "Data Platform",
       "reason": "Existing database operations in deployment or offline maintenance tooling.",

@@ -69,6 +69,8 @@ TENANT_TABLES = [
     "minor_equipment_classifications",  # CS-021j tenant-scoped approved equipment catalog (0057)
     "station_duty_roster_versions", "station_duty_roster_lines",  # CS-021i canonical duty roster (0058)
     "minor_duty_assignment_provenance", "minor_duty_assignment_equipment",  # CS-021i provenance (0058)
+    "unscheduled_punch_approvals",  # unscheduled clock-in manager approvals (0059)
+    "auto_logout_alerts",  # 8-hour auto-logout manager alerts (0060)
 ]
 PARTITION_PARENTS = ("rule_eval_log", "transactions", "weather_hourly")
 PROBE_TABLE = "stores"  # a plain domain table that owns maven-demo rows
