@@ -47,6 +47,9 @@ const row = {
 // spec: F77.ac8
 test("manager looks up credentials, sees an add form and can open a linked expiry", async (t) => {
   const request = t.mock.method(globalThis, "fetch", async (path: string) => {
+    if (path === "/employees") {
+      return Response.json({ employees: [{ employee_id: 11, first_name: "Avery", last_name: "Test" }] });
+    }
     if (path === "/credentials/expiring?within=30") {
       return Response.json({ credentials: [{ ...row, first_name: "Avery", last_name: "Test", days_until_expiry: 7 }] });
     }
@@ -54,7 +57,7 @@ test("manager looks up credentials, sees an add form and can open a linked expir
     return Response.json({ credentials: [row] });
   });
   const markup = renderToStaticMarkup(await ManagerCredentials({ searchParams: Promise.resolve({ employee: "11" }) }));
-  assert.equal(request.mock.callCount(), 2);
+  assert.equal(request.mock.callCount(), 3);
   assert.match(markup, /FPC-01/);
   assert.match(markup, /Add credential/);
   assert.match(markup, /Expiring in the next 30 days/);

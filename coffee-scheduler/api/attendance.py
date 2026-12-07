@@ -221,6 +221,15 @@ def punch(conn, employee_id: int, body: PunchRequest) -> dict:
                 VALUES (public.app_current_tenant(), %s, COALESCE(%s, gen_random_uuid()), %s, %s, clock_timestamp())
                 ON CONFLICT DO NOTHING RETURNING {_PUNCH_COLUMNS}
             """, (employee_id, body.request_id, body.shift_id, body.kind))
+            # Unscheduled clock-in: route the new punch to the chosen manager for approval.
+            if rows and body.kind == "clock_in" and body.shift_id is None and body.manager_id is not None:
+                _query(conn, """
+                    INSERT INTO unscheduled_punch_approvals
+                        (tenant_id, employee_id, time_entry_id, manager_id)
+                    VALUES (public.app_current_tenant(), %s, %s, %s)
+                    ON CONFLICT (tenant_id, time_entry_id) DO NOTHING
+                    RETURNING id
+                """, (employee_id, rows[0]["id"], body.manager_id))
     except InsufficientPrivilege:
         raise AttendanceError(403, "Punch is unavailable for this employee.") from None
     if not rows:

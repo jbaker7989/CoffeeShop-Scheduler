@@ -210,6 +210,8 @@ class F61RefreshAndTransportContractTests(unittest.TestCase):
                 "/auth/refresh",
                 "/auth/browser/login",
                 "/auth/browser/refresh",
+                "/auth/browser/password-reset/request",
+                "/auth/browser/password-reset/redeem",
                 "/.well-known/jwks.json",
             },
             set(routes),

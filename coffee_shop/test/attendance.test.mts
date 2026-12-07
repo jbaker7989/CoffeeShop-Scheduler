@@ -73,7 +73,7 @@ test("clock renders punch actions and local-time attendance with unscheduled sta
 test("timesheet renders the overnight business day and daily variance", () => {
   const markup = renderToStaticMarkup(createElement(TimesheetDetails, { timesheet: clock }));
   assert.match(markup, /2027-04-05/);
-  assert.match(markup, /Store #3.*480 min.*450 min.*-30 min.*Clock in/);
+  assert.match(markup, /Store #3.*8h 0m.*7h 30m.*-30m.*Clock in/);
   assert.equal(timesheetPath(today), "/me/timesheet?week=2027-04-05");
 });
 
@@ -87,7 +87,7 @@ test("manager board renders employee variance and the correction action for link
     employees: [{ employee_id: 11, first_name: "Avery", last_name: "Test" }],
   };
   const markup = renderToStaticMarkup(createElement(BoardDetails, { board }));
-  assert.match(markup, /Avery Test.*450 min/);
+  assert.match(markup, /Avery Test.*7h 30m/);
   assert.match(markup, /Unscheduled.*Incomplete punches/);
   assert.equal(markup.match(/Correct punch/g)?.length, 1);
   assert.match(markup, /Corrected timestamp with UTC offset/);

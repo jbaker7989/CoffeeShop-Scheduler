@@ -358,12 +358,92 @@ class GatewayDatabase:
         with self._publication_session("app_rw", tenant_id) as conn:
             return correct(conn, shift_id, actor, body)
 
+    def fetch_tenant_managers(self, tenant_id, employee_id):
+        """Managers scheduled TODAY (venue-local) an employee may route an unscheduled clock-in to.
+
+        The clock-in happens now, so the approver must be a manager working the current business day.
+        """
+        with (
+            self._publication_session("app_employee", tenant_id, employee_id=employee_id) as conn,
+            conn.cursor(row_factory=dict_row) as cursor,
+        ):
+            return execute_statement(cursor, """
+                SELECT id, email, role FROM public.list_scheduled_managers(
+                    (now() AT TIME ZONE public.employee_schedule_timezone())::date
+                )
+            """).fetchall()
+
+    def fetch_employees(self, tenant_id):
+        """The active roster, ascending by employee_id, for manager selection lists."""
+        with (
+            self._publication_session("app_ro", tenant_id) as conn,
+            conn.cursor(row_factory=dict_row) as cursor,
+        ):
+            return execute_statement(cursor, """
+                SELECT employee_id, first_name, last_name
+                FROM employees
+                WHERE deleted_at IS NULL AND employee_id >= 0
+                ORDER BY employee_id
+            """).fetchall()
+
+    def fetch_unscheduled_approvals(self, tenant_id):
+        """Pending unscheduled clock-in approval requests for the tenant (manager view)."""
+        with (
+            self._publication_session("app_ro", tenant_id) as conn,
+            conn.cursor(row_factory=dict_row) as cursor,
+        ):
+            return execute_statement(cursor, """
+                SELECT a.id, a.employee_id, a.time_entry_id, a.manager_id, a.status,
+                       a.created_at, a.decided_at,
+                       btrim(e.first_name || ' ' || e.last_name) AS employee_name,
+                       te.punched_at
+                FROM unscheduled_punch_approvals a
+                JOIN employees e ON (e.tenant_id, e.employee_id) = (a.tenant_id, a.employee_id)
+                JOIN time_entries te
+                  ON (te.tenant_id, te.employee_id, te.id) = (a.tenant_id, a.employee_id, a.time_entry_id)
+                WHERE a.status = 'pending'
+                ORDER BY a.created_at DESC
+            """).fetchall()
+
+    def decide_unscheduled_approval(self, tenant_id, approval_id, decision):
+        """Approve or reject one pending request; returns the updated row or None if not pending."""
+        status = "approved" if decision == "approve" else "rejected"
+        with (
+            self._publication_session("app_rw", tenant_id) as conn,
+            conn.cursor(row_factory=dict_row) as cursor,
+        ):
+            rows = execute_statement(cursor, """
+                UPDATE unscheduled_punch_approvals
+                SET status = %s, decided_at = clock_timestamp()
+                WHERE id = %s AND status = 'pending'
+                RETURNING id, status, decided_at
+            """, (status, approval_id)).fetchall()
+        return rows[0] if rows else None
+
     def evaluate_no_shows(self, tenant_id):
         from .no_show import configured_grace_minutes, evaluate
 
         grace = configured_grace_minutes()
         with self._publication_session("app_rw", tenant_id) as conn:
             return evaluate(conn, datetime.now(UTC), grace)
+
+    def run_auto_logout(self, tenant_id):
+        from .auto_logout import evaluate
+
+        with self._publication_session("app_rw", tenant_id) as conn:
+            return evaluate(conn, datetime.now(UTC))
+
+    def fetch_auto_logout_alerts(self, tenant_id):
+        from .auto_logout import list_alerts
+
+        with self._publication_session("app_ro", tenant_id) as conn:
+            return list_alerts(conn)
+
+    def mark_auto_logout_alert_read(self, tenant_id, alert_id):
+        from .auto_logout import mark_read
+
+        with self._publication_session("app_rw", tenant_id) as conn:
+            return mark_read(conn, alert_id)
 
     def fetch_cover_requests(self, tenant_id):
         from .no_show import list_cover_requests

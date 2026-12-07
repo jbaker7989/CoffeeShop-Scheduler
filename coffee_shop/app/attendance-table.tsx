@@ -1,12 +1,13 @@
 import type { ReactNode } from "react";
-import type { Variance } from "./attendance-api";
+import { formatHoursMinutes, type Variance } from "./attendance-api";
 
 const cell = "whitespace-nowrap px-3 py-2 text-left";
-const minutes = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
 
-export function AttendanceTable({ rows, employee, details }: {
+export function AttendanceTable({ rows, employee, store, loginTime, details }: {
   rows: Variance[];
   employee?: (id: number) => string;
+  store?: (locationId: number | null) => ReactNode;
+  loginTime?: (row: Variance) => ReactNode;
   details: (row: Variance) => ReactNode;
 }) {
   if (!rows.length) return <p>No attendance for this period.</p>;
@@ -16,7 +17,7 @@ export function AttendanceTable({ rows, employee, details }: {
         <thead>
           <tr>
             {employee && <th className={cell} scope="col">Employee</th>}
-            {["Date", "Store", "Scheduled", "Actual", "Variance", "Late", "Early leave", "Overtime", "Punches"].map(
+            {["Date", "Store", "Clock in", "Scheduled", "Actual", "Variance", "Late", "Early leave", "Overtime", "Punches"].map(
               (label) => <th className={cell} key={label} scope="col">{label}</th>,
             )}
           </tr>
@@ -26,10 +27,13 @@ export function AttendanceTable({ rows, employee, details }: {
             <tr key={`${row.employee_id}:${row.day}:${row.location_id}`} className="align-top">
               {employee && <td className={cell}>{employee(row.employee_id)}</td>}
               <th scope="row" className={cell}>{row.day}</th>
-              <td className={cell}>{row.location_id === null ? "Unassigned" : `Store #${row.location_id}`}</td>
+              <td className={cell}>
+                {store ? store(row.location_id) : row.location_id === null ? "Unassigned" : `Store #${row.location_id}`}
+              </td>
+              <td className={cell}>{loginTime ? loginTime(row) : "—"}</td>
               {[row.scheduled_minutes, row.actual_minutes, row.variance_minutes, row.late_minutes,
                 row.early_leave_minutes, row.overtime_minutes].map((value, index) => (
-                <td className={cell} key={index}>{value === null ? "—" : `${minutes.format(value)} min`}</td>
+                <td className={cell} key={index}>{formatHoursMinutes(value)}</td>
               ))}
               <td className="px-3 py-2">
                 {row.unscheduled && <p className="text-amber-900">Unscheduled</p>}

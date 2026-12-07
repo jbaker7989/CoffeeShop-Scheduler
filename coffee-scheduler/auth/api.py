@@ -27,6 +27,7 @@ from fastapi import APIRouter, Cookie, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from .jwt import ACCESS_TOKEN_TTL_SECONDS
+from .reset import PasswordResetError
 from .service import AuthenticationError, IssuedTokens, TenantAuthService
 from .tokens import MAX_REFRESH_TOKEN_BYTES, REFRESH_TOKEN_TTL_SECONDS
 
@@ -63,6 +64,18 @@ class LoginRequest(BaseModel):
 class RefreshRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     refresh_token: str = Field(min_length=1, max_length=MAX_REFRESH_TOKEN_BYTES)
+
+
+class PasswordResetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tenant_slug: str = Field(min_length=1, max_length=255)
+    email: str = Field(min_length=3, max_length=320)
+
+
+class PasswordResetRedeem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    secret: str = Field(min_length=1, max_length=8192)
+    new_password: str = Field(min_length=8, max_length=1024)
 
 
 class TokenResponse(BaseModel):
@@ -198,6 +211,28 @@ def create_auth_router(
             raise _unauthorized() from None
         _set_browser_cookies(response, tokens, cfg)
         return _browser_body(tokens)
+
+    @router.post("/auth/browser/password-reset/request")
+    def password_reset_request(body: PasswordResetRequest, request: Request) -> dict:
+        # Generic response (never reveal whether the account exists). In production the reset code is
+        # emailed; the code is returned in the response ONLY when AUTH_DEV_RETURN_RESET_CODE=1, which
+        # the local dev launcher sets and production never does (no email transport in the demo).
+        import os
+
+        before = len(service.sent_reset_secrets)
+        service.request_password_reset(tenant_slug=_route_slug(request, body.tenant_slug), email=body.email)
+        result: dict = {"ok": True}
+        if os.environ.get("AUTH_DEV_RETURN_RESET_CODE") == "1" and len(service.sent_reset_secrets) > before:
+            result["dev_reset_code"] = service.sent_reset_secrets[-1]
+        return result
+
+    @router.post("/auth/browser/password-reset/redeem")
+    def password_reset_redeem(body: PasswordResetRedeem) -> dict:
+        try:
+            service.redeem_password_reset(secret=body.secret, new_password=body.new_password)
+        except PasswordResetError:
+            raise _unauthorized() from None
+        return {"ok": True}
 
     @router.get("/.well-known/jwks.json")
     def jwks() -> dict:

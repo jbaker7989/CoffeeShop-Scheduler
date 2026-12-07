@@ -93,6 +93,16 @@ export function weekNav(weekStart: string, direction: -1 | 1) {
   return offsetDate(weekStart, direction * 7);
 }
 
+// The Monday (ISO week start) of the week containing `day` (an ISO YYYY-MM-DD date), or null if the
+// input is not a valid calendar date. Lets a manually entered date snap to its Mon–Sun grid week.
+export function weekStartFor(day: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+  const date = new Date(`${day}T00:00:00Z`);
+  if (!Number.isFinite(+date) || date.toISOString().slice(0, 10) !== day) return null;
+  const backToMonday = (date.getUTCDay() + 6) % 7; // Sun=0 → 6, Mon=1 → 0, … Sat=6 → 5
+  return offsetDate(day, -backToMonday);
+}
+
 export function weekDays(weekStart: string) {
   return Array.from({ length: 7 }, (_, day) => offsetDate(weekStart, day));
 }

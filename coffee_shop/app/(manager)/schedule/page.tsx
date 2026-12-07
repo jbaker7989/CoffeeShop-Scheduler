@@ -1,9 +1,11 @@
 import { redirect } from "next/navigation";
 import { fetchGateway, requireArea } from "../../auth-session";
 import {
-  applyFilters, buildWeekGrid, dayparts, stationCoverage, weekDays, weekNav, type Shift, type Station,
+  applyFilters, buildWeekGrid, dayparts, stationCoverage, weekDays, weekNav, weekStartFor,
+  type Shift, type Station,
 } from "../../schedule/grid";
 import { DraftEditor, type DraftEmployee } from "./draft-edit";
+import { WeekDateJump } from "./schedule-week-jump";
 import { DraftPublication, VersionHistory, type PublishCheck, type ScheduleVersion } from "./publication";
 
 type Store = { location_id: number; store_location: string };
@@ -48,9 +50,11 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
   const requestedWeek = field("week_start");
   const date = requestedWeek && /^\d{4}-\d{2}-\d{2}$/.test(requestedWeek)
     ? new Date(`${requestedWeek}T00:00:00Z`) : null;
+  // Accept any valid calendar date in week_start and snap it to its week's Monday, so a manually
+  // entered mid-week date lands on the same Mon–Sun grid the Previous/Next buttons use.
   const week = date && Number.isFinite(+date) && date.toISOString().slice(0, 10) === requestedWeek
     && date.getUTCFullYear() >= 2 && date.getUTCFullYear() <= 9998
-    ? requestedWeek : undefined;
+    ? weekStartFor(requestedWeek!) ?? undefined : undefined;
   const role = field("role") ?? "";
   const status = field("status") ?? "";
   const rosterQuery = new URLSearchParams();
@@ -128,6 +132,14 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
             <a className={control} href={scheduleLink(weekNav(roster.week_start, -1))}>Previous week</a>
             <time dateTime={roster.week_start} className="px-1 font-semibold">{roster.week_start}</time>
             <a className={control} href={scheduleLink(weekNav(roster.week_start, 1))}>Next week</a>
+            <WeekDateJump
+              weekStart={roster.week_start}
+              baseParams={{
+                ...(location !== undefined ? { location_id: String(location) } : {}),
+                ...(role ? { role } : {}),
+                ...(status ? { status } : {}),
+              }}
+            />
           </nav>
         </div>
       )}

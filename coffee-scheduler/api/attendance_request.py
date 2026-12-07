@@ -14,6 +14,15 @@ class PunchRequest(BaseModel):
     kind: PunchKind
     shift_id: UUID | None = None
     request_id: UUID | None = None
+    # Chosen approver for an UNSCHEDULED clock-in (manager/owner tenant_users.id). Routes the punch
+    # for approval; ignored for scheduled shifts and non-clock-in punches.
+    manager_id: UUID | None = None
+
+
+class UnscheduledApprovalDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["approve", "reject"]
 
 
 class CorrectionRequest(BaseModel):

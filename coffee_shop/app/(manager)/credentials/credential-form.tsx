@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { credentialLabels } from "../../credential-types";
 
-export function CredentialForm({ employeeId }: { employeeId: number }) {
+export function CredentialForm({ employeeId, employeeLabel }: { employeeId: number; employeeLabel?: string | null }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -45,7 +45,9 @@ export function CredentialForm({ employeeId }: { employeeId: number }) {
 
   return (
     <form onSubmit={submit} className="grid gap-3 rounded-lg border border-[#dbe0d6] p-4 sm:grid-cols-2">
-      <h3 className="font-semibold sm:col-span-2">Add a credential</h3>
+      <h3 className="font-semibold sm:col-span-2">
+        Add a credential{employeeLabel ? <span className="font-normal text-[#55605a]"> for {employeeLabel}</span> : null}
+      </h3>
       <label className="grid gap-1 text-sm">
         Credential type
         <select name="credential_type" className="rounded border p-2">
