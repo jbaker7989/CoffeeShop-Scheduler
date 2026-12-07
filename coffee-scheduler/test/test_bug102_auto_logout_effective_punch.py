@@ -42,6 +42,8 @@ class EffectiveClockInSweepTests(unittest.TestCase):
         self.conn = self.enterContext(psycopg.connect(DSN))
         self.enterContext(self.conn.transaction(force_rollback=True))
         self.tenant, (self.actor, _), self.shift = seed_tenant(self.conn)
+        # The tenant default is a meal-break jurisdiction; the base cases use one without a mandated meal.
+        self.conn.execute("UPDATE tenants SET jurisdiction = 'CA' WHERE id = %s", (self.tenant,))
         self.raw_in = insert_punch(self.conn, self.tenant, self.shift, "clock_in", local(4, 5, 22))
         self.revised = correct_clock_in(self.conn, self.tenant, self.shift, self.actor, self.raw_in,
                                         "2027-04-05T22:15:00-04:00")
@@ -95,7 +97,7 @@ class EffectiveClockInSweepTests(unittest.TestCase):
     # spec: F73.ac14 — BUG-102: the meal break is placed from the effective clock-in
     def test_a_meal_jurisdiction_spans_eight_hours_from_the_corrected_clock_in(self):
         self.conn.execute("RESET ROLE")
-        self.conn.execute("UPDATE tenants SET jurisdiction = 'NY' WHERE id = %s", (self.tenant,))
+        self.conn.execute("UPDATE tenants SET jurisdiction = 'NY-STATE+NYC' WHERE id = %s", (self.tenant,))
         self.assertEqual(self.sweep(local(4, 6, 6, 16)), 1)
         self.assertEqual(self.system_punches(), [
             ("break_start", local(4, 6, 2, 15)), ("break_end", local(4, 6, 2, 45)),

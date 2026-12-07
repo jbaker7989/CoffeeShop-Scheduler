@@ -20,29 +20,40 @@ SHIFT_CAP_HOURS = 8
 MEAL_BREAK_MINUTES = 30
 MEAL_START_HOURS = 4  # unpaid meal begins mid-stint
 
-# An abandoned stint: a clock-in older than the 8h cap with NO clock-out after it. Once the sweep
-# inserts the clock-out it is no longer detected (idempotent across runs).
-_OPEN_STINTS = """
-    SELECT te.id, te.employee_id, te.shift_id, te.punched_at
-    FROM time_entries te
-    WHERE te.tenant_id = public.app_current_tenant()
-      AND te.kind = 'clock_in' AND te.corrected_from IS NULL AND te.punched_at <= %(cutoff)s
+# Only effective punches count (BUG-102): a punch a manager corrected is superseded by its
+# replacement, so the cap runs from the replacement clock-in and a superseded clock-out no longer
+# closes a stint. Mirrors the effective-punch rule the attendance calculation uses.
+_EFFECTIVE = """
+    NOT EXISTS (
+        SELECT 1 FROM time_entries replacement
+        WHERE replacement.tenant_id = {alias}.tenant_id AND replacement.employee_id = {alias}.employee_id
+          AND replacement.corrected_from = {alias}.id)
+"""
+
+# An abandoned stint: an effective clock-in older than the 8h cap with NO effective clock-out after
+# it. Once the sweep inserts the clock-out it is no longer detected (idempotent across runs).
+_OPEN = f"""
+    te.tenant_id = public.app_current_tenant()
+      AND te.kind = 'clock_in' AND te.punched_at <= %(cutoff)s AND {_EFFECTIVE.format(alias="te")}
       AND NOT EXISTS (
           SELECT 1 FROM time_entries x
           WHERE x.tenant_id = te.tenant_id AND x.employee_id = te.employee_id
-            AND x.kind = 'clock_out' AND x.punched_at >= te.punched_at)
+            AND x.kind = 'clock_out' AND x.punched_at >= te.punched_at AND {_EFFECTIVE.format(alias="x")})
+"""
+
+_OPEN_STINTS = f"""
+    SELECT te.id, te.employee_id, te.shift_id, te.punched_at
+    FROM time_entries te
+    WHERE {_OPEN}
     ORDER BY te.employee_id, te.punched_at
 """
 
-# Re-read one stint after taking the employee's attendance lock: a clock-out committed after
-# the sweep's scan closes it, and a second clock-out must not be inserted.
-_STILL_OPEN = """
-    SELECT 1 FROM time_entries te
-    WHERE te.tenant_id = public.app_current_tenant() AND te.employee_id = %(employee)s AND te.id = %(id)s
-      AND NOT EXISTS (
-          SELECT 1 FROM time_entries x
-          WHERE x.tenant_id = te.tenant_id AND x.employee_id = te.employee_id
-            AND x.kind = 'clock_out' AND x.punched_at >= te.punched_at)
+# Re-read one stint after taking the employee's attendance lock. A correction or clock-out that
+# committed after the scan supersedes or closes it, and no clock-out may then be inserted.
+_STILL_OPEN = f"""
+    SELECT te.id, te.employee_id, te.shift_id, te.punched_at
+    FROM time_entries te
+    WHERE {_OPEN} AND te.employee_id = %(employee)s AND te.id = %(id)s
 """
 
 _INSERT_PUNCH = """
@@ -70,15 +81,18 @@ def evaluate(conn, now: datetime) -> dict:
     cutoff = now - timedelta(hours=SHIFT_CAP_HOURS)
     meal = _needs_meal_break(conn)
     count = 0
-    for stint in _rows(conn, _OPEN_STINTS, {"cutoff": cutoff}):
-        employee_id, shift_id, clock_in = stint["employee_id"], stint["shift_id"], stint["punched_at"]
-        logout_at = clock_in + timedelta(hours=SHIFT_CAP_HOURS)
+    for scanned in _rows(conn, _OPEN_STINTS, {"cutoff": cutoff}):
         with conn.transaction():
             # Same lock identity as employee punches and corrections (CS-111), so a reviewed
             # correction cannot be approved against a stream the sweep is changing.
-            lock_attendance(conn, employee_id)
-            if not _rows(conn, _STILL_OPEN, {"employee": employee_id, "id": stint["id"]}):
+            lock_attendance(conn, scanned["employee_id"])
+            current = _rows(conn, _STILL_OPEN,
+                            {"cutoff": cutoff, "employee": scanned["employee_id"], "id": scanned["id"]})
+            if not current:
                 continue
+            stint, = current
+            employee_id, shift_id, clock_in = stint["employee_id"], stint["shift_id"], stint["punched_at"]
+            logout_at = clock_in + timedelta(hours=SHIFT_CAP_HOURS)
             if meal:
                 meal_start = clock_in + timedelta(hours=MEAL_START_HOURS)
                 _rows(conn, _INSERT_PUNCH, (employee_id, shift_id, "break_start", meal_start))
