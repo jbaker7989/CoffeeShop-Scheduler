@@ -18,7 +18,7 @@ try:
 except ImportError:
     psycopg = None
 
-from api.attendance import AttendanceError, board, correct, punch, timesheet
+from api.attendance import AttendanceError, board, correct, preview_correction, punch, timesheet
 from api.attendance_request import CorrectionRequest, PunchRequest
 
 DSN = os.environ.get("DATABASE_URL", "").replace("postgresql+psycopg://", "postgresql://")
@@ -144,6 +144,7 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
 
     # spec: F73.ac8
     # spec: F73.ac9
+    # spec: F73.ac22
     def test_correction_is_append_only_audited_and_reflected_on_overnight_board_and_timesheet(self):
         self.as_role("app_rw")
         raw_in, raw_out = [
@@ -169,6 +170,10 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
         ):
             with self.assertRaises(psycopg.errors.InsufficientPrivilege), self.conn.transaction():
                 self.conn.execute(statement, (raw_in,))
+        # CS-111: approval carries the revision of the reviewed impact.
+        self.as_role("app_ro")
+        body = body.model_copy(update={"revision": preview_correction(self.conn, self.shift, body)["revision"]})
+        self.as_role("app_rw")
         with self.assertRaises(AttendanceError) as forbidden, self.conn.transaction():
             correct(self.conn, self.shift, str(uuid4()), body)
         self.assertEqual(forbidden.exception.status, 403)
@@ -176,8 +181,9 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
         revised = correct(self.conn, self.shift, str(self.actor), body)
         self.assertNotEqual(revised["id"], raw_in)
         self.assertEqual(revised["corrected_from"], raw_in)
+        self.assertEqual(correct(self.conn, self.shift, str(self.actor), body)["id"], revised["id"])
         with self.assertRaises(AttendanceError) as stale:
-            correct(self.conn, self.shift, str(self.actor), body)
+            correct(self.conn, self.shift, str(self.actor), body.model_copy(update={"note": "Another reason"}))
         self.assertEqual(stale.exception.status, 409)
 
         self.as_role("app_ro")

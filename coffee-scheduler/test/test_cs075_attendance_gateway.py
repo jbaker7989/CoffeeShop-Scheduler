@@ -120,5 +120,66 @@ def test_no_show_gateway_enforces_manager_role_and_uses_principal_tenant(role, s
         assert storage.mock_calls == []
 
 
+REVISION = "c" * 64
+
+
+# spec: F73.ac19
+# spec: F73.ac24
+@pytest.mark.parametrize("role,status", [("owner", 200), ("manager", 200), ("staff", 403), ("read_only", 403)])
+def test_correction_preview_role_matrix_uses_the_principal_tenant(role, status):
+    client, storage = make_client(role, 11 if role == "staff" else None)
+    storage.preview_correction.return_value = {"revision": REVISION, "rows": [], "validation": None}
+    response = client.post(f"/attendance/{SHIFT}/correct/preview", json=CORRECTION)
+    assert response.status_code == status
+    if status == 200:
+        assert response.json() == storage.preview_correction.return_value
+        args = storage.preview_correction.call_args.args
+        assert args[:2] == (TENANT, SHIFT)
+        assert (args[2].punch_id, args[2].employee_id, args[2].note) == (PUNCH, 11, "Clock was late")
+    else:
+        assert storage.mock_calls == []
+
+
+# spec: F73.ac19
+@pytest.mark.parametrize("change", [
+    {"tenant_id": str(uuid4())}, {"revision": REVISION}, {"punched_at": "2027-04-05T11:00:00"},
+    {"note": "   "}, {"punch_id": "not-a-uuid"},
+])
+def test_correction_preview_rejects_malformed_proposals_before_io(change):
+    client, storage = make_client("manager")
+    assert client.post(f"/attendance/{SHIFT}/correct/preview", json=CORRECTION | change).status_code == 422
+    assert storage.mock_calls == []
+
+
+# spec: F73.ac22
+def test_approval_forwards_the_reviewed_revision_and_rejects_a_malformed_one():
+    client, storage = make_client("manager")
+    storage.correct_punch.return_value = {"id": str(uuid4()), "corrected_from": str(PUNCH)}
+    assert client.post(f"/attendance/{SHIFT}/correct", json=CORRECTION | {"revision": REVISION}).status_code == 200
+    assert storage.correct_punch.call_args.args[3].revision == REVISION
+    storage.reset_mock()
+    for revision in ("C" * 64, "c" * 63, "z" * 64):
+        response = client.post(f"/attendance/{SHIFT}/correct", json=CORRECTION | {"revision": revision})
+        assert response.status_code == 422
+    assert storage.mock_calls == []
+
+
+# spec: F73.ac20
+# spec: F73.ac22
+@pytest.mark.parametrize("status,code", [
+    (409, "attendance_changed"), (422, "invalid_punch_order"), (428, "preview_required"),
+])
+def test_coded_attendance_errors_return_a_stable_code_and_recovery_message(status, code):
+    client, storage = make_client("manager")
+    storage.correct_punch.side_effect = AttendanceError(status, "Review the correction again.", code=code)
+    response = client.post(f"/attendance/{SHIFT}/correct", json=CORRECTION | {"revision": REVISION})
+    assert response.status_code == status
+    assert response.json()["detail"] == {"code": code, "message": "Review the correction again."}
+    storage.preview_correction.side_effect = AttendanceError(404, "Punch was not found for this shift.")
+    response = client.post(f"/attendance/{SHIFT}/correct/preview", json=CORRECTION)
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Punch was not found for this shift."
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))

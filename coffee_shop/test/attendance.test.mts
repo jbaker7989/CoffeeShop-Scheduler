@@ -5,7 +5,9 @@ import { test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
-import { attendancePath, correctPunch, recordPunch, timesheetPath } from "../app/attendance-api.ts";
+import {
+  AttendanceRequestError, attendancePath, correctPunch, previewCorrection, recordPunch, timesheetPath,
+} from "../app/attendance-api.ts";
 
 const app = new URL("../app/", import.meta.url).href;
 registerHooks({
@@ -37,6 +39,7 @@ registerHooks({
 const { ClockControls } = await import("../app/(employee)/clock/clock-controls.tsx");
 const { TimesheetDetails } = await import("../app/(employee)/timesheet/timesheet-details.tsx");
 const { BoardDetails } = await import("../app/(manager)/attendance/board-details.tsx");
+const { CorrectionImpact, correctionReducer } = await import("../app/(manager)/attendance/correction-form.tsx");
 
 const today = "2027-04-05";
 const timezone = "America/New_York";
@@ -92,6 +95,8 @@ test("manager board renders employee variance and the correction action for link
   assert.equal(markup.match(/Correct punch/g)?.length, 1);
   assert.match(markup, /Corrected timestamp with UTC offset/);
   assert.match(markup, /name="note"/);
+  assert.match(markup, /Review correction/);
+  assert.doesNotMatch(markup, /Approve correction|Save correction/);
   assert.equal(attendancePath(today, "3"), "/attendance?day=2027-04-05&store=3");
 });
 
@@ -105,13 +110,14 @@ test("punch and correction controls use same-origin scoped requests", async (t) 
   });
   await recordPunch("clock_in", "shift-a", "request-a");
   await recordPunch("clock_out", "", "request-b");
-  await correctPunch(punch, "2027-04-05T22:10:00-04:00", "Clock verified");
+  await correctPunch(punch, "2027-04-05T22:10:00-04:00", "Clock verified", "c".repeat(64));
   const args = request.mock.calls.map(({ arguments: [path, init] }) => [path, JSON.parse(String(init.body))]);
   assert.deepEqual(args, [
     ["/api/me/punch", { kind: "clock_in", shift_id: "shift-a", request_id: "request-a" }],
     ["/api/me/punch", { kind: "clock_out", shift_id: null, request_id: "request-b" }],
     ["/api/attendance/shift-a/correct", {
       employee_id: 11, punch_id: "punch-a", punched_at: "2027-04-05T22:10:00-04:00", note: "Clock verified",
+      revision: "c".repeat(64),
     }],
   ]);
 });
@@ -135,4 +141,112 @@ test("manager cover list shows who needs cover and why another request was resol
   }));
   assert.match(markup, /Avery Test.*Store #3.*Apr 5.*10:00.*PM EDT.*Cover needed/);
   assert.match(markup, /Morgan Test.*Resolved.*Late clock-in/);
+});
+
+const projection = (actual: number | null, scheduled = 480) => ({
+  scheduled_minutes: scheduled, actual_minutes: actual,
+  variance_minutes: actual === null ? null : actual - scheduled, incomplete: false, unscheduled: false,
+});
+const preview = {
+  punch_id: "punch-a", employee_id: 11, shift_id: "shift-a", kind: "clock_in" as const, timezone,
+  original_punched_at: "2027-04-05T22:00:00-04:00", proposed_punched_at: "2027-04-05T22:15:00-04:00",
+  date_moved: false, validation: null, revision: "c".repeat(64),
+  rows: [{ business_date: today, location_id: 3, before: projection(480), after: projection(465) }],
+};
+
+// spec: F73.ac25
+test("review requests the server preview without writing and approval sends the reviewed revision", async (t) => {
+  const request = t.mock.method(globalThis, "fetch", async () => Response.json(preview));
+  assert.deepEqual(await previewCorrection(punch, "2027-04-05T22:15:00-04:00", "Badge reader lag"), preview);
+  const [path, init] = request.mock.calls[0].arguments as [string, RequestInit];
+  assert.equal(path, "/api/attendance/shift-a/correct/preview");
+  assert.equal(init.method, "POST");
+  assert.equal(init.credentials, "same-origin");
+  assert.deepEqual(JSON.parse(String(init.body)), {
+    employee_id: 11, punch_id: "punch-a", punched_at: "2027-04-05T22:15:00-04:00", note: "Badge reader lag",
+  });
+});
+
+// spec: F73.ac25
+test("coded conflicts and lost responses are distinguishable to the form", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => Response.json(
+    { detail: { code: "attendance_changed", message: "Attendance changed. Review the correction again." } },
+    { status: 409 },
+  ));
+  await assert.rejects(correctPunch(punch, preview.proposed_punched_at, "Lag", preview.revision), (error) => {
+    assert.ok(error instanceof AttendanceRequestError);
+    assert.equal(error.code, "attendance_changed");
+    assert.equal(error.status, 409);
+    assert.match(error.message, /Review the correction again/);
+    return true;
+  });
+  t.mock.method(globalThis, "fetch", async () => { throw new TypeError("network down"); });
+  await assert.rejects(correctPunch(punch, preview.proposed_punched_at, "Lag", preview.revision), (error) => {
+    assert.ok(error instanceof AttendanceRequestError);
+    assert.equal(error.code, "network");
+    return true;
+  });
+});
+
+// spec: F73.ac25
+test("the impact panel shows local AM/PM times, the store day and actual and variance changes", () => {
+  const props = { preview, storeName: (id: number | null) => `Store #${id}`, busy: false, onApprove() {} };
+  const markup = renderToStaticMarkup(createElement(CorrectionImpact, props));
+  assert.match(markup, /Before.*10:00 PM EDT/);
+  assert.match(markup, /After.*10:15 PM EDT/);
+  assert.match(markup, /2027-04-05.*Store #3/);
+  assert.match(markup, /Actual.*8h 0m.*7h 45m/);
+  assert.match(markup, /Variance.*0m.*-15m/);
+  assert.match(markup, /<button[^>]*type="button"[^>]*>Approve correction<\/button>/);
+  const busy = renderToStaticMarkup(createElement(CorrectionImpact, { ...props, busy: true }));
+  assert.match(busy, /<button[^>]*disabled=""[^>]*>Approving…<\/button>/);
+
+  const moved = renderToStaticMarkup(createElement(CorrectionImpact, { ...props, preview: {
+    ...preview, date_moved: true, proposed_punched_at: "2027-04-06T00:10:00-04:00",
+    rows: [
+      { business_date: today, location_id: 3, before: projection(370), after: projection(null) },
+      { business_date: "2027-04-06", location_id: 3, before: null,
+        after: { ...projection(350, 0), unscheduled: true } },
+    ],
+  } }));
+  assert.match(moved, /moves this session to another business date/i);
+  assert.match(moved, /2027-04-05.*2027-04-06/);
+  assert.match(moved, /No attendance row/);
+});
+
+// spec: F73.ac25
+test("an invalid preview explains the problem and offers no approval", () => {
+  const markup = renderToStaticMarkup(createElement(CorrectionImpact, {
+    preview: { ...preview, revision: null, validation: {
+      code: "invalid_punch_order", message: "The clock-in would come after the clock-out.",
+    } },
+    storeName: (id: number | null) => `Store #${id}`, busy: false, onApprove() {},
+  }));
+  assert.match(markup, /role="alert"[^>]*>The clock-in would come after the clock-out\./);
+  assert.doesNotMatch(markup, /Approve correction/);
+});
+
+// spec: F73.ac25
+test("a stale approval keeps the typed values and requires a fresh review; a lost response requires a reload", () => {
+  const reviewed = {
+    time: "2027-04-05T22:15:00-04:00", note: "Badge reader lag", preview, busy: true, notice: "", lost: false,
+  };
+  const stale = correctionReducer(reviewed, {
+    type: "approveFailed", error: new AttendanceRequestError("Attendance changed.", 409, "attendance_changed"),
+  });
+  assert.equal(stale.preview, undefined);
+  assert.equal(stale.busy, false);
+  assert.deepEqual([stale.time, stale.note], [reviewed.time, reviewed.note]);
+  assert.match(stale.notice, /review the correction again/i);
+
+  const lost = correctionReducer(reviewed, {
+    type: "approveFailed", error: new AttendanceRequestError("Network error", 0, "network"),
+  });
+  assert.equal(lost.lost, true);
+  assert.equal(lost.preview, undefined);
+  assert.match(lost.notice, /reload attendance/i);
+
+  const edited = correctionReducer({ ...reviewed, busy: false }, { type: "edit", field: "time", value: "x" });
+  assert.equal(edited.preview, undefined);
+  assert.equal(edited.time, "x");
 });
