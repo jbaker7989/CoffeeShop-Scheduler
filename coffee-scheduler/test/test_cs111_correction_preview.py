@@ -113,6 +113,25 @@ class CorrectionImpactTests(unittest.TestCase):
         self.assertIsNone(moved.validation)
         self.assertEqual(moved.rows[0]["after"], projection(480, None, incomplete=True))
 
+    # spec: F73.ac20 — BUG-104: trading an incomplete session for a newly orphaned break is rejected
+    def test_a_legacy_unpaired_break_cannot_be_moved_outside_its_session(self):
+        punches = stream(("clock_in", local(4, 5, 22)), ("break_end", local(4, 5, 23)), ("clock_out", local(4, 6, 6)))
+        impact = correction_impact([OVERNIGHT], punches, ZONE, punches[1].id, local(4, 5, 21, 45))
+        self.assertEqual(impact.validation, "break_outside_session")
+
+    # spec: F73.ac20 — BUG-104: completing one session by breaking another is rejected
+    def test_closing_an_open_session_by_breaking_a_complete_one_is_rejected(self):
+        punches = stream(("clock_in", local(4, 5, 22)), ("clock_out", local(4, 6, 2)), ("clock_in", local(4, 6, 3)))
+        impact = correction_impact([OVERNIGHT], punches, ZONE, punches[1].id, local(4, 6, 6))
+        self.assertEqual(impact.validation, "invalid_punch_order")
+
+    # spec: F73.ac20 — BUG-104: an unrelated existing incomplete session does not block a valid edit
+    def test_an_unrelated_incomplete_session_still_permits_a_valid_edit(self):
+        punches = stream(("clock_in", local(4, 5, 22)), ("break_end", local(4, 5, 23)), ("clock_out", local(4, 6, 6)))
+        impact = correction_impact([OVERNIGHT], punches, ZONE, punches[2].id, local(4, 6, 5, 30))
+        self.assertIsNone(impact.validation)
+        self.assertEqual(impact.rows[0]["after"], projection(480, 450, incomplete=True))
+
     # spec: F73.ac21
     def test_moving_a_session_over_local_midnight_lists_both_business_dates(self):
         punches = stream(("clock_in", local(4, 5, 23, 50)), ("clock_out", local(4, 6, 6)))
@@ -282,6 +301,20 @@ class CorrectionPreviewDatabaseTests(unittest.TestCase):
         self.assertEqual(self.counts(), before)
         row, = self.board_row()
         self.assertEqual(row.actual_minutes, 480)
+
+    # spec: F73.ac20 — BUG-104: preview and approval reject the orphaned break and change nothing
+    def test_an_orphaned_legacy_break_is_rejected_by_preview_and_approval(self):
+        self.conn.execute("RESET ROLE")
+        stray = insert_punch(self.conn, self.tenant, self.shift, "break_end", local(4, 5, 23))
+        preview = self.preview(stray, "2027-04-05T21:45:00-04:00")
+        self.assertEqual((preview["validation"]["code"], preview["revision"]), ("break_outside_session", None))
+        before = self.counts()
+        with self.assertRaises(AttendanceError) as rejected:
+            self.approve(self.request(stray, "2027-04-05T21:45:00-04:00", revision="b" * 64))
+        self.assertEqual((rejected.exception.status, rejected.exception.code), (422, "break_outside_session"))
+        self.assertEqual(self.counts(), before)
+        row, = self.board_row()
+        self.assertEqual((row.actual_minutes, row.incomplete), (480, True))
 
     # spec: F73.ac21
     def test_preview_lists_both_dates_and_offsets_for_a_session_moved_past_midnight(self):
