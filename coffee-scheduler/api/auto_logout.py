@@ -14,6 +14,8 @@ from psycopg.rows import dict_row
 
 from data_access.session import execute_statement
 
+from .attendance import lock_attendance
+
 SHIFT_CAP_HOURS = 8
 MEAL_BREAK_MINUTES = 30
 MEAL_START_HOURS = 4  # unpaid meal begins mid-stint
@@ -30,6 +32,17 @@ _OPEN_STINTS = """
           WHERE x.tenant_id = te.tenant_id AND x.employee_id = te.employee_id
             AND x.kind = 'clock_out' AND x.punched_at >= te.punched_at)
     ORDER BY te.employee_id, te.punched_at
+"""
+
+# Re-read one stint after taking the employee's attendance lock: a clock-out committed after
+# the sweep's scan closes it, and a second clock-out must not be inserted.
+_STILL_OPEN = """
+    SELECT 1 FROM time_entries te
+    WHERE te.tenant_id = public.app_current_tenant() AND te.employee_id = %(employee)s AND te.id = %(id)s
+      AND NOT EXISTS (
+          SELECT 1 FROM time_entries x
+          WHERE x.tenant_id = te.tenant_id AND x.employee_id = te.employee_id
+            AND x.kind = 'clock_out' AND x.punched_at >= te.punched_at)
 """
 
 _INSERT_PUNCH = """
@@ -61,6 +74,11 @@ def evaluate(conn, now: datetime) -> dict:
         employee_id, shift_id, clock_in = stint["employee_id"], stint["shift_id"], stint["punched_at"]
         logout_at = clock_in + timedelta(hours=SHIFT_CAP_HOURS)
         with conn.transaction():
+            # Same lock identity as employee punches and corrections (CS-111), so a reviewed
+            # correction cannot be approved against a stream the sweep is changing.
+            lock_attendance(conn, employee_id)
+            if not _rows(conn, _STILL_OPEN, {"employee": employee_id, "id": stint["id"]}):
+                continue
             if meal:
                 meal_start = clock_in + timedelta(hours=MEAL_START_HOURS)
                 _rows(conn, _INSERT_PUNCH, (employee_id, shift_id, "break_start", meal_start))

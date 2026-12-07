@@ -327,6 +327,9 @@ class CorrectionPreviewDatabaseTests(unittest.TestCase):
     def test_a_schedule_publication_after_review_requires_re_review(self):
         reviewed = self.preview(self.clock_in, "2027-04-05T22:15:00-04:00")["revision"]
         self.conn.execute("RESET ROLE")
+        # Publication supersedes the live week and publishes a revision with a shorter shift.
+        self.conn.execute("UPDATE schedules SET status = 'superseded' WHERE tenant_id = %s AND status = 'published'",
+                          (self.tenant,))
         newer = self.conn.execute("""
             WITH schedule AS (
                 INSERT INTO schedules (tenant_id, location_id, week_start, status, created_at)

@@ -11,13 +11,14 @@ export function BoardDetails({ board, stores = [] }: { board: AttendanceBoard; s
     employee.employee_id, [employee.first_name, employee.last_name].filter(Boolean).join(" "),
   ]));
   const storeNames = new Map(stores.map((item) => [item.location_id, item.store_location]));
+  const storeName = (locationId: number | null) => locationId === null
+    ? "Unassigned"
+    : storeNames.get(locationId) || `Store #${locationId}`;
   return (
     <>
       <p className="text-sm text-[#55605a]">{board.timezone}</p>
       <AttendanceTable rows={board.rows} employee={(id) => employees.get(id) || `Employee #${id}`}
-        store={(locationId) => locationId === null
-          ? "Unassigned"
-          : storeNames.get(locationId) || `Store #${locationId}`}
+        store={storeName}
         loginTime={(row) => {
           const at = firstClockInAt(row.punches);
           return at ? localTime(at, board.timezone) : "—";
@@ -28,7 +29,7 @@ export function BoardDetails({ board, stores = [] }: { board: AttendanceBoard; s
               {punchLabels[punch.kind]} · {localTime(punch.punched_at, board.timezone)}
               {punch.corrected_from && <span> · Corrected</span>}
               {isAutoLogout(punch) && <span className="font-semibold text-[#b45309]"> · Auto Logout</span>}
-              {punch.shift_id && <CorrectionForm punch={punch} />}
+              {punch.shift_id && <CorrectionForm punch={punch} storeName={storeName} />}
             </li>
           ))}
         </ul>}

@@ -49,7 +49,7 @@ from auth.service import (
 from compliance.expiry import UPCOMING_EXPIRY_DAYS
 from otel.boundary import boundary_span, incoming_context, mark_error
 
-from .attendance_request import CorrectionRequest, PunchRequest, UnscheduledApprovalDecision
+from .attendance_request import CorrectionProposal, CorrectionRequest, PunchRequest, UnscheduledApprovalDecision
 from .auth_gateway import ACCESS_COOKIE_NAME, build_auth_service_from_env, extract_access_credential
 from .availability import AvailabilityQuery, AvailabilityReplacement, EmployeeAvailability
 from .callouts import CalloutReceipt, CalloutReport
@@ -595,7 +595,8 @@ def create_app(
         try:
             return call(*args, **kwargs)
         except AttendanceError as exc:
-            raise HTTPException(status_code=exc.status, detail=exc.detail) from None
+            detail = {"code": exc.code, "message": exc.detail} if exc.code else exc.detail
+            raise HTTPException(status_code=exc.status, detail=detail) from None
 
     @app.post("/me/punch")
     def employee_punch(body: PunchRequest, principal: Principal = Depends(employee_principal)) -> dict:
@@ -664,6 +665,13 @@ def create_app(
     @app.get("/attendance/cover-requests")
     def cover_requests(principal: Principal = Depends(schedule_manager)) -> dict:
         return attendance_call(availability_database.fetch_cover_requests, principal.tenant_id)
+
+    @app.post("/attendance/{shift_id}/correct/preview")
+    def preview_punch_correction(
+        shift_id: UUID, body: CorrectionProposal, principal: Principal = Depends(schedule_manager),
+    ) -> dict:
+        # Same owner/manager gate as approval; read-only and never audited (CS-111).
+        return attendance_call(availability_database.preview_correction, principal.tenant_id, shift_id, body)
 
     @app.post("/attendance/{shift_id}/correct")
     def correct_punch(

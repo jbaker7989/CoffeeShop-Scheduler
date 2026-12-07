@@ -352,6 +352,13 @@ class GatewayDatabase:
         with self._publication_session("app_ro", tenant_id) as conn:
             return board(conn, store, day)
 
+    def preview_correction(self, tenant_id, shift_id, body):
+        from .attendance import preview_correction
+
+        # One read-only snapshot, so the projection and its revision describe a single state.
+        with self._publication_session("app_ro", tenant_id, repeatable_read=True) as conn:
+            return preview_correction(conn, shift_id, body)
+
     def correct_punch(self, tenant_id, actor, shift_id, body):
         from .attendance import correct
 

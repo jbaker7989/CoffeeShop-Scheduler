@@ -144,7 +144,7 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
 
     # spec: F73.ac8
     # spec: F73.ac9
-    # spec: F73.ac22
+    # spec: F73.ac22 — approval carries the reviewed revision
     def test_correction_is_append_only_audited_and_reflected_on_overnight_board_and_timesheet(self):
         self.as_role("app_rw")
         raw_in, raw_out = [

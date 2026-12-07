@@ -192,8 +192,8 @@ test("coded conflicts and lost responses are distinguishable to the form", async
 test("the impact panel shows local AM/PM times, the store day and actual and variance changes", () => {
   const props = { preview, storeName: (id: number | null) => `Store #${id}`, busy: false, onApprove() {} };
   const markup = renderToStaticMarkup(createElement(CorrectionImpact, props));
-  assert.match(markup, /Before.*10:00 PM EDT/);
-  assert.match(markup, /After.*10:15 PM EDT/);
+  assert.match(markup, /Before.*10:00\sPM EDT/);
+  assert.match(markup, /After.*10:15\sPM EDT/);
   assert.match(markup, /2027-04-05.*Store #3/);
   assert.match(markup, /Actual.*8h 0m.*7h 45m/);
   assert.match(markup, /Variance.*0m.*-15m/);

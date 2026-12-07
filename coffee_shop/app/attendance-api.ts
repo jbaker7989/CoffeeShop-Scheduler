@@ -67,16 +67,41 @@ export function firstClockInAt(punches: Punch[]): string | null {
   return ins.reduce((earliest, punch) => (earliest.punched_at <= punch.punched_at ? earliest : punch)).punched_at;
 }
 
-async function attendancePost(path: string, payload: object): Promise<Punch> {
-  const response = await fetch(path, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
+// A failed attendance request. `code` is the gateway's stable reason (CS-111), or "network" when
+// no response arrived, so a lost approval can be told apart from a rejected one.
+export class AttendanceRequestError extends Error {
+  readonly status: number;
+  readonly code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = "AttendanceRequestError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function attendancePost<T = Punch>(path: string, payload: object): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new AttendanceRequestError("The server did not respond.", 0, "network");
+  }
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new Error(typeof body?.detail === "string" ? body.detail : body?.detail?.[0]?.msg ?? "Unable to save punch.");
+    const detail = body?.detail;
+    if (typeof detail?.code === "string") {
+      throw new AttendanceRequestError(String(detail.message ?? "Unable to save punch."), response.status, detail.code);
+    }
+    throw new AttendanceRequestError(
+      typeof detail === "string" ? detail : detail?.[0]?.msg ?? "Unable to save punch.", response.status,
+    );
   }
   return response.json();
 }
@@ -125,9 +150,44 @@ export async function decideUnscheduledApproval(id: string, decision: "approve" 
   return response.json();
 }
 
-export function correctPunch(punch: Punch, timestamp: string, note: string) {
-  return attendancePost(`/api/attendance/${encodeURIComponent(punch.shift_id ?? "")}/correct`, {
+export type CorrectionProjection = {
+  scheduled_minutes: number;
+  actual_minutes: number | null;
+  variance_minutes: number | null;
+  incomplete: boolean;
+  unscheduled: boolean;
+};
+export type CorrectionPreview = {
+  punch_id: string;
+  employee_id: number;
+  shift_id: string;
+  kind: PunchKind;
+  timezone: string;
+  original_punched_at: string;
+  proposed_punched_at: string;
+  date_moved: boolean;
+  rows: {
+    business_date: string;
+    location_id: number | null;
+    before: CorrectionProjection | null;
+    after: CorrectionProjection | null;
+  }[];
+  validation: { code: string; message: string } | null;
+  revision: string | null;
+};
+
+const correctionPath = (punch: Punch) => `/api/attendance/${encodeURIComponent(punch.shift_id ?? "")}/correct`;
+
+// Read-only: the server projects the correction with the board calculation and writes nothing.
+export function previewCorrection(punch: Punch, timestamp: string, note: string) {
+  return attendancePost<CorrectionPreview>(`${correctionPath(punch)}/preview`, {
     employee_id: punch.employee_id, punch_id: punch.id, punched_at: timestamp, note,
+  });
+}
+
+export function correctPunch(punch: Punch, timestamp: string, note: string, revision: string) {
+  return attendancePost(correctionPath(punch), {
+    employee_id: punch.employee_id, punch_id: punch.id, punched_at: timestamp, note, revision,
   });
 }
 
