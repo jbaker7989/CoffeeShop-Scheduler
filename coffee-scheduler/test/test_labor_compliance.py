@@ -1,16 +1,30 @@
 """CS-013 / F10 labor-compliance engine tests.
 
 Run: python3 coffee-scheduler/test/test_labor_compliance.py
-Integration cases use DATABASE_URL or the local docker-compose Postgres.
+
+The offline specification cases need no service. The `PostgresIsolation` cases run only against an
+explicitly configured, disposable target (BUG-100) and never fall back to the local Compose ports:
+
+- `DATABASE_URL` — direct PostgreSQL, migrated to head and seeded as CI seeds it. The persistence
+  case seeds generated IDs in one rollback-only transaction, so it commits nothing.
+- `PGBOUNCER_DATABASE_URL`, else `PGBOUNCER_URL` — a disposable PgBouncer in transaction pooling
+  mode in front of that database. Use a quiet pool (ideally `default_pool_size=1`): the case proves
+  backend reuse and fails when the next logical connection lands on a different backend.
+
+A missing or blank variable skips its cases before any connect. A configured target that is
+unreachable, rejects authentication, or has a stale schema fails; never point these cases at a
+shared demo database.
 """
 
 import os
+import re
 import sys
 import unittest
 import uuid
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,9 +55,10 @@ from compliance.engine import (  # noqa: E402
 
 NY = ZoneInfo("America/New_York")
 TENANT = "00000000-0000-0000-0000-000000000001"
-DSN = os.environ.get("DATABASE_URL", "postgresql://coffeeshop:coffeeshop@localhost:5432/coffeeshop")
-PGBOUNCER_CONFIG = os.environ.get("PGBOUNCER_DATABASE_URL") or os.environ.get("PGBOUNCER_URL")
-PGBOUNCER_DSN = PGBOUNCER_CONFIG or "postgresql://coffeeshop:coffeeshop@localhost:6432/coffeeshop"
+# BUG-100: integration targets are explicit and resolved when a case runs, never at import and never
+# from a loopback default, so an absent target skips before any connect.
+DIRECT_TARGET = ("DATABASE_URL",)
+POOLER_TARGET = ("PGBOUNCER_DATABASE_URL", "PGBOUNCER_URL")
 
 
 def rule(**kwargs):
@@ -526,57 +541,134 @@ class LaborComplianceSpecifications(unittest.TestCase):
             ))
 
 
+def explicit_target(names):
+    """The first non-blank variable in `names`; blank counts as unconfigured."""
+    for name in names:
+        value = os.environ.get(name, "")
+        if value.strip():
+            return value
+    return None
+
+
+def require_target(case, names):
+    if explicit_target(names) is None:
+        case.skipTest(f"{' or '.join(names)} not set; BUG-100 needs an explicit disposable target")
+    return names
+
+
+def _redact(text, url):
+    secrets = {url}
+    try:
+        password = urlsplit(url).password
+    except ValueError:
+        password = None
+    if password:
+        secrets |= {password, unquote(password)}
+    secrets |= set(re.findall(r"password\s*=\s*'?([^'\s]+)", url))
+    for secret in sorted(secrets, key=len, reverse=True):
+        text = text.replace(secret, "***")
+    return text
+
+
+def connect(names, **kwargs):
+    """Connect to an explicit target; a failure stays fatal but never echoes the conninfo.
+
+    Callers pass the variable names, not the URL: pytest prints each traceback frame's arguments, so a
+    URL argument would put the password in the failure report.
+    """
+    import psycopg
+
+    url = explicit_target(names)
+    if url is None:
+        raise RuntimeError(f"{' or '.join(names)} is not configured")
+    try:
+        return psycopg.connect(url, **kwargs)
+    except psycopg.Error as exc:
+        raise RuntimeError(
+            f"configured test database is unusable: {type(exc).__name__}: {_redact(str(exc), url)}"
+        ) from None
+
+
+class _RollbackFixture(Exception):
+    """Ends the persistence case's transaction after its assertions, discarding every write."""
+
+
+def seeded_shift(start, **kwargs):
+    """A shift for the seeded employee 1003 with reviewed synthetic supervision for NYC-FPC-COVERAGE."""
+    from compliance.supervision import Interval, Supervision, SupervisorPresence
+
+    item = proposal(role="Shift lead", start_at=start, end_at=start + timedelta(hours=6),
+                    week_start=start.date(), **kwargs)
+    window = Interval(start, start + timedelta(hours=6))
+    supervision = Supervision(item.tenant_id, 5, window, (window,), (SupervisorPresence(1003, window),))
+    return item, supervision
+
+
+def session_state(conn):
+    return conn.execute(
+        "SELECT current_user, current_setting('app.tenant_id', true), pg_backend_pid()"
+    ).fetchone()
+
+
 class PostgresIsolation(unittest.TestCase):
-    # spec: F10.ac11
+    # spec: F10.ac11 / BUG-100.2 — through an explicit transaction-pooling PgBouncer, the next logical
+    # connection reuses the backend and inherits neither role nor tenant after commit or rollback.
     def test_pgbouncer_session_state_clears_after_commit_and_rollback(self):
-        import psycopg
+        target = require_target(self, POOLER_TARGET)
+        # Transaction pooling returns an idle client's backend to the pool, so a second client gets
+        # it while the first is still connected; a session pool cannot hand it over.
+        with connect(target, autocommit=True) as holder:
+            baseline, _, held = session_state(holder)
+            with connect(target, autocommit=True) as probe:
+                self.assertEqual(session_state(probe)[2], held, "pooler is not in transaction pooling mode")
 
-        try:
-            with psycopg.connect(PGBOUNCER_DSN) as first:
-                baseline = first.execute("SELECT current_user").fetchone()[0]
-                first.commit()
-                with first.transaction():
-                    prepare_session(first, TENANT)
-                    self.assertEqual(first.execute("SELECT current_user").fetchone()[0], "app_rw")
-            with psycopg.connect(PGBOUNCER_DSN) as second:
-                who, tenant = second.execute(
-                    "SELECT current_user, current_setting('app.tenant_id', true)"
-                ).fetchone()
-                self.assertEqual(who, baseline)
-                self.assertIn(tenant, (None, ""))
-            with psycopg.connect(PGBOUNCER_DSN) as failed:
-                try:
-                    with failed.transaction():
-                        prepare_session(failed, TENANT)
-                        raise RuntimeError("force rollback")
-                except RuntimeError:
-                    pass
-            with psycopg.connect(PGBOUNCER_DSN) as after_rollback:
-                who, tenant = after_rollback.execute(
-                    "SELECT current_user, current_setting('app.tenant_id', true)"
-                ).fetchone()
-                self.assertEqual(who, baseline)
-                self.assertIn(tenant, (None, ""))
-        except psycopg.OperationalError as exc:
-            if PGBOUNCER_CONFIG:
-                raise
-            self.skipTest(f"Local PgBouncer unavailable: {exc}")
+        with connect(target) as first, first.transaction():
+            prepare_session(first, TENANT)
+            who, tenant, committed = session_state(first)
+            self.assertEqual((who, tenant), ("app_rw", TENANT))
+        with connect(target, autocommit=True) as second:
+            who, tenant, backend = session_state(second)
+        self.assertEqual(backend, committed, "backend not reused; cleanup after commit is unverified")
+        self.assertEqual(who, baseline)
+        self.assertIn(tenant, (None, ""))
 
-    # spec: F10.ac11
-    @unittest.skipUnless(os.environ.get("DATABASE_URL"), "DATABASE_URL required for PostgreSQL integration")
+        with connect(target) as failed:
+            with self.assertRaises(_RollbackFixture), failed.transaction():
+                prepare_session(failed, TENANT)
+                rolled_back = session_state(failed)[2]
+                raise _RollbackFixture
+        with connect(target, autocommit=True) as after_rollback:
+            who, tenant, backend = session_state(after_rollback)
+        self.assertEqual(backend, rolled_back, "backend not reused; cleanup after rollback is unverified")
+        self.assertEqual(who, baseline)
+        self.assertIn(tenant, (None, ""))
+
+    # spec: F10.ac11 / BUG-100.2 — a foreign tenant is denied under real RLS, and the same schema
+    # evaluates the seeded tenant, so a setup failure cannot pass as isolation.
     def test_wrong_tenant_is_not_a_legal_shift(self):
+        target = require_target(self, DIRECT_TARGET)
         start = datetime(2026, 11, 18, 9, 0, tzinfo=NY)
-        item = proposal(start_at=start, end_at=start + timedelta(hours=6), tenant_id=str(uuid.uuid4()))
-        with self.assertRaises(ComplianceUnavailable):
-            evaluate(item, dsn=DSN)
+        known, supervision = seeded_shift(start)
+        foreign = proposal(start_at=start, end_at=start + timedelta(hours=6), tenant_id=str(uuid.uuid4()))
+        with connect(target) as conn:
+            with conn.transaction():
+                prepare_session(conn, TENANT)
+                baseline = evaluate(known, conn=conn, supervision=supervision)
+                self.assertTrue(baseline.results)
+            with conn.transaction():
+                prepare_session(conn, foreign.tenant_id)
+                with self.assertRaisesRegex(ComplianceUnavailable, "not visible"):
+                    evaluate(foreign, conn=conn)
 
-    # spec: F10.ac10
+    # spec: F10.ac10 / BUG-100.4 — persistence writes under scoped app_rw inside one rollback-only
+    # transaction; nothing is committed, so an assertion failure leaves no rows behind.
     def test_persist_writes_rule_eval_log_under_rls(self):
-        import psycopg
+        target = require_target(self, DIRECT_TARGET)
         sid, shid = str(uuid.uuid4()), str(uuid.uuid4())
         start = datetime(2026, 11, 18, 9, 0, tzinfo=NY)
-        try:
-            with psycopg.connect(DSN) as conn:
+        item, supervision = seeded_shift(start, shift_id=shid, schedule_id=sid)
+        with connect(target) as conn:
+            with self.assertRaises(_RollbackFixture), conn.transaction():
                 conn.execute(
                     "INSERT INTO schedules (tenant_id, schedule_id, location_id, week_start, status) VALUES (%s,%s,5,%s,'draft')",
                     (TENANT, sid, start.date()),
@@ -586,25 +678,6 @@ class PostgresIsolation(unittest.TestCase):
                        VALUES (%s,%s,%s,5,%s,%s,'Barista')""",
                     (TENANT, shid, sid, start, start + timedelta(hours=6)),
                 )
-                conn.commit()
-        except Exception as exc:
-            self.skipTest(f"postgres unavailable: {exc}")
-        try:
-            item = proposal(
-                role="Shift lead", start_at=start, end_at=start + timedelta(hours=6),
-                week_start=start.date(), shift_id=shid, schedule_id=sid,
-            )
-            # The verified NYC-FPC-COVERAGE rule needs reviewed planned supervision. Supply a scoped
-            # synthetic in-memory Supervision covering the shift's store-window with one certified
-            # supervisor on duty throughout, exercising the eligible (PASS) evidence path.
-            from compliance.supervision import Interval, Supervision, SupervisorPresence
-            window = Interval(start, start + timedelta(hours=6))
-            supervision = Supervision(TENANT, 5, window, (window,), (SupervisorPresence(1003, window),))
-            evaluation = evaluate(item, persist=True, dsn=DSN, supervision=supervision)
-            self.assertTrue(any(row.rule_id == "NYC-FPC-COVERAGE" and row.result == "PASS" for row in evaluation.results))
-            self.assertFalse(evaluation.claims_legal_accuracy)
-            with psycopg.connect(DSN) as conn:
-                count = conn.execute("SELECT count(*) FROM rule_eval_log WHERE shift_id = %s", (shid,)).fetchone()[0]
                 coverage = [
                     {"rule_id": row[0], "description": row[1], "value": row[2], "basis": row[3]}
                     for row in conn.execute("SELECT rule_id, description, value, basis FROM coverage_rules")
@@ -613,14 +686,21 @@ class PostgresIsolation(unittest.TestCase):
                     rule(rule_id=row[0], enforcement=row[1], jurisdiction=row[2])
                     for row in conn.execute("SELECT rule_id, enforcement, jurisdiction FROM labor_rules")
                 ]
-            self.assertEqual(count, len(evaluation.results))
-            reconcile_coverage(legal, coverage)
-        finally:
-            with psycopg.connect(DSN) as conn:
-                conn.execute("DELETE FROM rule_eval_log WHERE shift_id = %s", (shid,))
-                conn.execute("DELETE FROM shifts WHERE shift_id = %s", (shid,))
-                conn.execute("DELETE FROM schedules WHERE schedule_id = %s", (sid,))
-                conn.commit()
+                prepare_session(conn, TENANT)
+                evaluation = evaluate(item, conn=conn, persist=True, supervision=supervision)
+                logged = conn.execute(
+                    """SELECT rule_id, result FROM rule_eval_log
+                       WHERE tenant_id = %s AND schedule_id = %s AND shift_id = %s""",
+                    (TENANT, sid, shid),
+                ).fetchall()
+                self.assertEqual(
+                    sorted(tuple(row) for row in logged),
+                    sorted((row.rule_id, row.result) for row in evaluation.results),
+                )
+                self.assertIn(("NYC-FPC-COVERAGE", "PASS"), [tuple(row) for row in logged])
+                self.assertFalse(evaluation.claims_legal_accuracy)
+                reconcile_coverage(legal, coverage)
+                raise _RollbackFixture
 
 
 if __name__ == "__main__":
