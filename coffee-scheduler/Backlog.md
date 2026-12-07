@@ -14,6 +14,44 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 
 ---
 
+## UI/UX audit follow-up
+
+Development plan: [CS-111, CS-112 and BUG-100](./docs/plans/CS-111-CS-112-BUG-100-development-plan.md).
+
+### P0 — Protect attendance, sessions, and publication
+
+#### CS-111 — Preview the attendance impact of a punch correction
+
+- **Feature:** [F73](./FEATURES.md#f73-time--attendance-actuals--no-show) · **Priority:** P0 · **Size:** M
+- **Status:** In progress
+- **Developer:** Claude · **Started:** 2026-12-07 · **Duration:** ~3d (est.)
+- **Description:** As a manager, I want to see how a proposed correction affects the work session before I approve it so I can fix a punch without losing valid hours.
+- **Audit evidence:** A rollback-only test changed a 10:00 PM clock-in to 6:15 AM after the 6:00 AM clock-out. The write succeeded and the original day changed from 480 actual minutes to no actual total. [Attendance calculation](./api/attendance.py#L121) · [Correction review](<../coffee_shop/app/(manager)/attendance/correction-form.tsx>)
+- **Dependencies:** CS-075. Coordinate validation and preview support with CS-122.
+- **Detailed specifications:**
+  1. Preview uses the same calculation as the saved attendance board and shows before-and-after punch time, actual minutes, variance, and affected business dates. Reviewing creates no correction or audit row.
+  2. Approval revalidates the currently effective punch and the proposed session ordering. Clock-out before clock-in, reversed breaks, and a stale target receive specific errors and leave recorded totals unchanged.
+  3. A valid overnight correction preserves the tenant-local business-day rules. If a valid edit moves the session to another day, both affected dates are shown before approval.
+  4. An approved correction appends the replacement and audit entry atomically. The refreshed board shows the effective totals and prior punch time.
+- **Verification and edge cases:** Test the 480-minute reproduction, a valid overnight adjustment, equal timestamps, a repeated DST hour, and a competing manager correction.
+
+#### CS-112 — Show approval status alongside recorded unscheduled hours
+
+- **Feature:** [F73](./FEATURES.md#f73-time--attendance-actuals--no-show) · **Priority:** P0 · **Size:** M
+- **Status:** In progress
+- **Developer:** Claude · **Started:** 2026-12-07 · **Duration:** ~3d (est.)
+- **Description:** As a manager reviewing attendance, I want to distinguish time worked from authorization status so I can resolve disputed unscheduled work and reconcile totals.
+- **Audit evidence:** A rollback-only test showed 480 actual minutes while an unscheduled clock-in was pending and again after rejection. The attendance calculation has no approval context. [Attendance calculation](./api/attendance.py#L142) · [Approval decision](./api/db.py#L482)
+- **Dependencies:** CS-075. The attendance and payroll owners must define how each review state is consumed before connecting reviewed totals to exports.
+- **Detailed specifications:**
+  1. The board associates an unscheduled session with its approval and shows Pending, Approved, Disputed, or No approval record beside the recorded minutes. Employee timesheets show the corresponding status for the employee's own entries.
+  2. Approval or rejection changes the review state while preserving the raw punches and recorded minutes. Older punches without approval data display an explicit status.
+  3. Any reviewed total is explicitly labeled and follows the agreed rules for unresolved entries. Existing downstream consumers receive a documented contract for recorded and reviewed values.
+  4. Review updates retain the decision actor and time, and a second conflicting decision is rejected or returns the recorded outcome.
+- **Verification and edge cases:** Test pending and rejected eight-hour sessions, an approved session spanning midnight, a legacy row, and two concurrent decisions.
+
+---
+
 ## P0 — Blockers (nothing downstream runs without these)
 
 ### CS-001 — Validate weather×sales join & record Open-Meteo license
