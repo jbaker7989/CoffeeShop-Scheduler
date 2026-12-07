@@ -2,6 +2,7 @@ import {
   firstClockInAt, isAutoLogout, localTime, punchLabels, type AttendanceBoard,
 } from "../../attendance-api";
 import { AttendanceTable } from "../../attendance-table";
+import { SessionReviews } from "../../session-reviews";
 import { CorrectionForm } from "./correction-form";
 
 type Store = { location_id: number; store_location: string | null };
@@ -23,7 +24,9 @@ export function BoardDetails({ board, stores = [] }: { board: AttendanceBoard; s
           const at = firstClockInAt(row.punches);
           return at ? localTime(at, board.timezone) : "—";
         }}
-        details={(row) => <ul className="space-y-1">
+        details={(row) => <>
+          <SessionReviews row={row} timezone={board.timezone} />
+          <ul className="space-y-1">
           {row.punches.map((punch) => (
             <li key={punch.id}>
               {punchLabels[punch.kind]} · {localTime(punch.punched_at, board.timezone)}
@@ -32,7 +35,8 @@ export function BoardDetails({ board, stores = [] }: { board: AttendanceBoard; s
               {punch.shift_id && <CorrectionForm punch={punch} storeName={storeName} />}
             </li>
           ))}
-        </ul>}
+          </ul>
+        </>}
       />
     </>
   );

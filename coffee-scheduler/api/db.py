@@ -412,20 +412,12 @@ class GatewayDatabase:
                 ORDER BY a.created_at DESC
             """).fetchall()
 
-    def decide_unscheduled_approval(self, tenant_id, approval_id, decision):
-        """Approve or reject one pending request; returns the updated row or None if not pending."""
-        status = "approved" if decision == "approve" else "rejected"
-        with (
-            self._publication_session("app_rw", tenant_id) as conn,
-            conn.cursor(row_factory=dict_row) as cursor,
-        ):
-            rows = execute_statement(cursor, """
-                UPDATE unscheduled_punch_approvals
-                SET status = %s, decided_at = clock_timestamp()
-                WHERE id = %s AND status = 'pending'
-                RETURNING id, status, decided_at
-            """, (status, approval_id)).fetchall()
-        return rows[0] if rows else None
+    def decide_unscheduled_approval(self, tenant_id, actor, approval_id, decision):
+        """Approve or reject one request as ``actor``; replays a repeated decision (CS-112)."""
+        from .attendance import decide_unscheduled
+
+        with self._publication_session("app_rw", tenant_id) as conn:
+            return decide_unscheduled(conn, approval_id, actor, decision)
 
     def evaluate_no_shows(self, tenant_id):
         from .no_show import configured_grace_minutes, evaluate

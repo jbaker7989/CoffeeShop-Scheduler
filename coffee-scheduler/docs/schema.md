@@ -534,6 +534,25 @@ producer row's header and facts to equal the roster, and returns the evidence,
 station and local date it derived. The migration seeds nothing and refuses to drop a recorded roster,
 produced evidence, provenance, or a multi-device duty that the 0050 key cannot hold.
 
+### 4.18 `unscheduled_punch_approvals` decision actor
+
+Migration 0059 created one approval request per unscheduled clock-in: `(tenant_id, id)` primary key, unique
+`(tenant_id, time_entry_id)`, the designated `manager_id`, `status` (`pending`, `approved`, `rejected`),
+`created_at` and `decided_at`. Migration 0063 (CS-112) adds nullable `decided_by`, the tenant user who made the
+decision, with foreign key `unscheduled_punch_approvals_decided_by_fkey` `(tenant_id, decided_by) →
+tenant_users (tenant_id, id)` `ON DELETE NO ACTION ON UPDATE NO ACTION`, and check
+`unscheduled_punch_approvals_actor_decided` (`decided_by` is null while pending). Decisions made before 0063 keep
+`decided_by = NULL`: the designated manager is not evidence of who decided.
+
+`decide_unscheduled_punch_approval(approval, status, actor)` (SECURITY DEFINER, EXECUTE: `app_rw`) is the only
+manager write path. It requires an active owner or manager in the current tenant, locks the row, transitions a
+pending row only, records `status`, `decided_at` and `decided_by` together, and appends an
+`unscheduled_punch.decide` row to `audit_log` in the same transaction. A repeated decision returns the recorded
+row unchanged; an opposite one reports a conflict. `app_rw` has no direct `UPDATE`. `app_employee` may insert only
+`tenant_id`, `employee_id`, `time_entry_id` and `manager_id`, so a request always starts pending. Tenant RLS is
+forced, and employees read only their own requests. Downgrade drops `decided_by` and the function and restores the
+0059 grants; `decided_at` and the append-only audit rows, which name the actor, remain.
+
 ## 5. Decisions — resolved in migration `0001` (CS-047)
 1. **Store shape** — ✅ **split** into `stores` (identity) + `store_hours` (per-day), because ~12 tables FK to a
    store and the flat per-day grid is not unique on `location_id` (§3.3).

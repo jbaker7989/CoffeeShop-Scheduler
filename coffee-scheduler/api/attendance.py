@@ -19,11 +19,13 @@ if TYPE_CHECKING:
 class AttendanceError(Exception):
     """An HTTP-mappable attendance failure. ``code`` is a stable machine-readable reason (CS-111)."""
 
-    def __init__(self, status: int, detail: str, *, code: str | None = None):
+    def __init__(self, status: int, detail: str, *, code: str | None = None, extra: dict | None = None):
         super().__init__(detail)
         self.status = status
         self.detail = detail
         self.code = code
+        # Known scoped state a client needs to reconcile, such as a recorded decision (CS-112).
+        self.extra = extra or {}
 
 
 @dataclass(frozen=True)
@@ -60,6 +62,23 @@ class _Session:
 
 
 @dataclass
+class SessionSummary:
+    """One work session inside a row (CS-112). Row totals stay the sum of complete sessions.
+
+    ``origin`` separates an unlinked clock-in (``unscheduled``, the kind that files an approval
+    request) from a linked punch whose business date has no assignment (``off_schedule_day``).
+    """
+
+    clock_in_id: UUID | None
+    clock_in_at: datetime | None
+    clock_out_at: datetime | None
+    recorded_minutes: float | None
+    incomplete: bool
+    origin: str
+    review: dict | None = None
+
+
+@dataclass
 class Variance:
     employee_id: int
     day: date
@@ -73,6 +92,7 @@ class Variance:
     incomplete: bool = False
     unscheduled: bool = False
     punches: list[Punch] = field(default_factory=list)
+    sessions: list[SessionSummary] = field(default_factory=list)
 
 
 def _utc(value: datetime) -> datetime:
@@ -156,9 +176,15 @@ def calculate_variance(
             row.unscheduled |= shift is None
             row.incomplete |= session.incomplete
             row.punches.extend(session.punches)
-            if session.clock_in is None or session.clock_out is None:
+            opening = next((p for p in session.punches if p.kind == "clock_in"), None)
+            worked = None if session.clock_in is None or session.clock_out is None else (
+                session.clock_out - session.clock_in - session.break_time).total_seconds() / 60
+            row.sessions.append(SessionSummary(
+                opening.id if opening else None, session.clock_in, session.clock_out, worked, session.incomplete,
+                "scheduled" if shift else "unscheduled" if shift_id is None else "off_schedule_day",
+            ))
+            if worked is None:
                 continue
-            worked = (session.clock_out - session.clock_in - session.break_time).total_seconds() / 60
             row.actual_minutes = (row.actual_minutes or 0) + worked
             if shift is not None:
                 row.late_minutes += max(0, _minutes(shift.start_at, session.clock_in))
@@ -169,9 +195,32 @@ def calculate_variance(
         if row.actual_minutes is not None:
             row.variance_minutes = row.actual_minutes - row.scheduled_minutes
         row.punches.sort(key=lambda p: (_utc(p.punched_at), p.id))
+        row.sessions.sort(key=lambda s: (s.clock_in_at or s.clock_out_at or _CAPTURED_LAST, str(s.clock_in_id)))
     return sorted(rows.values(), key=lambda row: (
         row.day, row.location_id is None, row.location_id or 0, row.employee_id,
     ))
+
+
+def _review_view(record: dict | None, include_actor: bool) -> dict:
+    status = record["status"] if record else "none"
+    decided_at = record["decided_at"] if record else None
+    if not include_actor:
+        return {"status": status, "decided_at": decided_at}
+    return {"status": status, "approval_id": record["id"] if record else None, "decided_at": decided_at,
+            "decided_by": record["decided_by"] if record else None}
+
+
+def apply_session_reviews(rows: Iterable[Variance], reviews: dict, *, include_actor: bool) -> list[Variance]:
+    """Attach each unscheduled session's own approval, looked up by its exact clock-in ID.
+
+    ``reviews`` must already be scoped to the row's tenant and employee. A session with no record
+    reports ``none``; the designated manager is never shown as the decider. Recorded minutes and
+    row totals are untouched: a review label does not change recorded time.
+    """
+    return [replace(row, sessions=[
+        replace(s, review=_review_view(reviews.get(s.clock_in_id), include_actor)) if s.origin == "unscheduled" else s
+        for s in row.sessions
+    ]) for row in rows]
 
 
 CORRECTION_MESSAGES = {
@@ -542,6 +591,48 @@ def _replayed_correction(conn, target: dict, body: CorrectionRequest) -> dict:
                                "current punch.", code="attendance_changed")
 
 
+def _with_reviews(conn, rows: list[Variance], *, include_actor: bool) -> list[Variance]:
+    keys = [(row.employee_id, s.clock_in_id) for row in rows for s in row.sessions
+            if s.origin == "unscheduled" and s.clock_in_id is not None]
+    found = _query(conn, """
+        SELECT a.id, a.time_entry_id, a.status, a.decided_at, a.decided_by
+        FROM unscheduled_punch_approvals a
+        JOIN unnest(%s::integer[], %s::uuid[]) AS k(employee_id, time_entry_id)
+          ON (a.employee_id, a.time_entry_id) = (k.employee_id, k.time_entry_id)
+        WHERE a.tenant_id = public.app_current_tenant()
+    """, ([k[0] for k in keys], [k[1] for k in keys])) if keys else []
+    return apply_session_reviews(rows, {r["time_entry_id"]: r for r in found}, include_actor=include_actor)
+
+
+_DECISION_LABELS = {"approved": "approved", "rejected": "disputed"}
+
+
+def decide_unscheduled(conn, approval_id: UUID, actor: str, decision: str) -> dict:
+    """Record a manager decision once, with its actor and an audit row, through the 0063 definer."""
+    from psycopg.errors import InsufficientPrivilege
+
+    status = {"approve": "approved", "reject": "rejected"}[decision]
+    try:
+        with conn.transaction():
+            rows = _query(conn, """
+                SELECT id, status, decided_at, decided_by, outcome
+                FROM public.decide_unscheduled_punch_approval(%s, %s, %s)
+            """, (approval_id, status, actor))
+    except InsufficientPrivilege:
+        raise AttendanceError(403, "Approval is unavailable for this account.") from None
+    if not rows:
+        raise AttendanceError(404, "Approval request not found.")
+    row = rows[0]
+    outcome = row.pop("outcome")
+    if outcome == "conflict":
+        raise AttendanceError(
+            409, f"This request was already {_DECISION_LABELS[row['status']]}. Refresh to see the recorded decision.",
+            code="decision_conflict", extra={"decision": {key: row[key] for key in ("status", "decided_at",
+                                                                                    "decided_by")}},
+        )
+    return row | {"replayed": outcome == "replayed"}
+
+
 PUBLISHED_ASSIGNMENTS = """
     SELECT a.tenant_id, sh.shift_id, a.employee_id, sh.location_id, sh.start_at, sh.end_at
     FROM shift_assignments a
@@ -664,10 +755,9 @@ def timesheet(conn, employee_id: int, week: date | None, *, clock: bool = False)
                 key=lambda s: (_utc(s.start_at), s.shift_id),
             ),
         }
-    return {
-        "timezone": zone.key, "today": today, "week": week,
-        "rows": [row for row in calculate_variance(shifts, punches, zone) if start <= row.day < end],
-    }
+    rows = [row for row in calculate_variance(shifts, punches, zone) if start <= row.day < end]
+    return {"timezone": zone.key, "today": today, "week": week,
+            "rows": _with_reviews(conn, rows, include_actor=False)}
 
 
 def board(conn, store: int | None, day: date | None) -> dict:
@@ -680,4 +770,5 @@ def board(conn, store: int | None, day: date | None) -> dict:
         SELECT employee_id, first_name, last_name FROM employees
         WHERE tenant_id = public.app_current_tenant() AND employee_id = ANY(%s::integer[])
     """, ([row.employee_id for row in rows],))
-    return {"day": day, "timezone": zone.key, "rows": rows, "employees": names}
+    return {"day": day, "timezone": zone.key, "rows": _with_reviews(conn, rows, include_actor=True),
+            "employees": names}

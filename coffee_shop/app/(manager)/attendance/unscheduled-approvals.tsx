@@ -2,7 +2,9 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { type UnscheduledApproval, decideUnscheduledApproval, localTime } from "../../attendance-api";
+import {
+  AttendanceRequestError, type UnscheduledApproval, decideUnscheduledApproval, localTime,
+} from "../../attendance-api";
 
 export function UnscheduledApprovals({ initial, timezone }: {
   initial: UnscheduledApproval[];
@@ -18,8 +20,18 @@ export function UnscheduledApprovals({ initial, timezone }: {
     try {
       await decideUnscheduledApproval(id, decision);
       router.refresh();
-    } catch {
-      setError("Unable to update the approval. Try again.");
+    } catch (cause) {
+      const code = cause instanceof AttendanceRequestError ? cause.code : undefined;
+      const status = cause instanceof AttendanceRequestError ? cause.status : 0;
+      if (code === "decision_conflict" || code === "network" || status >= 500) {
+        // Reconcile with what the server recorded; the queue item stays until a refresh drops it.
+        setError(code === "decision_conflict" && cause instanceof Error
+          ? cause.message
+          : "We could not confirm the decision. Showing the recorded status.");
+        router.refresh();
+      } else {
+        setError("Unable to update the approval. Try again.");
+      }
     } finally {
       setPending(undefined);
     }

@@ -17,7 +17,7 @@ export function AttendanceTable({ rows, employee, store, loginTime, details }: {
         <thead>
           <tr>
             {employee && <th className={cell} scope="col">Employee</th>}
-            {["Date", "Store", "Clock in", "Scheduled", "Actual", "Variance", "Late", "Early leave", "Overtime", "Punches"].map(
+            {["Date", "Store", "Clock in", "Scheduled", "Recorded time", "Variance", "Late", "Early leave", "Overtime", "Punches"].map(
               (label) => <th className={cell} key={label} scope="col">{label}</th>,
             )}
           </tr>

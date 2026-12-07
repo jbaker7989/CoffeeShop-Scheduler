@@ -595,7 +595,7 @@ def create_app(
         try:
             return call(*args, **kwargs)
         except AttendanceError as exc:
-            detail = {"code": exc.code, "message": exc.detail} if exc.code else exc.detail
+            detail = {"code": exc.code, "message": exc.detail, **exc.extra} if exc.code else exc.detail
             raise HTTPException(status_code=exc.status, detail=detail) from None
 
     @app.post("/me/punch")
@@ -635,11 +635,9 @@ def create_app(
         approval_id: UUID, body: UnscheduledApprovalDecision,
         principal: Principal = Depends(schedule_manager),
     ) -> dict:
-        decided = availability_database.decide_unscheduled_approval(
-            principal.tenant_id, approval_id, body.decision)
-        if decided is None:
-            raise HTTPException(status_code=404, detail="Approval request not found or already decided.")
-        return decided
+        # The authenticated principal is the recorded actor (CS-112); request input cannot name one.
+        return attendance_call(availability_database.decide_unscheduled_approval,
+                               principal.tenant_id, principal.user_id, approval_id, body.decision)
 
     @app.post("/attendance/evaluate-no-shows")
     def evaluate_no_shows(principal: Principal = Depends(schedule_manager)) -> dict:

@@ -1341,6 +1341,17 @@
         "_reset_select_only|DB|op.execute|fca8bb91461ae2f86859": 1,
         "_reset_no_direct_access|DB|op.execute|9827bc846acd1de3e57d": 1
       }
+    },
+    "db/migrations/versions/0063_cs112_unscheduled_decision_actor.py": {
+      "owner": "Time & Attendance",
+      "reason": "Alembic adds the CS-112 decided_by actor, the audited decide_unscheduled_punch_approval transition, and the narrowed approval grants that managers and employees use.",
+      "sites": {
+        "upgrade|DB|op.execute|ffed8ceb770a46668c27": 1,
+        "upgrade|DB|op.execute|3aad86dfaa5936ea10c1": 1,
+        "upgrade|DB|op.execute|3b248696c4f8a3717fca": 1,
+        "upgrade|DB|op.execute|1744a8e9fb20de44944d": 1,
+        "downgrade|DB|op.execute|255bcd7669bb8d418f98": 1
+      }
     }
   }
 }

@@ -18,6 +18,20 @@ export type Punch = {
 };
 // A system-sourced punch is one the 8-hour auto-logout sweep created.
 export const isAutoLogout = (punch: Pick<Punch, "source">) => punch.source === "system";
+export type ReviewStatus = "pending" | "approved" | "rejected" | "none";
+// Review labels only: neither Approved nor Disputed says whether time is payable (CS-112).
+export const reviewLabels: Record<ReviewStatus, string> = {
+  pending: "Pending review", approved: "Approved", rejected: "Disputed", none: "No approval record",
+};
+export type AttendanceSession = {
+  clock_in_id: string | null;
+  clock_in_at: string | null;
+  clock_out_at: string | null;
+  recorded_minutes: number | null;
+  incomplete: boolean;
+  origin: "scheduled" | "unscheduled" | "off_schedule_day";
+  review: { status: ReviewStatus; decided_at: string | null; decided_by?: string | null } | null;
+};
 export type Variance = {
   employee_id: number;
   day: string;
@@ -31,6 +45,7 @@ export type Variance = {
   incomplete: boolean;
   unscheduled: boolean;
   punches: Punch[];
+  sessions?: AttendanceSession[];
 };
 export type Timesheet = { today: string; week: string; timezone: string; rows: Variance[] };
 export type ClockData = Pick<Timesheet, "today" | "timezone"> & {
@@ -141,13 +156,12 @@ export async function fetchUnscheduledApprovals(): Promise<UnscheduledApproval[]
   return Array.isArray(body.approvals) ? body.approvals : [];
 }
 
-export async function decideUnscheduledApproval(id: string, decision: "approve" | "reject") {
-  const response = await fetch(`/api/attendance/unscheduled-approvals/${encodeURIComponent(id)}/decide`, {
-    method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ decision }),
-  });
-  if (!response.ok) throw new Error("Unable to update the approval.");
-  return response.json();
+// Rejects with a coded AttendanceRequestError: "decision_conflict" carries the recorded decision's
+// message, and "network" means the decision may or may not have been recorded.
+export function decideUnscheduledApproval(id: string, decision: "approve" | "reject") {
+  return attendancePost<{ id: string; status: string; decided_at: string; replayed: boolean }>(
+    `/api/attendance/unscheduled-approvals/${encodeURIComponent(id)}/decide`, { decision },
+  );
 }
 
 export type CorrectionProjection = {

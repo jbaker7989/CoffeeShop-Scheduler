@@ -109,6 +109,7 @@ def seed(conn):
 
 def unscheduled_session(conn, tenant, employee, start, end, manager, *, approval=True):
     """Record an unlinked session as raw device punches plus the employee's pending approval."""
+    conn.execute("RESET ROLE")
     clock_in = conn.execute("""
         INSERT INTO time_entries (tenant_id, employee_id, kind, punched_at, source)
         VALUES (%s, %s, 'clock_in', %s, 'device') RETURNING id
@@ -271,8 +272,8 @@ class SessionReviewDatabaseTests(unittest.TestCase):
         self.assertEqual(forbidden.exception.status, 403)
         self.conn.execute("RESET ROLE")
         staff = self.conn.execute("""
-            INSERT INTO tenant_users (tenant_id, email, password_hash, role)
-            VALUES (%s, 'staff@example.test', 'fixture-only', 'staff') RETURNING id
+            INSERT INTO tenant_users (tenant_id, email, password_hash, role, employee_id)
+            VALUES (%s, 'staff@example.test', 'fixture-only', 'staff', 11) RETURNING id
         """, (self.tenant,)).fetchone()[0]
         with self.assertRaises(AttendanceError) as staff_denied:
             self.decide(approval, "approve", actor=staff)
@@ -341,10 +342,10 @@ class DecisionMigrationTests(unittest.TestCase):
                             (current, actor))
 
                 migration.downgrade()
-                states = dict(raw.execute("""
-                    SELECT id, (status, decided_at IS NOT NULL) FROM unscheduled_punch_approvals
+                states = {row[0]: row[1:] for row in raw.execute("""
+                    SELECT id, status, decided_at IS NOT NULL FROM unscheduled_punch_approvals
                     WHERE tenant_id = %s
-                """, (tenant,)).fetchall())
+                """, (tenant,)).fetchall()}
                 self.assertEqual(states, {pending: ("pending", False), legacy: ("rejected", True),
                                           current: ("approved", True)})
                 self.assertEqual(raw.execute("""
@@ -372,7 +373,8 @@ class DecisionMigrationTests(unittest.TestCase):
                            has_column_privilege('app_employee', oid, 'status', 'INSERT'),
                            has_column_privilege('app_employee', oid, 'time_entry_id', 'INSERT'),
                            (SELECT confdeltype FROM pg_constraint
-                            WHERE conrelid = oid AND conname = 'unscheduled_punch_approvals_decided_by_fkey')
+                            WHERE conrelid = 'public.unscheduled_punch_approvals'::regclass
+                              AND conname = 'unscheduled_punch_approvals_decided_by_fkey')
                     FROM pg_class WHERE oid = 'public.unscheduled_punch_approvals'::regclass
                 """).fetchone()
                 self.assertEqual(security, (True, True, False, False, True, "a"))
