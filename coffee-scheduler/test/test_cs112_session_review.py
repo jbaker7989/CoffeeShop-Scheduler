@@ -84,6 +84,20 @@ class SessionProjectionTests(unittest.TestCase):
         employee, = apply_session_reviews([row], reviews, include_actor=False)
         self.assertEqual(employee.sessions[1].review, {"status": "rejected", "decided_at": decided})
 
+    # spec: F73.ac28 — BUG-107: an open break makes the session's own minutes unavailable
+    def test_an_unclosed_break_nulls_session_minutes_but_keeps_the_row_aggregate(self):
+        row, = calculate_variance([], [
+            punch(1, "clock_in", local(4, 5, 8)), punch(2, "break_start", local(4, 5, 10)),
+            punch(3, "clock_out", local(4, 5, 16)),
+            punch(4, "clock_in", local(4, 5, 17)), punch(5, "clock_out", local(4, 5, 19)),
+        ], ZONE)
+        reviews = {UUID(int=4): {"id": uuid4(), "status": "approved", "decided_at": None, "decided_by": None}}
+        for include_actor in (True, False):
+            view, = apply_session_reviews([row], reviews, include_actor=include_actor)
+            self.assertEqual([(s.recorded_minutes, s.incomplete, s.review["status"]) for s in view.sessions],
+                             [(None, True, "none"), (120, False, "approved")])
+            self.assertEqual((view.actual_minutes, view.incomplete), (600, True))
+
     # spec: F73.ac27
     def test_only_unlinked_sessions_carry_a_review(self):
         rows = calculate_variance([ScheduledShift(SHIFT, 11, 1, local(4, 5, 9), local(4, 5, 13))], [
@@ -236,6 +250,19 @@ class SessionReviewDatabaseTests(unittest.TestCase):
         own, = self.timesheet_rows(12)
         for session in own.sessions:
             self.assertEqual(set(session.review), {"status", "decided_at"})
+
+    # spec: F73.ac28 — BUG-107: both projections null an incomplete session's minutes
+    def test_an_unclosed_break_is_incomplete_in_both_projections(self):
+        clock_in, _ = unscheduled_session(self.conn, self.tenant, 12, local(4, 5, 8), local(4, 5, 16), self.actor)
+        self.conn.execute("""
+            INSERT INTO time_entries (tenant_id, employee_id, kind, punched_at, source)
+            VALUES (%s, 12, 'break_start', %s, 'device')
+        """, (self.tenant, local(4, 5, 10)))
+        for row in (self.board_rows(employee=12)[0], self.timesheet_rows(12)[0]):
+            session, = row.sessions
+            self.assertEqual((session.clock_in_id, session.recorded_minutes, session.incomplete), (clock_in, None, True))
+            self.assertEqual(session.review["status"], "pending")
+            self.assertEqual((row.actual_minutes, row.incomplete), (480, True))
 
     # spec: F73.ac29
     def test_a_decision_records_actor_time_and_one_audit_row_and_retries_are_idempotent(self):

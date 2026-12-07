@@ -3313,3 +3313,9 @@ closing regression evidence.
 - **Feature:** Test isolation · **Priority:** P2 · **Status:** Open · **Found:** BUG-100 development on `bc1f2fd`
 - **Observed:** The CS-031 test reached the shared PgBouncer listener when its gateway target was absent. Other test modules, including scheduler inputs, forecast contracts and tenant stamping, contain implicit localhost PostgreSQL targets. Some perform connection checks during import.
 - **Acceptance criteria:** Inventory affected test entry points, including collection. With the relevant variables absent or blank, they make zero database connections and gate database cases explicitly. Configured disposable targets still run the cases, and setup failures remain visible. Verify with isolated listening and closed ports.
+
+### BUG-107 — An incomplete break shows a full duration for an unscheduled session
+
+- **Feature:** F73, CS-112 · **Priority:** P0 · **Status:** Open · **Found:** Independent PostgreSQL validation of `9603b5f`
+- **Observed:** For an 08:00 clock-in, a 10:00 break-start and a 16:00 clock-out with no break-end, the manager board and employee timesheet both flag the session as incomplete yet report 480 minutes for that session.
+- **Acceptance criteria:** Both views return `null` for the incomplete session’s `recorded_minutes` and show its incomplete state. The existing aggregate row still returns 480 minutes for this fixture. Complete sessions keep their calculated durations and review labels.
