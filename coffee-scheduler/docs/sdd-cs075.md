@@ -67,6 +67,8 @@ publication, altered proposal, missing revision, foreign tenant, inactive actor,
 lost response. Separate-connection races exercise lock waiting and post-lock reads. Sweep selection
 must respect effective replacements (overlaps BUG-102); multi-shift sweep closure remains BUG-108.
 No-show detection continues to use immutable clock-in evidence; corrections cannot remove that evidence.
+Direct approval callers must use a fresh read-committed transaction; repeatable-read/serializable
+transactions receive `review_required` because an advisory lock cannot refresh an existing snapshot.
 
 Cross-references: CS-075, CS-111, BUG-102, BUG-108, time_entries, audit_log, published assignments,
 schedule publication's tenant-week protocol, manager CorrectionForm.

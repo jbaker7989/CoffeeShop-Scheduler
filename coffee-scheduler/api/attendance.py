@@ -475,6 +475,12 @@ def correct(conn, shift_id: UUID, actor: str, body: CorrectionRequest) -> dict:
     try:
         with conn.transaction():
             _manager(conn, actor)
+            isolation = _query(conn, "SELECT current_setting('transaction_isolation') AS isolation")[0]["isolation"]
+            if isolation != "read committed":
+                raise AttendanceError(409, {
+                    "code": "review_required",
+                    "message": "Approve in a fresh read-committed transaction so attendance can be re-read after locking. Review again.",
+                })
             lock_attendance(conn, body.employee_id)
             # Prevent a timezone update from changing business-day ownership mid-write.
             _query(conn, "SELECT public.lock_attendance_timezone()")
