@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { formatHoursMinutes, type Variance } from "./attendance-api";
+import { formatHoursMinutes, localTime, type SessionReview, type Variance } from "./attendance-api";
 
 const cell = "whitespace-nowrap px-3 py-2 text-left";
 
@@ -17,7 +17,7 @@ export function AttendanceTable({ rows, employee, store, loginTime, details }: {
         <thead>
           <tr>
             {employee && <th className={cell} scope="col">Employee</th>}
-            {["Date", "Store", "Clock in", "Scheduled", "Actual", "Variance", "Late", "Early leave", "Overtime", "Punches"].map(
+            {["Date", "Store", "Clock in", "Scheduled", "Recorded time", "Variance", "Late", "Early leave", "Overtime", "Punches"].map(
               (label) => <th className={cell} key={label} scope="col">{label}</th>,
             )}
           </tr>
@@ -46,4 +46,26 @@ export function AttendanceTable({ rows, employee, store, loginTime, details }: {
       </table>
     </div>
   );
+}
+
+export function SessionReviews({ sessions = [], timezone, manager = false }: {
+  sessions?: SessionReview[];
+  timezone: string;
+  manager?: boolean;
+}) {
+  if (!sessions.length) return null;
+  return <ul className="space-y-1" aria-label="Unscheduled session reviews">
+    {sessions.map((session, index) => <li key={session.clock_in_id ?? `incomplete-${index}`}
+      data-clock-in-id={session.clock_in_id ?? undefined}>
+      {session.clock_in ? localTime(session.clock_in, timezone) : "Missing clock-in"}
+      {" · "}{session.review_label}{" · "}
+      {session.recorded_minutes === null ? "Incomplete — recorded time unavailable" : formatHoursMinutes(session.recorded_minutes)}
+      {session.incomplete && session.recorded_minutes !== null && " · Incomplete punches"}
+      {session.review_origin === "business_date_mismatch" && " · Business date mismatch"}
+      {manager && session.decided_at && <span>
+        {" · Decided "}{localTime(session.decided_at, timezone)}
+        {session.decided_by ? ` by ${session.decided_by}` : " · Decision actor unavailable"}
+      </span>}
+    </li>)}
+  </ul>;
 }

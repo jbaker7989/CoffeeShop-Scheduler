@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
-import { attendancePath, correctPunch, recordPunch, timesheetPath } from "../app/attendance-api.ts";
+import { attendancePath, correctPunch, decideUnscheduledApproval, recordPunch, timesheetPath } from "../app/attendance-api.ts";
 
 const app = new URL("../app/", import.meta.url).href;
 registerHooks({
@@ -135,4 +135,64 @@ test("manager cover list shows who needs cover and why another request was resol
   }));
   assert.match(markup, /Avery Test.*Store #3.*Apr 5.*10:00.*PM EDT.*Cover needed/);
   assert.match(markup, /Morgan Test.*Resolved.*Late clock-in/);
+});
+
+// spec: F73.ac30
+// spec: F73.ac31
+// spec: F73.ac32
+test("manager and employee render two session review labels within one aggregate row", () => {
+  const sessions = [
+    { clock_in_id: "in-a", clock_in: "2027-04-05T12:00:00Z", clock_out: "2027-04-05T20:00:00Z",
+      recorded_minutes: 480, incomplete: false, approval_status: "pending" as const,
+      review_label: "Pending review", review_origin: "unlinked" as const },
+    { clock_in_id: "in-b", clock_in: "2027-04-06T02:00:00Z", clock_out: null,
+      recorded_minutes: null, incomplete: true, approval_status: "rejected" as const,
+      review_label: "Disputed", review_origin: "unlinked" as const },
+  ];
+  const reviewed = { ...row, unscheduled: true, actual_minutes: 480, sessions };
+  const timesheet = { ...clock, rows: [reviewed] };
+  for (const markup of [
+    renderToStaticMarkup(createElement(TimesheetDetails, { timesheet })),
+    renderToStaticMarkup(createElement(BoardDetails, { board: { day: today, timezone, rows: [reviewed], employees: [] } })),
+  ]) {
+    assert.match(markup, /Recorded time/);
+    assert.match(markup, /8:00.*AM EDT.*Pending review.*8h 0m/);
+    assert.match(markup, /10:00.*PM EDT.*Disputed.*Incomplete/);
+    assert.match(markup, /data-clock-in-id="in-a"/);
+    assert.match(markup, /data-clock-in-id="in-b"/);
+  }
+});
+
+// spec: F73.ac32
+test("legacy sessions show explicit missing approval without inventing a manager decision", () => {
+  const legacy = { ...row, unscheduled: true, sessions: [{
+    clock_in_id: "legacy", clock_in: punch.punched_at, clock_out: null, recorded_minutes: null,
+    incomplete: true, approval_status: "no_record" as const, review_label: "No approval record",
+    review_origin: "business_date_mismatch" as const,
+  }] };
+  const markup = renderToStaticMarkup(createElement(TimesheetDetails, { timesheet: { ...clock, rows: [legacy] } }));
+  assert.match(markup, /No approval record/);
+  assert.match(markup, /Business date mismatch/);
+});
+
+// spec: F73.ac33
+test("lost response retries the same decision and scoped conflicts reconcile the recorded result", async (t) => {
+  const recorded = { id: "request-a", status: "approved", decided_by: "actor-a", decided_at: punch.punched_at };
+  let calls = 0;
+  const request = t.mock.method(globalThis, "fetch", async () => {
+    if (++calls === 1) throw new TypeError("Network response lost");
+    return Response.json(recorded);
+  });
+  assert.deepEqual(await decideUnscheduledApproval("request-a", "approve"), recorded);
+  assert.equal(request.mock.calls.length, 2);
+  assert.deepEqual(request.mock.calls[0].arguments, request.mock.calls[1].arguments);
+  calls = 0;
+  request.mock.mockImplementation(async () => ++calls === 1
+    ? Response.json({}, { status: 504 }) : Response.json(recorded));
+  assert.deepEqual(await decideUnscheduledApproval("request-a", "approve"), recorded);
+  assert.equal(calls, 2);
+  request.mock.mockImplementation(async () => Response.json({ detail: { approval: recorded } }, { status: 409 }));
+  assert.deepEqual(await decideUnscheduledApproval("request-a", "reject"), recorded);
+  request.mock.mockImplementation(async () => Response.json({}, { status: 500 }));
+  await assert.rejects(decideUnscheduledApproval("request-a", "approve"));
 });

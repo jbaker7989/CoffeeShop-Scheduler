@@ -29,7 +29,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from opentelemetry.trace import SpanKind
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from starlette.datastructures import Headers
 
 from agents.explanation.grounding import ShiftNotFound
@@ -634,10 +634,17 @@ def create_app(
         approval_id: UUID, body: UnscheduledApprovalDecision,
         principal: Principal = Depends(schedule_manager),
     ) -> dict:
-        decided = availability_database.decide_unscheduled_approval(
-            principal.tenant_id, approval_id, body.decision)
+        decided = attendance_call(
+            availability_database.decide_unscheduled_approval,
+            principal.tenant_id, approval_id, body.decision, principal.user_id)
         if decided is None:
-            raise HTTPException(status_code=404, detail="Approval request not found or already decided.")
+            raise HTTPException(status_code=404, detail="Approval request not found.")
+        expected = "approved" if body.decision == "approve" else "rejected"
+        if decided["status"] != expected:
+            raise HTTPException(status_code=409, detail={
+                "message": "This request already has a recorded decision.",
+                "approval": TypeAdapter(dict).dump_python(decided, mode="json"),
+            })
         return decided
 
     @app.post("/attendance/evaluate-no-shows")

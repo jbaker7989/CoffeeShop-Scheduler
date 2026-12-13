@@ -534,6 +534,42 @@ producer row's header and facts to equal the roster, and returns the evidence,
 station and local date it derived. The migration seeds nothing and refuses to drop a recorded roster,
 produced evidence, provenance, or a multi-device duty that the 0050 key cannot hold.
 
+### 4.18 `unscheduled_punch_approvals`
+
+Migration 0059 records one review request per unlinked clock-in. PK `(tenant_id, id)`;
+unique `(tenant_id, time_entry_id)`. Columns: `tenant_id UUID`, `id UUID` generated,
+`employee_id INT`, `time_entry_id UUID`, `manager_id UUID`, `status TEXT` default pending
+(pending/approved/rejected), `created_at TIMESTAMPTZ` default clock timestamp,
+`decided_at TIMESTAMPTZ NULL`, and (0062) `decided_by UUID NULL DEFAULT NULL`.
+Pending is equivalent to a null decided_at. The designated manager_id is routing metadata,
+never evidence of who decided. Nullable decided_by preserves unknown actors for historic decisions.
+
+Constraint `unscheduled_approvals_decided_by_fk`: `(tenant_id, decided_by)` references
+`tenant_users(tenant_id, id) ON DELETE RESTRICT`; no cascade or actor backfill. Existing employee
+and designated-manager composite FKs remain unchanged. No new index or table is required.
+Session projection joins `(tenant_id, employee_id, time_entry_id)` to the exact effective
+clock-in; linked work on a mismatched business date has no unlinked approval record.
+
+RLS is enabled and forced. Employees SELECT only their own requests and can INSERT only
+`tenant_id, id, employee_id, time_entry_id, manager_id`; all decision fields use defaults.
+Managers retain tenant-scoped SELECT. Migration 0062 revokes direct app_rw UPDATE and grants
+only EXECUTE on `decide_unscheduled_approval(uuid,text,uuid)` to app_rw, revoking PUBLIC execution.
+The SECURITY DEFINER primitive fixes search_path to pg_catalog, checks the active actor's
+tenant and owner/manager role, locks the scoped request, and transitions pending once. It writes
+decided_by and decided_at together with an append-only audit_log entry in the same transaction.
+Retries return the stored row; the gateway returns a scoped 409 with that row for opposite decisions.
+Unknown and foreign IDs have the same not-found response. Audit failure rolls back the transition.
+
+Deploy order 0062: pause decision writes during the schema/gateway cutover, upgrade schema,
+then deploy the actor-aware gateway and resume writes. Old readers and pending-request producers
+remain compatible and never supply decided_by; the retired direct-UPDATE decision writer must
+be replaced before decision traffic resumes. Rollback deploys the old writer before downgrade.
+Downgrade snapshots all decided rows into append-only audit_log using
+`unscheduled_approval.rollback_snapshot` before removing decided_by. It preserves status,
+decided_at, punch rows and all existing audit evidence. Re-upgrade leaves the actor column null
+for historic rows; retained audit contains any known actor without inventing an identity.
+Approval and Disputed labels never change recorded minutes or determine payability.
+
 ## 5. Decisions — resolved in migration `0001` (CS-047)
 1. **Store shape** — ✅ **split** into `stores` (identity) + `store_hours` (per-day), because ~12 tables FK to a
    store and the flat per-day grid is not unique on `location_id` (§3.3).
