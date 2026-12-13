@@ -1,7 +1,7 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { cache } from "react";
-import { redirectForArea, type ProtectedArea } from "./auth-route";
+import { loginRedirectForPath, redirectForArea, type ProtectedArea } from "./auth-route";
 
 type Session = {
   tenant_id: string;
@@ -27,12 +27,16 @@ export async function fetchGateway(path: string) {
   const upstreamHeaders = new Headers();
   if (accessCookies) upstreamHeaders.set("Cookie", accessCookies);
   if (publicHost) upstreamHeaders.set("X-Forwarded-Host", publicHost);
-  return fetch(`${apiBaseUrl}${path}`, { cache: "no-store", headers: upstreamHeaders });
+  const response = await fetch(`${apiBaseUrl}${path}`, { cache: "no-store", headers: upstreamHeaders });
+  if (response.status === 401) {
+    const original = requestHeaders.get("x-session-return") ?? "/";
+    redirect(loginRedirectForPath(original, false) ?? "/session-refresh");
+  }
+  return response;
 }
 
 export const readSession = cache(async (): Promise<Session> => {
   const response = await fetchGateway("/me");
-  if (response.status === 401) redirect("/session-refresh");
   if (response.status === 403) redirect("/login");
   if (!response.ok) throw new Error("Unable to load the current session.");
   return response.json() as Promise<Session>;
