@@ -7,6 +7,11 @@ import {
   type CorrectionPreview, type Punch,
 } from "../../attendance-api";
 
+function exactInstant(timestamp: string) {
+  const fraction = timestamp.match(/T\d{2}:\d{2}:\d{2}\.(\d+)/)?.[1] ?? "";
+  return new Date(timestamp).toISOString().slice(0, 19) + "." + fraction.padEnd(6, "0").slice(0, 6);
+}
+
 export function CorrectionReview({ preview, approved }: { preview: CorrectionPreview; approved: boolean }) {
   return (
     <section aria-label={approved ? "Approved correction" : "Correction impact"} className="grid gap-2">
@@ -93,7 +98,7 @@ export function CorrectionForm({ punch }: { punch: Punch }) {
           const current = recovered.effective_punch;
           setEffective(current);
           setNeedsRead(false);
-          if (current.id !== effective.id && new Date(current.punched_at).getTime() === new Date(timestamp).getTime()
+          if (current.id !== effective.id && exactInstant(current.punched_at) === exactInstant(timestamp)
               && current.correction_note === note.trim()) {
             setPreview(preview);
             setSaved(true);

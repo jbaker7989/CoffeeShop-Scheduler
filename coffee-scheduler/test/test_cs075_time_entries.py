@@ -291,6 +291,10 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
         reviewed, body = self.review(ids["clock_in"], END.replace(hour=0, minute=15, microsecond=123456))
         self.assertTrue(reviewed["date_movement"])
         self.assertEqual({p["day"] for p in reviewed["projections"]}, {DAY, DAY + timedelta(days=1)})
+        old, new = reviewed["projections"]
+        self.assertIsNone(old["after"]["actual_minutes"])
+        self.assertIsNone(old["after"]["variance_minutes"])
+        self.assertIsNone(new["before"])
         correct(self.conn, self.shift, str(self.actor), body)
         for projection in reviewed["projections"]:
             row, = board(self.conn, 1, projection["day"])["rows"]
@@ -392,6 +396,69 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
         row, = board(self.conn, 1, DAY)["rows"]
         self.assertEqual(row.actual_minutes, 480)
         self.assertFalse(row.incomplete)
+
+    # spec: F73.ac18
+    def test_open_session_cannot_hide_newly_broken_break_pair(self):
+        from api.attendance import preview_correction
+        self.as_role("app_rw")
+        ids = {}
+        for kind, at in (("clock_in", START), ("break_start", START + timedelta(hours=2)),
+                         ("break_end", START + timedelta(hours=3))):
+            ids[kind] = self.conn.execute("""
+                INSERT INTO time_entries (tenant_id, employee_id, shift_id, kind, punched_at, source)
+                VALUES (%s, 11, %s, %s, %s, 'device') RETURNING id
+            """, (self.tenant, self.shift, kind, at)).fetchone()[0]
+        body = CorrectionRequest(employee_id=11, punch_id=ids["break_start"],
+                                 punched_at=START + timedelta(hours=4), note="Check open session")
+        with self.assertRaises(AttendanceError) as invalid:
+            preview_correction(self.conn, self.shift, str(self.actor), body)
+        self.assertEqual(invalid.exception.detail["code"], "invalid_punch_order")
+
+    # spec: F73.ac19
+    def test_known_zero_actual_is_distinct_from_unavailable_or_missing(self):
+        self.as_role("app_rw")
+        ids = {}
+        for kind, at in (("clock_in", START), ("break_start", START), ("break_end", END), ("clock_out", END)):
+            ids[kind] = self.conn.execute("""
+                INSERT INTO time_entries (tenant_id, employee_id, shift_id, kind, punched_at, source)
+                VALUES (%s, 11, %s, %s, %s, 'device') RETURNING id
+            """, (self.tenant, self.shift, kind, at)).fetchone()[0]
+        reviewed, body = self.review(ids["break_start"], START)
+        projection, = reviewed["projections"]
+        self.assertEqual(projection["after"]["actual_minutes"], 0)
+        self.assertEqual(projection["after"]["variance_minutes"], -480)
+        correct(self.conn, self.shift, str(self.actor), body)
+        self.assertEqual(board(self.conn, 1, DAY)["rows"][0].actual_minutes, 0)
+
+    # spec: F73.ac22
+    def test_readonly_actor_check_and_foreign_tenant_reused_employee_are_scoped(self):
+        from api.attendance import preview_correction
+        ids = self.session()
+        _, body = self.review(ids["clock_in"], START + timedelta(minutes=15))
+        foreign, foreign_actor, _ = self.seed()
+        self.as_role("app_ro", tenant=foreign)
+        with self.assertRaises(AttendanceError) as missing:
+            preview_correction(self.conn, self.shift, str(foreign_actor), body)
+        self.assertEqual(missing.exception.status, 404)
+        self.as_role("app_ro")
+        with self.assertRaises(AttendanceError) as actor:
+            preview_correction(self.conn, self.shift, str(foreign_actor), body)
+        self.assertEqual(actor.exception.status, 403)
+        self.conn.execute("RESET ROLE")
+        self.conn.execute("UPDATE tenant_users SET is_active = false WHERE id = %s", (self.actor,))
+        self.as_role("app_ro")
+        with self.assertRaises(AttendanceError) as inactive:
+            preview_correction(self.conn, self.shift, str(self.actor), body)
+        self.assertEqual(inactive.exception.status, 403)
+
+    # spec: F73.ac20
+    def test_no_show_still_recognizes_clock_in_after_approved_correction(self):
+        from api.no_show import evaluate
+        ids = self.session()
+        _, body = self.review(ids["clock_in"], START + timedelta(minutes=15))
+        correct(self.conn, self.shift, str(self.actor), body)
+        result = evaluate(self.conn, END + timedelta(hours=1))
+        self.assertEqual(result["detected"], 0)
 
     # spec: F73.ac19
     def test_preview_includes_other_shifts_contributing_to_daily_row(self):
@@ -525,11 +592,24 @@ class CorrectionRaceTests(unittest.TestCase):
 
     # spec: F73.ac21
     def test_publication_week_lock_waits_then_recomputes_schedule_inputs(self):
-        from api.schedule_publish import lock_store_week
+        from api.schedule_publish import publish
         _, body = self.prepare()
         holder = self.enterContext(self.scoped())
-        lock_store_week(holder, str(self.tenant), {"week_start": DAY, "location_id": 1})
-        holder.execute("UPDATE shifts SET end_at = end_at + interval '15 minutes' WHERE shift_id = %s", (self.shift,))
+        draft = holder.execute("""
+            INSERT INTO schedules (tenant_id, location_id, week_start, status)
+            VALUES (%s, 1, %s, 'draft') RETURNING schedule_id
+        """, (self.tenant, DAY)).fetchone()[0]
+        new_shift = holder.execute("""
+            INSERT INTO shifts (tenant_id, schedule_id, location_id, start_at, end_at, role)
+            VALUES (%s, %s, 1, %s, %s, 'Barista') RETURNING shift_id
+        """, (self.tenant, draft, START, END + timedelta(minutes=15))).fetchone()[0]
+        holder.execute("INSERT INTO shift_assignments (tenant_id, employee_id, shift_id) VALUES (%s, 11, %s)",
+                       (self.tenant, new_shift))
+        # Isolate publication locking from the compliance matrix exercised by CS-078.
+        # The actual publication, snapshots, notifications and supersession still run.
+        with patch("api.schedule_publish._check", return_value=[]):
+            published = publish(holder, str(self.tenant), str(self.actor), draft)
+        self.assertTrue(published["changed"])
         barrier = Barrier(2)
         worker_pid = []
 
@@ -617,6 +697,17 @@ class CorrectionRaceTests(unittest.TestCase):
         self.assertEqual(settings, [("repeatable read", "on")])
         self.assertEqual(preview["review_revision"], body.review_revision)
         self.assertEqual(preview["projections"][0]["before"]["actual_minutes"], 480)
+        with self.scoped() as conn:
+            with self.assertRaises(AttendanceError) as stale:
+                correct(conn, self.shift, str(self.actor), body)
+            self.assertEqual(stale.exception.detail["code"], "attendance_changed")
+
+    # spec: F73.ac20
+    def test_system_punches_after_preview_require_fresh_review(self):
+        from api.auto_logout import evaluate
+        _, body = self.prepare(closed=False)
+        with self.scoped() as writer:
+            self.assertEqual(evaluate(writer, END + timedelta(hours=1))["auto_logged_out"], 1)
         with self.scoped() as conn:
             with self.assertRaises(AttendanceError) as stale:
                 correct(conn, self.shift, str(self.actor), body)

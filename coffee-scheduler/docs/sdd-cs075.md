@@ -54,6 +54,12 @@ New ties, zero-duration sessions, reversed/broken breaks and newly incomplete st
 unchanged existing ties preserve capture ordering. Repair of an existing incomplete session is allowed.
 The existing append-and-audit definer remains unchanged: repository search found only attendance's
 service caller and migration/security tests. Service checks precede that primitive for every caller.
+Migration 0063 exposes a boolean `attendance_manager(actor)` check because the existing correction
+definer checks active tenant membership while app_ro/app_rw cannot read tenant_users. Preview calls
+that read-only check inside its snapshot. A separate app_rw-only `lock_attendance_timezone()` definer
+takes a current-tenant row share lock without granting tenant-table UPDATE access. The append
+primitive's actor check, grants and signature remain intact. The coordinator reserved 0063 while
+parallel CS-112 reserves 0062; reconcile that migration chain when combining the branches.
 
 Edge cases: overnight/midnight movement, both DST transitions, microsecond ties, multiple shifts,
 missing versus zero rows, changed target or peer punch, employee close and sweep races, changed
@@ -65,3 +71,10 @@ No-show detection continues to use immutable clock-in evidence; corrections cann
 Cross-references: CS-075, CS-111, BUG-102, BUG-108, time_entries, audit_log, published assignments,
 schedule publication's tenant-week protocol, manager CorrectionForm.
 Expected outcome: the committed manager and employee rows equal the reviewed correction impact.
+
+Validation notes: the initial read-only preview tests reproduced the unchanged 480-minute baseline
+before approval. A timeout-recovery regression exposed JavaScript millisecond truncation when comparing
+distinct database microseconds; recovery now compares normalized instants at database precision.
+The auto-logout change minimally addresses BUG-102 by selecting effective clock-ins and clock-outs
+again after the shared writer lock. BUG-108's independent cross-shift sweep closure remains outside
+this change. No-show regression coverage confirms approved corrections retain clock-in evidence.
