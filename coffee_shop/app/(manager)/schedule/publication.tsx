@@ -45,7 +45,7 @@ export function PublishControls({ check, feedback, pending, publish, reviewAgain
       <button
         type="button"
         className="mt-3 rounded-md bg-[#284b2e] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
-        disabled={!check?.can_publish || pending || feedback?.requiresReview || Boolean(feedback?.issues?.length) || Boolean(feedback && !feedback.error)}
+        disabled={!check?.can_publish || !check?.review || pending || feedback?.requiresReview || Boolean(feedback?.issues?.length) || Boolean(feedback && !feedback.error)}
         onClick={publish}
       >
         {pending ? "Publishing…" : "Publish"}
