@@ -38,3 +38,7 @@ Keep the resolver's validated development prefix in request scope for cookie iss
 protected page rewrites after gateway rewrites, and carry the browser prefix into server and
 client API requests. Root sign-in/landing requests retain this prefix. Production cookie paths
 remain unchanged. This is a CS-113 integration defect; no migration is needed.
+
+- **F61.ac15**: An idempotent API read denied by expired access is retried at most once after same-identity canonical renewal.
+Read retries preserve the original request and query context; a second denial ends at sign-in.
+A terminal identity-change/failure status cannot be overwritten by a later concurrent success.
