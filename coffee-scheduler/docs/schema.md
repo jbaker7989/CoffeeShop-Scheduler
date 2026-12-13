@@ -534,7 +534,7 @@ producer row's header and facts to equal the roster, and returns the evidence,
 station and local date it derived. The migration seeds nothing and refuses to drop a recorded roster,
 produced evidence, provenance, or a multi-device duty that the 0050 key cannot hold.
 
-### 3.43 `unscheduled_punch_approvals`
+### 4.18 `unscheduled_punch_approvals`
 
 Migration 0059 records one review request per unlinked clock-in. PK `(tenant_id, id)`;
 unique `(tenant_id, time_entry_id)`. Columns: `tenant_id UUID`, `id UUID` generated,
