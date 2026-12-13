@@ -224,7 +224,7 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
         self.assertTrue(next_day.incomplete)
 
 
-    def review_fixture(self, employee=11, start=START, hours=8, status="pending", actor=None):
+    def review_fixture(self, employee=11, start=START, hours=8, status="pending"):
         self.conn.execute("RESET ROLE")
         entry = self.conn.execute("""
             INSERT INTO time_entries (tenant_id, employee_id, kind, punched_at, source)
@@ -241,8 +241,6 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
                 (tenant_id, employee_id, time_entry_id, manager_id, status, decided_at)
             VALUES (%s, %s, %s, %s, %s, CASE WHEN %s = 'pending' THEN NULL ELSE now() END) RETURNING id
         """, (self.tenant, employee, entry, self.actor, status, status)).fetchone()[0]
-        if actor:
-            self.conn.execute("UPDATE unscheduled_punch_approvals SET decided_by = %s WHERE id = %s", (actor, request))
         return entry, request
 
     def decide_review(self, request, decision, actor=None):
@@ -396,6 +394,7 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
         migration = import_module("db.migrations.versions.0062_cs112_unscheduled_decision_actor")
         pending_entry, pending = self.review_fixture(employee=11, hours=None)
         _, legacy = self.review_fixture(employee=12, status="rejected")
+        _, still_pending = self.review_fixture(employee=12, start=START.replace(hour=9), hours=None)
         decided = self.decide_review(pending, "approve")
         self.conn.execute("RESET ROLE")
         with patch.object(migration, "op", Mock(execute=self.conn.execute)):
@@ -403,7 +402,7 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
             states = self.conn.execute("""
                 SELECT id, status, decided_at FROM unscheduled_punch_approvals WHERE tenant_id = %s
             """, (self.tenant,)).fetchall()
-            self.assertEqual(len(states), 2)
+            self.assertEqual(len(states), 3)
             evidence = self.conn.execute("""
                 SELECT after->>'decided_by' FROM audit_log
                 WHERE target_id = %s AND action = 'unscheduled_approval.decide'
@@ -419,6 +418,59 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
             self.assertEqual(self.conn.execute("SELECT count(*) FROM time_entries WHERE id = %s", (
                 pending_entry,
             )).fetchone()[0], 1)
+            constraint = self.conn.execute("""
+                SELECT confdeltype FROM pg_constraint
+                WHERE conname = 'unscheduled_approvals_decided_by_fk'
+            """).fetchone()
+            self.assertEqual(constraint, ("r",))
+            self.assertEqual(self.decide_review(still_pending, "reject")["decided_by"], self.actor)
+
+    # spec: F73.ac30
+    # spec: F73.ac33
+    # spec: F73.ac34
+    def test_real_gateway_review_updates_session_after_queue_item_leaves(self):
+        from fastapi.testclient import TestClient
+
+        from api.app import create_app
+        from api.db import GatewayDatabase
+        from auth.service import Principal, TenantAuthService
+
+        entry, request = self.review_fixture()
+        gateway, auth, pool = GatewayDatabase(), Mock(spec=TenantAuthService), Mock()
+        pool.connection.side_effect = lambda: nullcontext(self.conn)
+        self.enterContext(patch.object(gateway, "_pool_for_request", return_value=pool))
+        app = create_app(
+            auth, fetch_employee_schedule=Mock(), fetch_stores=Mock(), fetch_employee_profile=Mock(),
+            availability_database=gateway, onboarding_service=Mock(),
+        )
+        client = self.enterContext(TestClient(app, headers={"Authorization": "Bearer fixture"}))
+        principal = Principal(str(self.tenant), str(self.actor), "manager")
+        auth.authorize_access_request.return_value = principal
+        path = f"/attendance/unscheduled-approvals/{request}/decide"
+        pending = client.get("/attendance/unscheduled-approvals").json()["approvals"]
+        self.assertEqual([(r["id"], r["manager_id"]) for r in pending], [(str(request), str(self.actor))])
+        first = client.post(path, json={"decision": "reject"})
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(client.post(path, json={"decision": "reject"}).json(), first.json())
+        conflict = client.post(path, json={"decision": "approve"})
+        self.assertEqual(conflict.status_code, 409)
+        self.assertEqual(conflict.json()["detail"]["approval"], first.json())
+        self.assertEqual(client.get("/attendance/unscheduled-approvals").json()["approvals"], [])
+        response = client.get(f"/attendance?day={DAY}")
+        self.assertEqual(response.status_code, 200, response.text)
+        manager, = [r for r in response.json()["rows"] if r["location_id"] is None]
+        self.assertEqual(manager["actual_minutes"], 480)
+        self.assertEqual(manager["sessions"][0]["clock_in_id"], str(entry))
+        self.assertEqual(manager["sessions"][0]["decided_by"], str(self.actor))
+        auth.authorize_access_request.return_value = Principal(str(self.tenant), str(uuid4()), "staff", employee_id=11)
+        own = client.get(f"/me/timesheet?week={DAY}").json()
+        employee, = [r for r in own["rows"] if r["location_id"] is None]
+        self.assertEqual(employee["actual_minutes"], 480)
+        self.assertEqual(employee["sessions"][0]["review_label"], "Disputed")
+        self.assertNotIn("decided_by", employee["sessions"][0])
+        self.assertEqual(client.post(path, json={"decision": "approve"}).status_code, 403)
+        auth.authorize_access_request.return_value = Principal(str(self.tenant), str(uuid4()), "staff", employee_id=12)
+        self.assertEqual(client.get(f"/me/timesheet?week={DAY}").json()["rows"], [])
 
 
 @unittest.skipUnless(DSN and psycopg, "DATABASE_URL and psycopg are required")

@@ -12,6 +12,7 @@ session boundaries remain authoritative; daily rows retain their current totals 
 - **F73.ac33** Concurrent decisions and lost-response retries produce one pending transition and one atomic audit entry, preserving the first actor and timestamp; opposite retries return a scoped conflict with the stored decision.
 - **F73.ac34** Tenant-scoped manager authority and employee self-scope prevent foreign metadata access or forged decisions, including direct employee inserts with decision fields.
 - **F73.ac35** Migration 0062 preserves pending and historic states across downgrade and re-upgrade, retains decision evidence in append-only audit, and permits new audited decisions with existing attendance payloads intact.
+- **F47.ac1** Migration 0062 round-trips the documented nullable tenant-scoped decision-actor foreign key without erasing historic review or audit rows.
 
 Presentation: attendance totals are labeled Recorded time. Each unscheduled session carries
 clock_in_id (nullable), clock_in, clock_out, recorded_minutes (nullable), incomplete,
