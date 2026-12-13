@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
-import { createElement } from "react";
+import { createElement, isValidElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { attendancePath, correctPunch, decideUnscheduledApproval, recordPunch, timesheetPath } from "../app/attendance-api.ts";
@@ -37,6 +37,20 @@ registerHooks({
 const { ClockControls } = await import("../app/(employee)/clock/clock-controls.tsx");
 const { TimesheetDetails } = await import("../app/(employee)/timesheet/timesheet-details.tsx");
 const { BoardDetails } = await import("../app/(manager)/attendance/board-details.tsx");
+const { AttendanceTable } = await import("../app/attendance-table.tsx");
+
+// React elements are serializable server-rendered slots; their component types
+// are references, while their props must not contain ordinary functions.
+function assertSerializableProps(value: unknown, path = "props"): void {
+  assert.notEqual(typeof value, "function", `${path} must not contain a function`);
+  if (isValidElement(value)) {
+    assertSerializableProps(value.props, `${path}.props`);
+  } else if (value && typeof value === "object") {
+    for (const [key, child] of Object.entries(value)) {
+      assertSerializableProps(child, `${path}.${key}`);
+    }
+  }
+}
 
 const today = "2027-04-05";
 const timezone = "America/New_York";
@@ -93,6 +107,29 @@ test("manager board renders employee variance and the correction action for link
   assert.match(markup, /Corrected timestamp with UTC offset/);
   assert.match(markup, /name="note"/);
   assert.equal(attendancePath(today, "3"), "/attendance?day=2027-04-05&store=3");
+});
+
+// spec: F73.ac7
+// spec: F73.ac9
+test("manager board sends serializable table props and preserves corrected punch details", () => {
+  const board = {
+    day: today, timezone,
+    employees: [{ employee_id: 11, first_name: "Avery", last_name: "Test" }],
+    rows: [row, { ...row, location_id: 99 }, { ...row, location_id: null }, {
+      ...row, location_id: 4,
+      punches: [{ ...punch, corrected_from: "original-punch", source: "system" as const }],
+    }],
+  };
+  const element = BoardDetails({ board, stores: [{ location_id: 3, store_location: "Downtown" }] });
+  const table = element.props.children.find((child: unknown) => isValidElement(child) && child.type === AttendanceTable);
+  assert.ok(table, "BoardDetails must render the actual AttendanceTable");
+  assertSerializableProps(table.props);
+  const markup = renderToStaticMarkup(element);
+  for (const label of ["Downtown", "Store #99", "Unassigned", "Clock in", "Corrected", "Auto Logout"]) {
+    assert.ok(markup.includes(label), `missing ${label}`);
+  }
+  assert.match(markup, /10:10.*PM EDT/);
+  assert.match(markup, /Avery Test.*7h 30m/);
 });
 
 // spec: F73.ac5
