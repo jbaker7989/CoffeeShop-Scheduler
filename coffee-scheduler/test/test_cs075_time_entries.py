@@ -713,6 +713,18 @@ class CorrectionRaceTests(unittest.TestCase):
                 correct(conn, self.shift, str(self.actor), body)
             self.assertEqual(stale.exception.detail["code"], "attendance_changed")
 
+    # spec: F73.ac20
+    # spec: F73.ac21
+    def test_direct_approval_cannot_reuse_a_repeatable_read_snapshot(self):
+        from data_access.session import open_session_context
+        _, body = self.prepare()
+        with psycopg.connect(DSN) as conn:
+            conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+            open_session_context(conn, role="app_rw", tenant_id=self.tenant)
+            with self.assertRaises(AttendanceError) as isolation:
+                correct(conn, self.shift, str(self.actor), body)
+            self.assertEqual(isolation.exception.detail["code"], "review_required")
+
 
 @unittest.skipUnless(DSN and psycopg, "DATABASE_URL and psycopg are required")
 class TimeEntriesMigrationTests(unittest.TestCase):
