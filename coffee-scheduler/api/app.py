@@ -29,7 +29,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from opentelemetry.trace import SpanKind
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from starlette.datastructures import Headers
 
 from agents.explanation.grounding import ShiftNotFound
@@ -641,10 +641,9 @@ def create_app(
             raise HTTPException(status_code=404, detail="Approval request not found.")
         expected = "approved" if body.decision == "approve" else "rejected"
         if decided["status"] != expected:
-            from fastapi.encoders import jsonable_encoder
-
             raise HTTPException(status_code=409, detail={
-                "message": "This request already has a recorded decision.", "approval": jsonable_encoder(decided),
+                "message": "This request already has a recorded decision.",
+                "approval": TypeAdapter(dict).dump_python(decided, mode="json"),
             })
         return decided
 
