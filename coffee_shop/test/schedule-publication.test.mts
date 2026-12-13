@@ -42,7 +42,7 @@ test("conflicts disable Publish until a refreshed draft is reviewed", () => {
     check: { can_publish: true, issues: [], review },
     feedback: { message: "The draft changed. Review again.", error: true, requiresReview: true },
   }));
-  assert.match(markup, /<button[^>]*disabled/);
+  assert.match(markup, /<button[^>]* disabled=""/);
   assert.match(markup, /Review refreshed draft/);
 });
 
@@ -52,6 +52,12 @@ test("a preflight newer than the displayed roster cannot authorize publication",
     { can_publish: true, issues: [], review }), null);
   assert.deepEqual(reviewedRoster({ row_version: 7, location_id: 17, week_start: review.week_start },
     { can_publish: true, issues: [], review })?.review, review);
+});
+
+// spec: F74.ac19
+test("checks without a reviewed identity cannot enable Publish", () => {
+  const markup = renderToStaticMarkup(createElement(PublishControls, { check: { can_publish: true, issues: [] } }));
+  assert.match(markup, /<button[^>]* disabled=""/);
 });
 
 // spec: F74.ac16
@@ -80,12 +86,12 @@ test("a binding rule disables Publish and explains the refusal", () => {
   }}));
   assert.match(markup, /Publication blocked/);
   assert.match(markup, /minor-cap.*Four hours maximum/);
-  assert.match(markup, /<button[^>]*disabled/);
+  assert.match(markup, /<button[^>]* disabled=""/);
 });
 
 // spec: F74.ac1
 test("a passing check enables Publish and success shows the new version", () => {
-  const check = { can_publish: true, issues: [] };
+  const check = { can_publish: true, issues: [], review };
   const ready = renderToStaticMarkup(createElement(PublishControls, { check }));
   assert.match(ready, /Pre-publish checks passed/);
   assert.doesNotMatch(ready, / disabled=""/);
