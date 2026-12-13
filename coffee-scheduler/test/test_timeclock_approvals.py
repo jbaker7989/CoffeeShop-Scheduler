@@ -7,6 +7,7 @@ PostgreSQL lives in ``test/test_timeclock_approvals_db.py``.
 
 import sys
 import unittest
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -16,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from api import auto_logout  # noqa: E402
+from api.attendance import Punch, ScheduledShift, calculate_variance  # noqa: E402
 from api.attendance_request import PunchRequest, UnscheduledApprovalDecision  # noqa: E402
 from auth.api import PasswordResetRedeem, PasswordResetRequest  # noqa: E402
 
@@ -93,6 +95,56 @@ class AutoLogoutConstants(unittest.TestCase):
         from datetime import datetime
         with self.assertRaises(ValueError):
             auto_logout.evaluate(object(), datetime(2026, 1, 1))  # naive datetime
+
+
+class SessionReviewContract(unittest.TestCase):
+    # spec: F73.ac30
+    def test_original_pending_and_rejected_reproduction_preserves_eight_hours(self):
+        start = datetime(2027, 4, 5, 12, tzinfo=UTC)
+        clock_in = Punch(uuid4(), 11, None, "clock_in", start)
+        clock_out = Punch(uuid4(), 11, None, "clock_out", start + timedelta(hours=8), source="device")
+        for status, label in (("pending", "Pending review"), ("approved", "Approved"), ("rejected", "Disputed")):
+            with self.subTest(status=status):
+                row, = calculate_variance([], [clock_in, clock_out], "UTC", reviews={
+                    (11, clock_in.id): {"status": status},
+                })
+                self.assertEqual(row.actual_minutes, 480)
+                self.assertEqual(row.punches, [clock_in, clock_out])
+                session, = row.sessions
+                self.assertEqual((session["clock_in_id"], session["recorded_minutes"]), (clock_in.id, 480))
+                self.assertEqual((session["approval_status"], session["review_label"]), (status, label))
+
+    # spec: F73.ac31
+    # spec: F73.ac32
+    def test_exact_clock_in_identity_separates_overnight_missing_and_incomplete_sessions(self):
+        start = datetime(2027, 4, 5, 12, tzinfo=UTC)
+        ids = [uuid4() for _ in range(7)]
+        events = [Punch(ids[i], 11, None, kind, start + timedelta(hours=hour)) for i, (kind, hour) in enumerate([
+            ("clock_in", 0), ("clock_out", 2), ("clock_in", 10), ("clock_out", 18),
+            ("clock_out", 19), ("clock_in", 20), ("clock_in", 21),
+        ])]
+        rows = calculate_variance([], events, "UTC", reviews={
+            (11, ids[0]): {"status": "approved"}, (11, ids[2]): {"status": "rejected"},
+            (12, ids[5]): {"status": "approved"},
+        })
+        first, later = rows
+        self.assertEqual(first.actual_minutes, 600)
+        self.assertEqual([s["approval_status"] for s in first.sessions], ["approved", "rejected"])
+        self.assertEqual(first.day.isoformat(), "2027-04-05")
+        self.assertEqual([s["clock_in_id"] for s in later.sessions], [None, ids[5], ids[6]])
+        self.assertTrue(all(s["recorded_minutes"] is None for s in later.sessions))
+        self.assertTrue(all(s["review_label"] == "No approval record" for s in later.sessions))
+
+    # spec: F73.ac31
+    def test_linked_business_date_mismatch_cannot_inherit_an_unlinked_approval(self):
+        shift_id, clock_id = uuid4(), uuid4()
+        start = datetime(2027, 4, 5, 12, tzinfo=UTC)
+        shifts = [ScheduledShift(shift_id, 11, 1, start, start + timedelta(hours=8))]
+        events = [Punch(clock_id, 11, shift_id, "clock_in", start + timedelta(days=1), 1)]
+        _, row = calculate_variance(shifts, events, "UTC", reviews={(11, clock_id): {"status": "approved"}})
+        session, = row.sessions
+        self.assertEqual(session["review_origin"], "business_date_mismatch")
+        self.assertEqual(session["approval_status"], "no_record")
 
 
 if __name__ == "__main__":
