@@ -18,8 +18,9 @@ SHIFT_CAP_HOURS = 8
 MEAL_BREAK_MINUTES = 30
 MEAL_START_HOURS = 4  # unpaid meal begins mid-stint
 
-# An abandoned stint: a clock-in older than the 8h cap with NO clock-out after it. Once the sweep
-# inserts the clock-out it is no longer detected (idempotent across runs).
+# An abandoned stint: a clock-in older than the 8h cap with no effective clock-out after it in
+# the same employee/shift stream (NULL identifies the unlinked stream). Once the sweep inserts
+# the clock-out it is no longer detected (idempotent across runs).
 _OPEN_STINTS = """
     SELECT te.id, te.employee_id, te.shift_id, te.punched_at
     FROM time_entries te
@@ -32,6 +33,7 @@ _OPEN_STINTS = """
       AND NOT EXISTS (
           SELECT 1 FROM time_entries x
           WHERE x.tenant_id = te.tenant_id AND x.employee_id = te.employee_id
+            AND x.shift_id IS NOT DISTINCT FROM te.shift_id
             AND x.kind = 'clock_out' AND x.punched_at >= te.punched_at
             AND NOT EXISTS (
                 SELECT 1 FROM time_entries replacement
