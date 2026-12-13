@@ -27,7 +27,8 @@ join by tenant, employee, and the exact clock-in time_entry_id, never employee p
 
 Cross-references: migrations 0034, 0059, 0061 and additive 0062; time_entries,
 unscheduled_punch_approvals, tenant_users, audit_log; F73.ac5–ac9 and CS-111 correction preview.
-Deploy migration 0062 before new gateway code. Existing code may omit nullable decided_by;
+Pause decision writes during cutover; deploy migration 0062 before new gateway code and resume
+decision traffic only with the actor-aware gateway. Existing readers and request producers may omit nullable decided_by;
 legacy actor identity cannot be reconstructed from manager_id. Roll back gateway code before
 downgrading schema; re-upgrade schema before running the current gateway again.
 

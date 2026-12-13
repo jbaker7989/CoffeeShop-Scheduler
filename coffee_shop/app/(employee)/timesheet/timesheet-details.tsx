@@ -1,5 +1,5 @@
 import { firstClockInAt, localTime, punchLabels, type Timesheet } from "../../attendance-api";
-import { AttendanceTable } from "../../attendance-table";
+import { AttendanceTable, SessionReviews } from "../../attendance-table";
 
 export function TimesheetDetails({ timesheet }: { timesheet: Timesheet }) {
   return (
@@ -10,12 +10,13 @@ export function TimesheetDetails({ timesheet }: { timesheet: Timesheet }) {
           const at = firstClockInAt(row.punches);
           return at ? localTime(at, timesheet.timezone) : "—";
         }}
-        details={(row) => (
+        details={(row) => (<>
+        <SessionReviews sessions={row.sessions} timezone={timesheet.timezone} />
         <ul className="whitespace-nowrap">
           {row.punches.map((punch) => <li key={punch.id}>
             {punchLabels[punch.kind]} · {localTime(punch.punched_at, timesheet.timezone)}
           </li>)}
-        </ul>
+        </ul></>
       )} />
     </>
   );

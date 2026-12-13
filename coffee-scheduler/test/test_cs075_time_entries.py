@@ -441,7 +441,7 @@ class ReviewConcurrencyTests(unittest.TestCase):
                 """, (self.tenant,)).fetchone()[0]
             barrier = Barrier(2)
 
-            def decide(args):
+            def decide(args, barrier=barrier, request=request):
                 decision, actor = args
                 with psycopg.connect(DSN) as conn, conn.transaction():
                     open_session_context(conn, role="app_rw", tenant_id=self.tenant)

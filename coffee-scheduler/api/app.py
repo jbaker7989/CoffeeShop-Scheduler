@@ -634,10 +634,18 @@ def create_app(
         approval_id: UUID, body: UnscheduledApprovalDecision,
         principal: Principal = Depends(schedule_manager),
     ) -> dict:
-        decided = availability_database.decide_unscheduled_approval(
-            principal.tenant_id, approval_id, body.decision)
+        decided = attendance_call(
+            availability_database.decide_unscheduled_approval,
+            principal.tenant_id, approval_id, body.decision, principal.user_id)
         if decided is None:
-            raise HTTPException(status_code=404, detail="Approval request not found or already decided.")
+            raise HTTPException(status_code=404, detail="Approval request not found.")
+        expected = "approved" if body.decision == "approve" else "rejected"
+        if decided["status"] != expected:
+            from fastapi.encoders import jsonable_encoder
+
+            raise HTTPException(status_code=409, detail={
+                "message": "This request already has a recorded decision.", "approval": jsonable_encoder(decided),
+            })
         return decided
 
     @app.post("/attendance/evaluate-no-shows")
