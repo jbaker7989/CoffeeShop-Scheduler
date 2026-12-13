@@ -74,3 +74,16 @@ export function createRecoveryFetch(
     } }, { status: 409 });
   };
 }
+
+// Development tenant selectors stay on the public request, including existing clients
+// whose API paths are relative to the origin. External services are never rewritten.
+export function createTenantFetch(prefix: string, origin: string, transport: typeof fetch): typeof fetch {
+  return (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input), origin);
+    if (prefix && url.origin === origin && url.pathname.startsWith("/api/")) {
+      url.pathname = prefix + url.pathname;
+      return transport(input instanceof Request ? new Request(url, input) : url, init);
+    }
+    return transport(input, init);
+  };
+}

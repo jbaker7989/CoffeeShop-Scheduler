@@ -28,6 +28,7 @@ export function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
+    "/",
     // Next requires a literal matcher. Keep these exclusions in sync with auth-route.ts.
     "/((?!(?:t/[^/]+/)?(?:login|session-refresh|api|auth|_next)(?:/|$)|.*\\.(?:avif|css|gif|ico|jpe?g|js|map|png|svg|txt|webp|woff2?|xml)$).+)",
     // Gateway rewrites still need the public Host for tenant routing (CS-070).

@@ -474,6 +474,7 @@ class TenantRoutingMiddleware:
         # able to choose a tenant when the public topology already did.
         if self.config.mode == "development":
             scope = dict(scope)
+            scope["tenant_path_prefix"] = f"{self.config.development_prefix}{route.slug}"
             scope["path"] = route.path
             scope["raw_path"] = route.path.encode("latin-1")
         scope["tenant_route"] = route

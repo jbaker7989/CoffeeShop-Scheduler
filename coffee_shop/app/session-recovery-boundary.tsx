@@ -1,14 +1,15 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
-import { createRecoveryFetch, tenantPrefix, type RecoveryIdentity, type RecoveryStatus } from "./session-recovery";
+import { createRecoveryFetch, createTenantFetch, tenantPrefix, type RecoveryIdentity, type RecoveryStatus } from "./session-recovery";
 import { renewBrowserSession } from "./browser-session-recovery";
 
 export function SessionRecoveryBoundary({ identity, children }: { identity: RecoveryIdentity; children: ReactNode }) {
   const [status, setStatus] = useState<RecoveryStatus | null>(null);
   useEffect(() => {
-    const transport = window.fetch.bind(window);
+    const original = window.fetch;
     const prefix = tenantPrefix(window.location.pathname);
+    const transport = createTenantFetch(prefix, window.location.origin, original.bind(window));
     const recover = createRecoveryFetch(transport, () => renewBrowserSession(prefix, transport), identity, (value) => {
       setStatus(value);
       if (value === "discard") window.location.replace(`${prefix}/login`);
@@ -16,11 +17,11 @@ export function SessionRecoveryBoundary({ identity, children }: { identity: Reco
     const wrapped: typeof fetch = (input, init) => {
       const raw = input instanceof Request ? input.url : String(input);
       const url = new URL(raw, window.location.href);
-      return url.origin === window.location.origin && url.pathname.startsWith(`${prefix}/api/`)
+      return url.origin === window.location.origin && (url.pathname.startsWith(`${prefix}/api/`) || url.pathname.startsWith("/api/"))
         ? recover(input, init) : transport(input, init);
     };
     window.fetch = wrapped;
-    return () => { if (window.fetch === wrapped) window.fetch = transport; };
+    return () => { if (window.fetch === wrapped) window.fetch = original; };
   }, [identity]);
 
   return <>
