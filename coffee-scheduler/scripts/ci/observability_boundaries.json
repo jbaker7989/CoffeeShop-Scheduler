@@ -69,6 +69,14 @@
     }
   },
   "exemptions": {
+    "db/migrations/versions/0062_cs112_unscheduled_decision_actor.py": {
+      "owner": "CS-112",
+      "reason": "Alembic decision actor schema and audited transition primitive run under the migration transaction.",
+      "sites": {
+        "upgrade|DB|op.execute|baa4891de3f580c3a992": 1,
+        "downgrade|DB|op.execute|497fd6c6647ea0adcdaf": 1
+      }
+    },
     "agents/demand_forecast/backtest.py": {
       "owner": "Forecast",
       "reason": "Existing database statements and connection operations at the CS-041 baseline.",

@@ -71,6 +71,7 @@ class Variance:
     incomplete: bool = False
     unscheduled: bool = False
     punches: list[Punch] = field(default_factory=list)
+    sessions: list[dict] = field(default_factory=list)
 
 
 def _utc(value: datetime) -> datetime:
@@ -123,6 +124,7 @@ def _sessions(punches: list[Punch]) -> Iterator[_Session]:
 
 def calculate_variance(
     shifts: Iterable[ScheduledShift], punches: Iterable[Punch], timezone: str | ZoneInfo,
+    *, reviews: dict | None = None,
 ) -> list[Variance]:
     """Aggregate scheduled shifts and effective punches by employee, local day and store."""
     zone = ZoneInfo(timezone) if isinstance(timezone, str) else timezone
@@ -154,6 +156,8 @@ def calculate_variance(
             row.unscheduled |= shift is None
             row.incomplete |= session.incomplete
             row.punches.extend(session.punches)
+            if shift is None:
+                row.sessions.append(_session_review(session, shift_id, reviews or {}))
             if session.clock_in is None or session.clock_out is None:
                 continue
             worked = (session.clock_out - session.clock_in - session.break_time).total_seconds() / 60
@@ -170,6 +174,30 @@ def calculate_variance(
     return sorted(rows.values(), key=lambda row: (
         row.day, row.location_id is None, row.location_id or 0, row.employee_id,
     ))
+
+
+_REVIEW_LABELS = {
+    "pending": "Pending review", "approved": "Approved", "rejected": "Disputed", "no_record": "No approval record",
+}
+
+
+def _session_review(session: _Session, shift_id: UUID | None, reviews: dict) -> dict:
+    # Only the opening edge of this effective session can own an approval. Linked
+    # work on a different business date never creates an unlinked-punch request.
+    first = session.punches[0]
+    clock_in_id = first.id if first.kind == "clock_in" else None
+    review = reviews.get((first.employee_id, clock_in_id), {}) if shift_id is None else {}
+    status = review.get("status", "no_record")
+    recorded = None
+    if not session.incomplete and session.clock_in is not None and session.clock_out is not None:
+        recorded = (session.clock_out - session.clock_in - session.break_time).total_seconds() / 60
+    return {
+        "clock_in_id": clock_in_id, "clock_in": session.clock_in, "clock_out": session.clock_out,
+        "recorded_minutes": recorded, "incomplete": session.incomplete,
+        "approval_status": status, "review_label": _REVIEW_LABELS[status],
+        "review_origin": "unlinked" if shift_id is None else "business_date_mismatch",
+        **{key: value for key, value in review.items() if key != "status"},
+    }
 
 
 # The database adapter is loaded at call time so the calculator can run without
@@ -399,7 +427,7 @@ def _review(conn, shift_id, body, *, lock_schedule=False):
     # Read each affected date, avoiding a potentially years-long date span. _between
     # pulls complete linked sessions and every other assignment contributing to rows.
     for day in sorted(days):
-        daily_shifts, daily_punches = _between(conn, day, day + timedelta(days=1), zone, None)
+        daily_shifts, daily_punches, _ = _between(conn, day, day + timedelta(days=1), zone, None)
         shifts.extend(s for s in daily_shifts if s.employee_id == body.employee_id)
         punches.update((p.id, p) for p in daily_punches if p.employee_id == body.employee_id)
     punches.update((p.id, p) for p in stream)
@@ -586,10 +614,26 @@ def _between(conn, start: date, end: date, zone: ZoneInfo, employee_id: int | No
     else:
         shifts = _query(conn, _EMPLOYEE_SHIFTS, (employee_id, employee_id, lower, upper))
         location_join = "LEFT JOIN public.employee_attendance_shift_locations() s ON s.shift_id = p.shift_id"
+    # This scoped join adds metadata in the same bounded window query. Joining
+    # only opening edges prevents stray outs and a second clock-in inheriting it.
+    decision_fields = ", a.id AS approval_id, a.decided_at, a.decided_by" if employee_id is None else ""
     punches = _query(conn, _PUNCH_WINDOW + f"""
-        SELECT {_READ_COLUMNS}, s.location_id FROM selected p {location_join} {_CAPTURE_JOIN}
+        SELECT {_READ_COLUMNS}, s.location_id, a.status AS review_status {decision_fields}
+        FROM selected p {location_join} {_CAPTURE_JOIN}
+        LEFT JOIN unscheduled_punch_approvals a
+          ON (a.tenant_id, a.employee_id, a.time_entry_id) = (p.tenant_id, p.employee_id, p.id)
+          AND p.kind = 'clock_in' AND p.shift_id IS NULL
     """, {"start": lower, "end": upper})
-    return [ScheduledShift(**row) for row in shifts], [Punch(**row) for row in punches]
+    reviews = {}
+    for entry in punches:
+        status = entry.pop("review_status")
+        decision = {key: entry.pop(key) for key in ("approval_id", "decided_at", "decided_by")
+                    if key in entry}
+        if status is not None:
+            reviews[entry["employee_id"], entry["id"]] = {"status": status, **decision}
+        elif employee_id is None and entry["kind"] == "clock_in":
+            reviews[entry["employee_id"], entry["id"]] = {"status": "no_record", **decision}
+    return [ScheduledShift(**row) for row in shifts], [Punch(**row) for row in punches], reviews
 
 
 def timesheet(conn, employee_id: int, week: date | None, *, clock: bool = False) -> dict:
@@ -598,7 +642,7 @@ def timesheet(conn, employee_id: int, week: date | None, *, clock: bool = False)
     today = now.astimezone(zone).date()
     week = week or today - timedelta(days=today.weekday())
     start, end = (today - timedelta(days=1), today + timedelta(days=1)) if clock else (week, week + timedelta(days=7))
-    shifts, punches = _between(conn, start, end, zone, employee_id)
+    shifts, punches, reviews = _between(conn, start, end, zone, employee_id)
     if clock:
         clock_outs = {p.shift_id: _utc(p.punched_at) for p in punches if p.shift_id and p.kind == "clock_out"}
         open_shifts = {
@@ -619,15 +663,15 @@ def timesheet(conn, employee_id: int, week: date | None, *, clock: bool = False)
         }
     return {
         "timezone": zone.key, "today": today, "week": week,
-        "rows": [row for row in calculate_variance(shifts, punches, zone) if start <= row.day < end],
+        "rows": [row for row in calculate_variance(shifts, punches, zone, reviews=reviews) if start <= row.day < end],
     }
 
 
 def board(conn, store: int | None, day: date | None) -> dict:
     zone = _timezone(conn, employee=False)
     day = day or datetime.now(UTC).astimezone(zone).date()
-    shifts, punches = _between(conn, day, day + timedelta(days=1), zone, None)
-    rows = [row for row in calculate_variance(shifts, punches, zone)
+    shifts, punches, reviews = _between(conn, day, day + timedelta(days=1), zone, None)
+    rows = [row for row in calculate_variance(shifts, punches, zone, reviews=reviews)
             if row.day == day and (store is None or row.location_id == store)]
     names = _query(conn, """
         SELECT employee_id, first_name, last_name FROM employees
