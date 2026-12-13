@@ -236,6 +236,8 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
                 INSERT INTO time_entries (tenant_id, employee_id, kind, punched_at, source)
                 VALUES (%s, %s, 'clock_out', %s, 'device')
             """, (self.tenant, employee, start + timedelta(hours=hours)))
+        if status is None:
+            return entry, None
         request = self.conn.execute("""
             INSERT INTO unscheduled_punch_approvals
                 (tenant_id, employee_id, time_entry_id, manager_id, status, decided_at)
@@ -254,7 +256,10 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
     # spec: F73.ac30
     # spec: F73.ac32
     def test_review_states_on_board_and_self_timesheet_keep_480_recorded_minutes(self):
-        for status, label in (("pending", "Pending review"), ("approved", "Approved"), ("rejected", "Disputed")):
+        for status, label in (
+            ("pending", "Pending review"), ("approved", "Approved"), ("rejected", "Disputed"),
+            (None, "No approval record"),
+        ):
             with self.subTest(status=status), self.conn.transaction(force_rollback=True):
                 entry, _ = self.review_fixture(status=status)
                 self.as_role("app_ro")
@@ -265,7 +270,7 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
                     self.assertEqual(row.actual_minutes, 480)
                     session, = row.sessions
                     self.assertEqual((session["clock_in_id"], session["recorded_minutes"]), (entry, 480))
-                    self.assertEqual((session["approval_status"], session["review_label"]), (status, label))
+                    self.assertEqual((session["approval_status"], session["review_label"]), (status or "no_record", label))
                     self.assertEqual([p.source for p in row.punches], ["device", "device"])
                 self.assertIsNone(manager.sessions[0]["decided_by"])
                 self.assertNotIn("decided_by", employee.sessions[0])
@@ -362,9 +367,16 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
             INSERT INTO unscheduled_punch_approvals (tenant_id, id, employee_id, time_entry_id, manager_id, status, decided_at)
             VALUES (%s, %s, 11, %s, %s, 'rejected', now())
         """, (foreign_tenant, request, entry, foreign_actor))
+        foreign_only = self.conn.execute("""
+            INSERT INTO unscheduled_punch_approvals (tenant_id, employee_id, time_entry_id, manager_id)
+            VALUES (%s, 12, gen_random_uuid(), %s) RETURNING id
+        """, (foreign_tenant, foreign_actor)).fetchone()[0]
         self.as_role("app_employee", 11)
         own = self.conn.execute("SELECT tenant_id, status FROM unscheduled_punch_approvals").fetchall()
         self.assertEqual(own, [(original_tenant, "pending")])
+        self.assertEqual([s["approval_status"] for r in timesheet(self.conn, 11, DAY)["rows"] for s in r.sessions], ["pending"])
+        with self.assertRaises(psycopg.errors.InsufficientPrivilege), self.conn.transaction():
+            self.conn.execute("SELECT * FROM audit_log")
         for column, value in (("status", "approved"), ("decided_at", START), ("decided_by", original_actor)):
             with self.assertRaises(psycopg.errors.InsufficientPrivilege), self.conn.transaction():
                 from psycopg import sql
@@ -382,6 +394,8 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
             self.conn.execute("UPDATE unscheduled_punch_approvals SET status = 'rejected' WHERE id = %s", (request,))
         with self.assertRaises(psycopg.errors.InsufficientPrivilege), self.conn.transaction():
             self.conn.execute("SELECT public.decide_unscheduled_approval(%s, 'approved', %s)", (request, foreign_actor))
+        self.assertIsNone(self.decide_review(foreign_only, "approve"))
+        self.assertIsNone(self.decide_review(uuid4(), "approve"))
         self.assertEqual(self.decide_review(request, "approve")["status"], "approved")
         self.conn.execute("RESET ROLE")
         self.assertEqual(self.conn.execute("""
