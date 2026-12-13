@@ -75,3 +75,42 @@ test("identity changes and revocation invalidate the draft", async () => {
     assert.equal(statuses.at(-1), "discard");
   }
 });
+
+// spec: F61.ac11 — simultaneous failed writes use one renewal and each return for reconfirmation.
+// spec: F61.ac10 — concurrency does not duplicate either mutation.
+test("concurrent writes share renewal without replaying either request", async () => {
+  let refreshes = 0;
+  let mutations = 0;
+  const renew = createSessionRenewal(async () => { refreshes++; return identity; });
+  const fetcher = createRecoveryFetch(async () => { mutations++; return new Response(null, { status: 401 }); },
+    renew, identity, () => {});
+  const responses = await Promise.all([
+    fetcher("/api/example", { method: "POST" }), fetcher("/api/example", { method: "DELETE" }),
+  ]);
+  assert.deepEqual(responses.map((response) => response.status), [409, 409]);
+  assert.equal(refreshes, 1);
+  assert.equal(mutations, 2);
+});
+
+// spec: F61.ac12 — a failed retry within the cycle cannot trigger another rotation.
+test("a repeated failure reuses the bounded outcome and permits later independent renewal", async () => {
+  let now = 0;
+  let calls = 0;
+  const renew = createSessionRenewal(async () => { calls++; return identity; }, () => now);
+  await renew();
+  await renew();
+  assert.equal(calls, 1);
+  now = 16_000;
+  await renew();
+  assert.equal(calls, 2);
+});
+
+// spec: F61.ac12 — sign-out cannot accidentally renew an expired session.
+test("logout is never intercepted as a recoverable write", async () => {
+  let attempts = 0;
+  const fetcher = createRecoveryFetch(async () => new Response(null, { status: 401 }),
+    async () => { attempts++; return identity; }, identity, () => assert.fail("unexpected recovery"));
+  const response = await fetcher("/api/auth/logout", { method: "POST" });
+  assert.equal(response.status, 401);
+  assert.equal(attempts, 0);
+});
