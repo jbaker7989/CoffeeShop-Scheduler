@@ -24,11 +24,19 @@ _OPEN_STINTS = """
     SELECT te.id, te.employee_id, te.shift_id, te.punched_at
     FROM time_entries te
     WHERE te.tenant_id = public.app_current_tenant()
-      AND te.kind = 'clock_in' AND te.corrected_from IS NULL AND te.punched_at <= %(cutoff)s
+      AND te.kind = 'clock_in' AND te.punched_at <= %(cutoff)s
+      AND NOT EXISTS (
+          SELECT 1 FROM time_entries replacement
+          WHERE replacement.tenant_id = te.tenant_id AND replacement.employee_id = te.employee_id
+            AND replacement.corrected_from = te.id)
       AND NOT EXISTS (
           SELECT 1 FROM time_entries x
           WHERE x.tenant_id = te.tenant_id AND x.employee_id = te.employee_id
-            AND x.kind = 'clock_out' AND x.punched_at >= te.punched_at)
+            AND x.kind = 'clock_out' AND x.punched_at >= te.punched_at
+            AND NOT EXISTS (
+                SELECT 1 FROM time_entries replacement
+                WHERE replacement.tenant_id = x.tenant_id AND replacement.employee_id = x.employee_id
+                  AND replacement.corrected_from = x.id))
     ORDER BY te.employee_id, te.punched_at
 """
 
@@ -54,28 +62,40 @@ def evaluate(conn, now: datetime) -> dict:
     """Close every abandoned stint older than the 8h cap. Returns ``{"auto_logged_out": n}``."""
     if not isinstance(now, datetime) or now.utcoffset() is None:
         raise ValueError("now must be a timezone-aware datetime")
+    from .attendance import lock_attendance
+
     cutoff = now - timedelta(hours=SHIFT_CAP_HOURS)
     meal = _needs_meal_break(conn)
     count = 0
-    for stint in _rows(conn, _OPEN_STINTS, {"cutoff": cutoff}):
-        employee_id, shift_id, clock_in = stint["employee_id"], stint["shift_id"], stint["punched_at"]
-        logout_at = clock_in + timedelta(hours=SHIFT_CAP_HOURS)
+    observed = _rows(conn, _OPEN_STINTS, {"cutoff": cutoff})
+    # Sorted employee locks avoid two sweeps taking the same set in reverse order.
+    for employee_id in sorted({row["employee_id"] for row in observed}):
         with conn.transaction():
-            if meal:
-                meal_start = clock_in + timedelta(hours=MEAL_START_HOURS)
-                _rows(conn, _INSERT_PUNCH, (employee_id, shift_id, "break_start", meal_start))
-                _rows(conn, _INSERT_PUNCH,
-                      (employee_id, shift_id, "break_end", meal_start + timedelta(minutes=MEAL_BREAK_MINUTES)))
-            out = _rows(conn, _INSERT_PUNCH, (employee_id, shift_id, "clock_out", logout_at))
-            _rows(conn, """
-                INSERT INTO auto_logout_alerts
-                    (tenant_id, employee_id, clock_in_id, clock_out_id, auto_logout_at)
-                VALUES (public.app_current_tenant(), %s, %s, %s, %s)
-                ON CONFLICT (tenant_id, clock_out_id) DO NOTHING
-                RETURNING id
-            """, (employee_id, stint["id"], out[0]["id"], logout_at))
-        count += 1
+            lock_attendance(conn, employee_id)
+            current = _rows(conn, _OPEN_STINTS, {"cutoff": cutoff})
+            for stint in (row for row in current if row["employee_id"] == employee_id):
+                _close_stint(conn, stint, meal)
+                count += 1
     return {"auto_logged_out": count}
+
+
+def _close_stint(conn, stint, meal):
+    employee_id, shift_id, clock_in = stint["employee_id"], stint["shift_id"], stint["punched_at"]
+    logout_at = clock_in + timedelta(hours=SHIFT_CAP_HOURS)
+    with conn.transaction():
+        if meal:
+            meal_start = clock_in + timedelta(hours=MEAL_START_HOURS)
+            _rows(conn, _INSERT_PUNCH, (employee_id, shift_id, "break_start", meal_start))
+            _rows(conn, _INSERT_PUNCH,
+                  (employee_id, shift_id, "break_end", meal_start + timedelta(minutes=MEAL_BREAK_MINUTES)))
+        out = _rows(conn, _INSERT_PUNCH, (employee_id, shift_id, "clock_out", logout_at))
+        _rows(conn, """
+            INSERT INTO auto_logout_alerts
+                (tenant_id, employee_id, clock_in_id, clock_out_id, auto_logout_at)
+            VALUES (public.app_current_tenant(), %s, %s, %s, %s)
+            ON CONFLICT (tenant_id, clock_out_id) DO NOTHING
+            RETURNING id
+        """, (employee_id, stint["id"], out[0]["id"], logout_at))
 
 
 def list_alerts(conn) -> dict:

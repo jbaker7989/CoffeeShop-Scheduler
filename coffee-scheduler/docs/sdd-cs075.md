@@ -46,3 +46,72 @@ The raw shift key is tenant, employee, shift, and punch kind. Unscheduled punche
 The correction endpoint replaces the time of the selected effective punch within the same shift, employee, and kind. A further correction points to the current replacement, preserving the chain back to the raw punch. Concurrent attempts to replace the same punch conflict. Staff and managers see effective punches in attendance views.
 
 Staff send `kind`, an optional `shift_id`, and an optional `request_id` to `POST /me/punch`. The gateway timestamps the punch. `GET /me/timesheet?week=YYYY-MM-DD` reads seven days starting on the supplied date and defaults to the current tenant-local week. Managers can filter `GET /attendance` by `day` and `store`. `POST /attendance/{shift_id}/correct` takes the employee ID, effective punch ID, new timestamp with UTC offset, and reason.
+
+## CS-111: review and approve the same correction
+
+Description: Managers review the authoritative attendance impact before appending a correction.
+The server rejects approvals whose proposal or attendance baseline differs from that review.
+
+- **F73.ac17** A read-only overnight preview projects 480 to 465 actual minutes for a 10:00 PM to 10:15 PM clock-in correction.
+- **F73.ac18** An invalid punch sequence cannot be approved.
+- **F73.ac19** Preview and committed attendance agree on affected business dates using UTC elapsed minutes.
+- **F73.ac20** A concurrent stream writer cannot invalidate an accepted review revision.
+- **F73.ac21** Approval requires a revision matching the current proposal and published schedule context.
+- **F73.ac22** Only authorized managers can review and append one replacement for an effective punch.
+
+Contract: `POST /attendance/{shift_id}/correct/preview` accepts CorrectionRequest and returns
+`original_timestamp`, `proposed_timestamp`, `timezone`, `date_movement`, `validation_message`,
+`review_revision`, and `projections`. Each projection contains `day`, `location_id`, `before`,
+and `after`; either side can be null for a missing row. Present sides contain scheduled_minutes,
+actual_minutes, variance_minutes and incomplete. Null actual/variance means unavailable; zero is
+a known zero. Timestamps retain database microseconds and explicit offsets. A successful preview
+does not append a punch or audit row. Rejected sequences return `invalid_punch_order` with a readable
+recovery message. Unknown/foreign employee-shift-punch combinations return generic not-found.
+
+Rollout: all approval clients, including direct correction-service callers, must supply
+`review_revision`. Older clients receive `review_required` and must request a fresh preview before
+writing. Revisions bind the normalized proposal (including reason), tenant, employee, shift,
+operation, effective punch identities/values, schedule inputs and timezone. They are comparison
+values, not authorization credentials. Changed proposals, schedule publication or effective punches
+require re-review (`attendance_changed`). Repeated submission discovers the existing replacement
+through `GET /attendance/{shift_id}/correct/{punch_id}?employee_id=...`; it cannot create a second
+successor. After an ambiguous network failure the browser reads that effective chain before any
+subsequent write, preserving typed input and showing the discovered result.
+
+Design: preview uses a repeatable-read read-only snapshot. Approval takes the shared employee
+attendance transaction lock before re-reading the full linked stream, then the existing
+`schedule-week:{tenant}:{week}` publication locks for affected weeks in sorted order. The employee
+lock also covers other shifts contributing to affected employee/date/store rows; unrelated employees
+do not share that lock. Employee writes and auto-logout use the same lock before reading. Tenant
+timezone is held stable during approval. Correction validation uses the board's `_sessions` pairing
+and `_between`/`calculate_variance` projections; a candidate retains logical identity in memory.
+New ties, zero-duration sessions, reversed/broken breaks and newly incomplete streams are rejected;
+unchanged existing ties preserve capture ordering. Repair of an existing incomplete session is allowed.
+The existing append-and-audit definer remains unchanged: repository search found only attendance's
+service caller and migration/security tests. Service checks precede that primitive for every caller.
+Migration 0063 exposes a boolean `attendance_manager(actor)` check because the existing correction
+definer checks active tenant membership while app_ro/app_rw cannot read tenant_users. Preview calls
+that read-only check inside its snapshot. A separate app_rw-only `lock_attendance_timezone()` definer
+takes a current-tenant row share lock without granting tenant-table UPDATE access. The append
+primitive's actor check, grants and signature remain intact. The coordinator reserved 0063 while
+parallel CS-112 reserves 0062; reconcile that migration chain when combining the branches.
+
+Edge cases: overnight/midnight movement, both DST transitions, microsecond ties, multiple shifts,
+missing versus zero rows, changed target or peer punch, employee close and sweep races, changed
+publication, altered proposal, missing revision, foreign tenant, inactive actor, repeated submit and
+lost response. Separate-connection races exercise lock waiting and post-lock reads. Sweep selection
+must respect effective replacements (overlaps BUG-102); multi-shift sweep closure remains BUG-108.
+No-show detection continues to use immutable clock-in evidence; corrections cannot remove that evidence.
+Direct approval callers must use a fresh read-committed transaction; repeatable-read/serializable
+transactions receive `review_required` because an advisory lock cannot refresh an existing snapshot.
+
+Cross-references: CS-075, CS-111, BUG-102, BUG-108, time_entries, audit_log, published assignments,
+schedule publication's tenant-week protocol, manager CorrectionForm.
+Expected outcome: the committed manager and employee rows equal the reviewed correction impact.
+
+Validation notes: the initial read-only preview tests reproduced the unchanged 480-minute baseline
+before approval. A timeout-recovery regression exposed JavaScript millisecond truncation when comparing
+distinct database microseconds; recovery now compares normalized instants at database precision.
+The auto-logout change minimally addresses BUG-102 by selecting effective clock-ins and clock-outs
+again after the shared writer lock. BUG-108's independent cross-shift sweep closure remains outside
+this change. No-show regression coverage confirms approved corrections retain clock-in evidence.

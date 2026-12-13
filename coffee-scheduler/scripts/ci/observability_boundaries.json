@@ -1349,6 +1349,14 @@
         "_reset_select_only|DB|op.execute|fca8bb91461ae2f86859": 1,
         "_reset_no_direct_access|DB|op.execute|9827bc846acd1de3e57d": 1
       }
+    },
+    "db/migrations/versions/0063_cs111_attendance_review.py": {
+      "owner": "Workforce Operations",
+      "reason": "CS-111 installs tenant-scoped authorization and timezone locking definers in the Alembic migration job.",
+      "sites": {
+        "upgrade|DB|op.execute|8786ef5b1c40dfd68adf": 1,
+        "downgrade|DB|op.execute|46b432d1cc39a3d6db4f": 1
+      }
     }
   }
 }
