@@ -25,8 +25,51 @@ registerHooks({
   },
 });
 
-const { PublishControls, VersionHistory } = await import("../app/(manager)/schedule/publication.tsx");
+const { PublishControls, VersionHistory, publishReviewedDraft, reviewedRoster } = await import("../app/(manager)/schedule/publication.tsx");
 const { NotificationList } = await import("../app/(employee)/me/notifications/notice.tsx");
+
+const review = { revision: 7, location_id: 17, week_start: "2027-01-04", baseline_schedule_id: null, baseline_version: null };
+
+// spec: F74.ac12
+test("publication review names store, week and draft revision", () => {
+  const markup = renderToStaticMarkup(createElement(PublishControls, { check: { can_publish: true, issues: [], review } }));
+  assert.match(markup, /Store #17.*2027-01-04.*revision 7/);
+});
+
+// spec: F74.ac16
+test("conflicts disable Publish until a refreshed draft is reviewed", () => {
+  const markup = renderToStaticMarkup(createElement(PublishControls, {
+    check: { can_publish: true, issues: [], review },
+    feedback: { message: "The draft changed. Review again.", error: true, requiresReview: true },
+  }));
+  assert.match(markup, /<button[^>]*disabled/);
+  assert.match(markup, /Review refreshed draft/);
+});
+
+// spec: F74.ac19
+test("a preflight newer than the displayed roster cannot authorize publication", () => {
+  assert.equal(reviewedRoster({ row_version: 6, location_id: 17, week_start: review.week_start },
+    { can_publish: true, issues: [], review }), null);
+  assert.deepEqual(reviewedRoster({ row_version: 7, location_id: 17, week_start: review.week_start },
+    { can_publish: true, issues: [], review })?.review, review);
+});
+
+// spec: F74.ac16
+// spec: F74.ac19
+test("publish submits reviewed identity and refreshes on a conflict", async (context) => {
+  const events: string[] = [];
+  context.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "/api/schedule/draft/publish");
+    assert.deepEqual(JSON.parse(options.body), review);
+    assert.equal(options.credentials, "same-origin");
+    return Response.json({ detail: { code: "stale_review", message: "Review the latest draft." } }, { status: 409 });
+  });
+  await publishReviewedDraft("draft", review, {
+    feedback: (value) => events.push(`${value.requiresReview}:${value.message}`),
+    refresh: () => events.push("refresh"), refreshSession: () => assert.fail("unexpected refresh session"),
+  });
+  assert.deepEqual(events, ["true:Review the latest draft.", "refresh"]);
+});
 
 // spec: F74.ac3
 test("a binding rule disables Publish and explains the refusal", () => {
