@@ -306,30 +306,30 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
         self.assertEqual(evaluate(self.conn, sweep_at + timedelta(days=1)), {"auto_logged_out": 0})
         self.assertEqual(self.conn.execute(counts_sql).fetchone(), counts)
 
-    # spec: F73.ac23
-    # spec: F73.ac24
-    # spec: F73.ac25
-    # spec: F73.ac26
-    # spec: F73.ac27
+    # spec: F73.ac23 — earlier shift closes independently
+    # spec: F73.ac24 — NY meal break is preserved
+    # spec: F73.ac25 — alert identifies the effective stint
+    # spec: F73.ac26 — completed later shift is preserved
+    # spec: F73.ac27 — repeat sweeps are idempotent
     def test_multishift_sweep_closes_earlier_stint_despite_later_clock_out(self):
         self.multishift_sweep()
 
-    # spec: F73.ac23
-    # spec: F73.ac25
-    # spec: F73.ac27
+    # spec: F73.ac23 — earlier shift closes independently
+    # spec: F73.ac25 — alert identifies the effective stint
+    # spec: F73.ac27 — repeat sweeps are idempotent
     def test_multishift_sweep_uses_corrected_earlier_clock_in(self):
         self.multishift_sweep(corrected=True)
 
-    # spec: F73.ac28
+    # spec: F73.ac28 — unlinked and linked streams are isolated
     def test_multishift_sweep_keeps_unlinked_and_linked_streams_separate(self):
         self.multishift_sweep(earlier_unlinked=True)
 
-    # spec: F73.ac28
+    # spec: F73.ac28 — unlinked and linked streams are isolated
     def test_multishift_sweep_unlinked_clock_out_cannot_close_linked_stint(self):
         self.multishift_sweep(later_unlinked=True)
 
-    # spec: F73.ac29
-    # spec: F73.ac27
+    # spec: F73.ac29 — each open shift uses its own cap
+    # spec: F73.ac27 — repeat sweeps are idempotent
     def test_multishift_sweep_closes_two_open_shifts_at_their_own_caps(self):
         self.multishift_sweep(later_closed=False)
 
