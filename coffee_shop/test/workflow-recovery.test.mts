@@ -131,3 +131,32 @@ test("tenant API transport scopes local requests and preserves foreign requests"
   assert.deepEqual(calls, ["https://localhost/t/acme/api/example?week=2026-12-07",
     "https://localhost/t/acme/api/example", "https://foreign.test/api/example"]);
 });
+
+// spec: F61.ac15 — reads retain query context and get exactly one safe retry.
+test("an expired API read renews and retries its original context once", async () => {
+  const path = "/api/schedule?location_id=4&week=2026-12-07";
+  let reads = 0;
+  const statuses: string[] = [];
+  const fetcher = createRecoveryFetch(async (url) => {
+    assert.equal(url, path);
+    reads++;
+    return new Response(null, { status: reads === 1 ? 401 : 200 });
+  }, async () => identity, identity, (status) => statuses.push(status));
+  assert.equal((await fetcher(path)).status, 200);
+  assert.equal(reads, 2);
+  assert.deepEqual(statuses, ["restoring", "restored"]);
+});
+
+// spec: F61.ac12 — a refused read retry fails closed without another rotation.
+// spec: F61.ac15 — an idempotent read is never retried more than once.
+test("a second read denial terminates instead of recursing into renewal", async () => {
+  let reads = 0;
+  let renewals = 0;
+  const statuses: string[] = [];
+  const fetcher = createRecoveryFetch(async () => { reads++; return new Response(null, { status: 401 }); },
+    async () => { renewals++; return identity; }, identity, (status) => statuses.push(status));
+  assert.equal((await fetcher("/api/example")).status, 401);
+  assert.equal(reads, 2);
+  assert.equal(renewals, 1);
+  assert.deepEqual(statuses, ["restoring", "discard"]);
+});
