@@ -253,6 +253,32 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
         with patch.object(gateway, "_publication_session", return_value=nullcontext(self.conn)):
             return gateway.decide_unscheduled_approval(self.tenant, request, decision, actor or self.actor)
 
+    # spec: F73.ac34
+    # spec: F73.ac35
+    def test_employee_pending_request_producer_remains_compatible_with_restricted_grants(self):
+        self.as_role("app_employee", 11)
+        body = PunchRequest(kind="clock_in", request_id=uuid4(), manager_id=self.actor)
+        recorded = punch(self.conn, 11, body)
+        self.assertEqual(punch(self.conn, 11, body), recorded)
+        requests = self.conn.execute("""
+            SELECT id, status, decided_at, decided_by, manager_id, time_entry_id
+            FROM unscheduled_punch_approvals
+        """).fetchall()
+        self.assertEqual(len(requests), 1)
+        request, status, at, actor, manager, entry = requests[0]
+        self.assertEqual((status, at, actor, manager, entry), ("pending", None, None, self.actor, recorded["id"]))
+        self.assertEqual(self.decide_review(request, "approve")["decided_by"], self.actor)
+
+    # spec: F47.ac1
+    # spec: F73.ac34
+    def test_deciding_actor_foreign_key_rejects_a_different_tenant(self):
+        _, request = self.review_fixture()
+        _, foreign_actor, _ = self.seed()
+        with self.assertRaises(psycopg.errors.ForeignKeyViolation), self.conn.transaction():
+            self.conn.execute("""
+                UPDATE unscheduled_punch_approvals SET decided_by = %s WHERE tenant_id = %s AND id = %s
+            """, (foreign_actor, self.tenant, request))
+
     # spec: F73.ac30
     # spec: F73.ac32
     def test_review_states_on_board_and_self_timesheet_keep_480_recorded_minutes(self):
