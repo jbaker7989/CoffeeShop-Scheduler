@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
-import { attendancePath, correctPunch, recordPunch, timesheetPath } from "../app/attendance-api.ts";
+import { attendancePath, correctPunch, previewCorrection, fetchCorrectionChain, recordPunch, timesheetPath } from "../app/attendance-api.ts";
 
 const app = new URL("../app/", import.meta.url).href;
 registerHooks({
@@ -105,15 +105,55 @@ test("punch and correction controls use same-origin scoped requests", async (t) 
   });
   await recordPunch("clock_in", "shift-a", "request-a");
   await recordPunch("clock_out", "", "request-b");
-  await correctPunch(punch, "2027-04-05T22:10:00-04:00", "Clock verified");
+  await correctPunch(punch, "2027-04-05T22:10:00-04:00", "Clock verified", "review-a");
   const args = request.mock.calls.map(({ arguments: [path, init] }) => [path, JSON.parse(String(init.body))]);
   assert.deepEqual(args, [
     ["/api/me/punch", { kind: "clock_in", shift_id: "shift-a", request_id: "request-a" }],
     ["/api/me/punch", { kind: "clock_out", shift_id: null, request_id: "request-b" }],
     ["/api/attendance/shift-a/correct", {
       employee_id: 11, punch_id: "punch-a", punched_at: "2027-04-05T22:10:00-04:00", note: "Clock verified",
+      review_revision: "review-a",
     }],
   ]);
+});
+
+// spec: F73.ac17
+// spec: F73.ac21
+test("review is a separate read-only request and approval carries its revision", async (t) => {
+  const result = {
+    original_timestamp: punch.punched_at, proposed_timestamp: "2027-04-05T22:15:00-04:00",
+    timezone, date_movement: false, validation_message: null, review_revision: "review-a",
+    projections: [{ day: today, location_id: 3,
+      before: { scheduled_minutes: 480, actual_minutes: 480, variance_minutes: 0, incomplete: false },
+      after: { scheduled_minutes: 480, actual_minutes: 465, variance_minutes: -15, incomplete: false } }],
+  };
+  const request = t.mock.method(globalThis, "fetch", async () => Response.json(result));
+  const reviewed = await previewCorrection(punch, result.proposed_timestamp, "Verified clock");
+  assert.equal(request.mock.calls.length, 1);
+  assert.match(String(request.mock.calls[0].arguments[0]), /correct\/preview$/);
+  const { CorrectionReview } = await import("../app/(manager)/attendance/correction-form.tsx");
+  const markup = renderToStaticMarkup(createElement(CorrectionReview, { preview: reviewed, approved: false }));
+  assert.match(markup, /10:15.*PM/);
+  assert.match(markup, /Store #3/);
+  assert.match(markup, /2027-04-05/);
+  assert.match(markup, /8h 0m.*7h 45m/);
+  assert.match(markup, /0m.*-15m/);
+  await correctPunch(punch, result.proposed_timestamp, "Verified clock", reviewed.review_revision);
+  assert.equal(request.mock.calls.length, 2);
+  assert.match(renderToStaticMarkup(createElement(CorrectionReview, { preview: reviewed, approved: true })), /Approved/);
+});
+
+// spec: F73.ac22
+test("lost response recovery reads the chain and structured conflicts preserve recovery code", async (t) => {
+  const request = t.mock.method(globalThis, "fetch", async () => Response.json({ effective_punch: punch, chain: [punch] }));
+  assert.equal((await fetchCorrectionChain(punch)).effective_punch.id, punch.id);
+  assert.match(String(request.mock.calls[0].arguments[0]), /correct\/punch-a\?employee_id=11$/);
+  assert.equal(request.mock.calls[0].arguments[1]?.method ?? "GET", "GET");
+  request.mock.mockImplementation(async () => Response.json({ detail: {
+    code: "attendance_changed", message: "Attendance changed. Review again.",
+  } }, { status: 409 }));
+  await assert.rejects(correctPunch(punch, punch.punched_at, "Verified clock", "review-a"),
+    (error: Error & { code?: string }) => error.code === "attendance_changed" && /Review again/.test(error.message));
 });
 
 // spec: F73.ac10

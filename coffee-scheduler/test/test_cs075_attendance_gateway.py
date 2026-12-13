@@ -20,6 +20,7 @@ TENANT, ACTOR = str(uuid4()), str(uuid4())
 SHIFT, PUNCH, REQUEST = uuid4(), uuid4(), uuid4()
 CORRECTION = {
     "employee_id": 11, "punch_id": str(PUNCH), "punched_at": "2027-04-05T11:00:00-04:00", "note": "Clock was late",
+    "review_revision": "a" * 64,
 }
 
 
@@ -94,6 +95,41 @@ def test_correction_rejects_naive_timestamp():
     client, storage = make_client("manager")
     response = client.post(f"/attendance/{SHIFT}/correct", json=CORRECTION | {"punched_at": "2027-04-05T11:00:00"})
     assert response.status_code == 422
+    storage.correct_punch.assert_not_called()
+
+
+# spec: F73.ac17
+# spec: F73.ac22
+@pytest.mark.parametrize("role,status", [("owner", 200), ("manager", 200), ("staff", 403), ("read_only", 403)])
+def test_preview_uses_manager_identity_without_writing(role, status):
+    client, storage = make_client(role)
+    storage.preview_correction.return_value = {"review_revision": "a" * 64, "projections": []}
+    response = client.post(f"/attendance/{SHIFT}/correct/preview", json=CORRECTION)
+    assert response.status_code == status
+    storage.correct_punch.assert_not_called()
+    if status == 200:
+        assert storage.preview_correction.call_args.args[:3] == (TENANT, ACTOR, SHIFT)
+    else:
+        assert storage.mock_calls == []
+
+
+# spec: F73.ac21
+def test_structured_conflict_code_and_recovery_survive_gateway():
+    client, storage = make_client("manager")
+    detail = {"code": "attendance_changed", "message": "Attendance changed. Review the current impact again."}
+    storage.correct_punch.side_effect = AttendanceError(409, detail)
+    response = client.post(f"/attendance/{SHIFT}/correct", json=CORRECTION)
+    assert response.status_code == 409
+    assert response.json()["detail"] == detail
+
+
+# spec: F73.ac22
+def test_recovery_reads_effective_chain_without_writing():
+    client, storage = make_client("manager")
+    storage.fetch_correction_chain.return_value = {"effective_punch": {"id": str(PUNCH)}, "chain": []}
+    response = client.get(f"/attendance/{SHIFT}/correct/{PUNCH}?employee_id=11")
+    assert response.status_code == 200
+    storage.fetch_correction_chain.assert_called_once_with(TENANT, ACTOR, SHIFT, 11, PUNCH)
     storage.correct_punch.assert_not_called()
 
 
