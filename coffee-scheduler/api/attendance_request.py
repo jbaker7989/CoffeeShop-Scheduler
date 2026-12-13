@@ -32,3 +32,4 @@ class CorrectionRequest(BaseModel):
     punch_id: UUID
     punched_at: AwareDatetime
     note: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+    review_revision: Annotated[str | None, StringConstraints(pattern=r"^[0-9a-f]{64}$")] = None

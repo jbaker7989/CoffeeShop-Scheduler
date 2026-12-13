@@ -358,6 +358,18 @@ class GatewayDatabase:
         with self._publication_session("app_rw", tenant_id) as conn:
             return correct(conn, shift_id, actor, body)
 
+    def preview_correction(self, tenant_id, actor, shift_id, body):
+        from .attendance import preview_correction
+
+        with self._publication_session("app_ro", tenant_id, repeatable_read=True) as conn:
+            return preview_correction(conn, shift_id, actor, body)
+
+    def fetch_correction_chain(self, tenant_id, actor, shift_id, employee_id, punch_id):
+        from .attendance import correction_chain
+
+        with self._publication_session("app_ro", tenant_id, repeatable_read=True) as conn:
+            return correction_chain(conn, shift_id, actor, employee_id, punch_id)
+
     def fetch_tenant_managers(self, tenant_id, employee_id):
         """Managers scheduled TODAY (venue-local) an employee may route an unscheduled clock-in to.
 

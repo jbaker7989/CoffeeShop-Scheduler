@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
+from hashlib import sha256
 from typing import TYPE_CHECKING
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -15,7 +17,7 @@ if TYPE_CHECKING:
 
 
 class AttendanceError(Exception):
-    def __init__(self, status: int, detail: str):
+    def __init__(self, status: int, detail: str | dict):
         super().__init__(detail)
         self.status = status
         self.detail = detail
@@ -33,6 +35,7 @@ class Punch:
     corrected_from: UUID | None = None
     correction_note: str | None = None
     created_at: datetime | None = None
+    capture_id: UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -86,7 +89,7 @@ def _sessions(punches: list[Punch]) -> Iterator[_Session]:
     edge_order = {"clock_in": 0, "break_start": 1, "break_end": 2, "clock_out": 3}
     active = None
     for punch in sorted(punches, key=lambda p: (
-        _utc(p.punched_at), _utc(p.created_at or p.punched_at), edge_order[p.kind], p.id,
+        _utc(p.punched_at), _utc(p.created_at or p.punched_at), edge_order[p.kind], p.capture_id or p.id,
     )):
         instant = _utc(punch.punched_at)
         if punch.kind == "clock_in":
@@ -182,6 +185,23 @@ def _query(conn, statement, params=()):
 
 _PUNCH_COLUMNS = "id, employee_id, shift_id, kind, punched_at, source, corrected_from, correction_note, created_at"
 
+# Replacement capture time must not reorder an existing tie. Resolve the immutable
+# root's capture identity for every reader while keeping the effective ID public.
+_CAPTURE_JOIN = """
+    LEFT JOIN LATERAL (
+        WITH RECURSIVE ancestry AS (
+            SELECT id, corrected_from, created_at FROM time_entries
+            WHERE tenant_id = p.tenant_id AND employee_id = p.employee_id AND id = p.id
+            UNION ALL
+            SELECT parent.id, parent.corrected_from, parent.created_at FROM time_entries parent
+            JOIN ancestry child ON parent.id = child.corrected_from
+            WHERE parent.tenant_id = p.tenant_id AND parent.employee_id = p.employee_id
+        ) SELECT id AS capture_id, created_at FROM ancestry WHERE corrected_from IS NULL
+    ) capture ON true
+"""
+_READ_COLUMNS = ", ".join("p." + name for name in _PUNCH_COLUMNS.split(", ") if name != "created_at")
+_READ_COLUMNS += ", capture.created_at, capture.capture_id"
+
 
 def _timezone(conn, *, employee: bool) -> ZoneInfo:
     statement = (
@@ -201,6 +221,7 @@ def punch(conn, employee_id: int, body: PunchRequest) -> dict:
     """Record a server-timestamped raw punch or return its existing row."""
     from psycopg.errors import InsufficientPrivilege
 
+    lock_attendance(conn, employee_id)
     if body.request_id is not None:
         rows = _query(conn, f"""
             SELECT {_PUNCH_COLUMNS} FROM time_entries
@@ -252,11 +273,217 @@ def _replay(row: dict, body: PunchRequest) -> dict:
     return row | {"unscheduled": row["shift_id"] is None}
 
 
+def lock_attendance(conn, employee_id: int) -> None:
+    """All application stream writers take this employee-scoped transaction lock first.
+
+    Other shifts can contribute to the same business-day row, so locking only a
+    punch or shift would leave a reviewed aggregate vulnerable to a peer write.
+    """
+    _query(conn, """
+        SELECT pg_advisory_xact_lock(hashtextextended(
+            'attendance:' || public.app_current_tenant()::text || ':' || %s::text, 0))
+    """, (employee_id,))
+
+
+def _manager(conn, actor: str):
+    if not _query(conn, "SELECT public.attendance_manager(%s) AS authorized", (actor,))[0]["authorized"]:
+        raise AttendanceError(403, "Correction is unavailable for this account.")
+
+
+def _effective_stream(conn, employee_id, shift_id):
+    return [Punch(**row) for row in _query(conn, f"""
+        SELECT {_READ_COLUMNS}, s.location_id FROM time_entries p
+        LEFT JOIN shifts s USING (tenant_id, shift_id)
+        {_CAPTURE_JOIN}
+        WHERE p.tenant_id = public.app_current_tenant() AND p.employee_id = %s AND p.shift_id = %s
+          AND NOT EXISTS (SELECT 1 FROM time_entries r
+              WHERE r.tenant_id = p.tenant_id AND r.employee_id = p.employee_id AND r.corrected_from = p.id)
+    """, (employee_id, shift_id))]
+
+
+def _sequence_valid(before: list[Punch], after: list[Punch], target: Punch, candidate: datetime):
+    def reject():
+        raise AttendanceError(422, {
+            "code": "invalid_punch_order",
+            "message": "Enter a time that keeps clock-in before clock-out and each break paired inside the session. "
+                       "New equal timestamps and zero-duration sessions need a different time.",
+        })
+
+    # A new tie can change pairing after the append primitive assigns a new capture
+    # time/identity. Reject it rather than simulate an ordering we cannot persist.
+    if _utc(target.punched_at) != _utc(candidate) and any(
+        p.id != target.id and _utc(p.punched_at) == _utc(candidate) for p in before
+    ):
+        reject()
+    original = list(_sessions(before))
+    proposed = list(_sessions(after))
+
+    def issues(sessions):
+        found = set()
+        for session in sessions:
+            first = session.punches[0]
+            if session.clock_in is None:
+                found.add((first.id, "missing_clock_in"))
+            if session.clock_out is None and session.clock_in is not None:
+                found.add((first.id, "missing_clock_out"))
+            opening = None
+            for p in session.punches:
+                if p.kind == "break_start":
+                    if opening is not None:
+                        found.add((p.id, "nested_break"))
+                    else:
+                        opening = p.id
+                elif p.kind == "break_end":
+                    if opening is None:
+                        found.add((p.id, "missing_break_start"))
+                    opening = None
+            if opening is not None:
+                found.add((opening, "missing_break_end"))
+        return found
+
+    if not issues(proposed) <= issues(original):
+        reject()
+    for session in proposed:
+        if (session.clock_in is not None and session.clock_out is not None
+                and (session.clock_out <= session.clock_in or session.break_time > session.clock_out - session.clock_in)):
+            reject()
+    # Keep existing pair membership, or repair an incomplete stream. Moving a break
+    # to a different completed session is not a repair even when both pair cleanly.
+    old_pairs = {frozenset(p.id for p in s.punches) for s in original if not s.incomplete}
+    new_pairs = {frozenset(p.id for p in s.punches) for s in proposed if not s.incomplete}
+    if not old_pairs <= new_pairs:
+        reject()
+
+
+def _review(conn, shift_id, body, *, lock_schedule=False):
+    zone = _timezone(conn, employee=False)
+    stream = _effective_stream(conn, body.employee_id, shift_id)
+    target = next((p for p in stream if p.id == body.punch_id), None)
+    if target is None:
+        # An old effective ID is distinguishable only within the authorized scope.
+        if _query(conn, """
+            SELECT 1 FROM time_entries WHERE tenant_id = public.app_current_tenant()
+              AND employee_id = %s AND shift_id = %s AND id = %s
+        """, (body.employee_id, shift_id, body.punch_id)):
+            raise AttendanceError(409, {"code": "attendance_changed", "message": "This punch changed. Reload its effective correction chain and review again."})
+        raise AttendanceError(404, "Punch was not found for this shift.")
+    candidate = _utc(body.punched_at)
+    if not 2 <= candidate.year <= 9998:
+        raise AttendanceError(422, {"code": "invalid_punch_order", "message": "Enter a timestamp within the supported attendance dates."})
+    proposed = [replace(p, punched_at=candidate) if p.id == target.id else p for p in stream]
+    days = {
+        _utc(s.clock_in or s.punches[0].punched_at).astimezone(zone).date()
+        for punches in (stream, proposed) for s in _sessions(punches)
+    }
+    scheduled = _query(conn, """
+        SELECT start_at FROM shifts WHERE tenant_id = public.app_current_tenant() AND shift_id = %s
+    """, (shift_id,))
+    days.update(_utc(s["start_at"]).astimezone(zone).date() for s in scheduled)
+    if lock_schedule:
+        tenant = _query(conn, "SELECT public.app_current_tenant() AS tenant")[0]["tenant"]
+        # Publication acquires the tenant-week lock before store/evidence locks.
+        # Taking that same first lock covers every store contributing to the row,
+        # including a first publication with no existing scheduled inputs.
+        weeks = {day - timedelta(days=day.weekday()) for day in days}
+        for week in sorted(weeks):
+            _query(conn, "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                   (f"schedule-week:{tenant}:{week.isoformat()}",))
+        # Lock waits can cross a publication. Re-read every input after the wait,
+        # and fail closed if its new ownership needs another publication week.
+        refreshed = _review(conn, shift_id, body)
+        if any(p["day"] - timedelta(days=p["day"].weekday()) not in weeks
+               for p in refreshed[0]["projections"]):
+            raise AttendanceError(409, {"code": "attendance_changed", "message": "The schedule moved. Review the current correction impact again."})
+        return refreshed
+    shifts, punches = [], {}
+    # Read each affected date, avoiding a potentially years-long date span. _between
+    # pulls complete linked sessions and every other assignment contributing to rows.
+    for day in sorted(days):
+        daily_shifts, daily_punches = _between(conn, day, day + timedelta(days=1), zone, None)
+        shifts.extend(s for s in daily_shifts if s.employee_id == body.employee_id)
+        punches.update((p.id, p) for p in daily_punches if p.employee_id == body.employee_id)
+    punches.update((p.id, p) for p in stream)
+    before_punches = list(punches.values())
+    after_punches = [replace(p, punched_at=candidate) if p.id == target.id else p for p in before_punches]
+    before_rows = {(r.day, r.location_id): r for r in calculate_variance(shifts, before_punches, zone) if r.day in days}
+    after_rows = {(r.day, r.location_id): r for r in calculate_variance(shifts, after_punches, zone) if r.day in days}
+
+    def projection(row):
+        if row is None:
+            return None
+        return {"scheduled_minutes": row.scheduled_minutes, "actual_minutes": row.actual_minutes,
+                "variance_minutes": row.variance_minutes, "incomplete": row.incomplete}
+
+    tenant = _query(conn, "SELECT public.app_current_tenant() AS tenant")[0]["tenant"]
+    baseline = {
+        "operation": "attendance.correct", "tenant": tenant, "employee": body.employee_id, "shift": shift_id,
+        "punch": target.id, "candidate": candidate, "note": body.note, "timezone": zone.key,
+        "punches": sorted((asdict(p) for p in before_punches), key=lambda p: str(p["id"])),
+        "shifts": sorted((asdict(s) for s in shifts), key=lambda s: str(s["shift_id"])),
+    }
+
+    def encode(value):
+        return _utc(value).isoformat() if isinstance(value, datetime) else str(value)
+
+    revision = sha256(json.dumps(baseline, sort_keys=True, default=encode, separators=(",", ":")).encode()).hexdigest()
+    result = {
+        "original_timestamp": target.punched_at.astimezone(zone), "proposed_timestamp": candidate.astimezone(zone),
+        "timezone": zone.key, "review_revision": revision, "validation_message": None,
+        "date_movement": any(
+            _utc(s.clock_in or s.punches[0].punched_at).astimezone(zone).date()
+            != _utc(t.clock_in or t.punches[0].punched_at).astimezone(zone).date()
+            for s, t in zip(_sessions(stream), _sessions(proposed), strict=False)
+        ),
+        "projections": [{"day": day, "location_id": location,
+                         "before": projection(before_rows.get((day, location))),
+                         "after": projection(after_rows.get((day, location)))}
+                        for day, location in sorted(before_rows.keys() | after_rows.keys(),
+                                                    key=lambda key: (key[0], key[1] is None, key[1] or 0))],
+    }
+    return result, stream, proposed, target
+
+
+def preview_correction(conn, shift_id: UUID, actor: str, body: CorrectionRequest) -> dict:
+    _manager(conn, actor)
+    result, stream, proposed, target = _review(conn, shift_id, body)
+    _sequence_valid(stream, proposed, target, body.punched_at)
+    return result
+
+
+def correction_chain(conn, shift_id: UUID, actor: str, employee_id: int, punch_id: UUID) -> dict:
+    """Read the immutable successor chain after an uncertain approval response."""
+    _manager(conn, actor)
+    rows = _query(conn, f"""
+        WITH RECURSIVE chain AS (
+            SELECT * FROM time_entries WHERE tenant_id = public.app_current_tenant()
+              AND employee_id = %s AND shift_id = %s AND id = %s
+            UNION ALL
+            SELECT p.* FROM time_entries p JOIN chain c
+              ON p.tenant_id = c.tenant_id AND p.employee_id = c.employee_id AND p.corrected_from = c.id
+        ) SELECT {_PUNCH_COLUMNS} FROM chain ORDER BY created_at, id
+    """, (employee_id, shift_id, punch_id))
+    if not rows:
+        raise AttendanceError(404, "Punch was not found for this shift.")
+    parent_ids = {p["corrected_from"] for p in rows}
+    effective = next(p for p in rows if p["id"] not in parent_ids)
+    return {"effective_punch": effective, "chain": rows}
+
+
 def correct(conn, shift_id: UUID, actor: str, body: CorrectionRequest) -> dict:
     from psycopg.errors import InsufficientPrivilege
 
     try:
         with conn.transaction():
+            _manager(conn, actor)
+            lock_attendance(conn, body.employee_id)
+            # Prevent a timezone update from changing business-day ownership mid-write.
+            _query(conn, "SELECT public.lock_attendance_timezone()")
+            result, stream, proposed, target = _review(conn, shift_id, body, lock_schedule=True)
+            if body.review_revision is not None and body.review_revision != result["review_revision"]:
+                raise AttendanceError(409, {"code": "attendance_changed", "message": "Attendance or the proposal changed. Review the current impact again."})
+            _sequence_valid(stream, proposed, target, body.punched_at)
+            if body.review_revision is None:
+                raise AttendanceError(409, {"code": "review_required", "message": "Review the current correction impact before approving."})
             rows = _query(conn, f"""
                 SELECT {_PUNCH_COLUMNS} FROM public.record_time_entry_correction(%s, %s, %s, %s, %s, %s)
             """, (shift_id, body.employee_id, body.punch_id, body.punched_at, body.note, actor))
@@ -353,9 +580,8 @@ def _between(conn, start: date, end: date, zone: ZoneInfo, employee_id: int | No
     else:
         shifts = _query(conn, _EMPLOYEE_SHIFTS, (employee_id, employee_id, lower, upper))
         location_join = "LEFT JOIN public.employee_attendance_shift_locations() s ON s.shift_id = p.shift_id"
-    columns = ", ".join("p." + name for name in _PUNCH_COLUMNS.split(", "))
     punches = _query(conn, _PUNCH_WINDOW + f"""
-        SELECT {columns}, s.location_id FROM selected p {location_join}
+        SELECT {_READ_COLUMNS}, s.location_id FROM selected p {location_join} {_CAPTURE_JOIN}
     """, {"start": lower, "end": upper})
     return [ScheduledShift(**row) for row in shifts], [Punch(**row) for row in punches]
 

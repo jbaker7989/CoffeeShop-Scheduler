@@ -67,16 +67,30 @@ export function firstClockInAt(punches: Punch[]): string | null {
   return ins.reduce((earliest, punch) => (earliest.punched_at <= punch.punched_at ? earliest : punch)).punched_at;
 }
 
-async function attendancePost(path: string, payload: object): Promise<Punch> {
+export class AttendanceRequestError extends Error {
+  code: string;
+  status: number;
+  constructor(message: string, code: string, status: number) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+}
+
+async function attendancePost<T = Punch>(path: string, payload: object): Promise<T> {
   const response = await fetch(path, {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(15000),
   });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new Error(typeof body?.detail === "string" ? body.detail : body?.detail?.[0]?.msg ?? "Unable to save punch.");
+    throw new AttendanceRequestError(
+      typeof body?.detail === "string" ? body.detail : body?.detail?.message ?? body?.detail?.[0]?.msg ?? "Unable to save punch.",
+      body?.detail?.code ?? "request_failed", response.status,
+    );
   }
   return response.json();
 }
@@ -125,9 +139,40 @@ export async function decideUnscheduledApproval(id: string, decision: "approve" 
   return response.json();
 }
 
-export function correctPunch(punch: Punch, timestamp: string, note: string) {
-  return attendancePost(`/api/attendance/${encodeURIComponent(punch.shift_id ?? "")}/correct`, {
+export type CorrectionProjection = {
+  scheduled_minutes: number;
+  actual_minutes: number | null;
+  variance_minutes: number | null;
+  incomplete: boolean;
+};
+export type CorrectionPreview = {
+  original_timestamp: string;
+  proposed_timestamp: string;
+  timezone: string;
+  review_revision: string;
+  date_movement: boolean;
+  validation_message: string | null;
+  projections: { day: string; location_id: number | null; before: CorrectionProjection | null; after: CorrectionProjection | null }[];
+};
+
+export function previewCorrection(punch: Punch, timestamp: string, note: string) {
+  return attendancePost<CorrectionPreview>(`/api/attendance/${encodeURIComponent(punch.shift_id ?? "")}/correct/preview`, {
     employee_id: punch.employee_id, punch_id: punch.id, punched_at: timestamp, note,
+  });
+}
+
+export async function fetchCorrectionChain(punch: Punch): Promise<{ effective_punch: Punch; chain: Punch[] }> {
+  const response = await fetch(
+    `/api/attendance/${encodeURIComponent(punch.shift_id ?? "")}/correct/${encodeURIComponent(punch.id)}?employee_id=${punch.employee_id}`,
+    { credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(15000) },
+  );
+  if (!response.ok) throw new Error("Unable to read the current punch and correction chain. Retry the read before approving.");
+  return response.json();
+}
+
+export function correctPunch(punch: Punch, timestamp: string, note: string, reviewRevision: string) {
+  return attendancePost(`/api/attendance/${encodeURIComponent(punch.shift_id ?? "")}/correct`, {
+    employee_id: punch.employee_id, punch_id: punch.id, punched_at: timestamp, note, review_revision: reviewRevision,
   });
 }
 

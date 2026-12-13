@@ -665,6 +665,25 @@ def create_app(
     def cover_requests(principal: Principal = Depends(schedule_manager)) -> dict:
         return attendance_call(availability_database.fetch_cover_requests, principal.tenant_id)
 
+    @app.post("/attendance/{shift_id}/correct/preview")
+    def preview_punch_correction(
+        shift_id: UUID, body: CorrectionRequest, principal: Principal = Depends(schedule_manager),
+    ) -> dict:
+        return attendance_call(
+            availability_database.preview_correction, principal.tenant_id, principal.user_id, shift_id, body,
+        )
+
+    @app.get("/attendance/{shift_id}/correct/{punch_id}")
+    def correction_chain(
+        shift_id: UUID, punch_id: UUID,
+        employee_id: Annotated[int, Query(ge=-(2**31), lt=2**31)],
+        principal: Principal = Depends(schedule_manager),
+    ) -> dict:
+        return attendance_call(
+            availability_database.fetch_correction_chain, principal.tenant_id, principal.user_id,
+            shift_id, employee_id, punch_id,
+        )
+
     @app.post("/attendance/{shift_id}/correct")
     def correct_punch(
         shift_id: UUID, body: CorrectionRequest, principal: Principal = Depends(schedule_manager),

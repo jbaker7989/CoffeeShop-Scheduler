@@ -3,10 +3,13 @@
 import os
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 from importlib import import_module
 from pathlib import Path
+from threading import Barrier
+from time import monotonic, sleep
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
@@ -240,6 +243,13 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
         result = preview_correction(self.conn, self.shift, str(self.actor), body)
         return result, body.model_copy(update={"review_revision": result["review_revision"]})
 
+    def correction_audits(self):
+        self.conn.execute("RESET ROLE")
+        count = self.conn.execute("SELECT count(*) FROM audit_log WHERE tenant_id = %s AND action = 'time_entry.correct'",
+                                  (self.tenant,)).fetchone()[0]
+        self.as_role("app_rw")
+        return count
+
     # spec: F73.ac17
     def test_preview_preserves_original_480_until_approval(self):
         ids = self.session()
@@ -250,7 +260,7 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
         self.assertEqual(projection["after"]["variance_minutes"], -15)
         self.assertEqual(projection["day"], DAY)
         self.assertEqual(self.conn.execute("SELECT count(*) FROM time_entries").fetchone()[0], 2)
-        self.assertEqual(self.conn.execute("SELECT count(*) FROM audit_log WHERE action = 'time_entry.correct'").fetchone()[0], 0)
+        self.assertEqual(self.correction_audits(), 0)
         self.assertEqual(board(self.conn, 1, DAY)["rows"][0].actual_minutes, 480)
         correct(self.conn, self.shift, str(self.actor), body)
         row, = board(self.conn, 1, DAY)["rows"]
@@ -273,7 +283,7 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
                     self.assertEqual(failure.exception.detail["code"], "invalid_punch_order")
         self.assertEqual(self.conn.execute("SELECT count(*) FROM time_entries").fetchone()[0], 4)
         self.assertEqual(board(self.conn, 1, DAY)["rows"][0].actual_minutes, 420)
-        self.assertEqual(self.conn.execute("SELECT count(*) FROM audit_log WHERE action = 'time_entry.correct'").fetchone()[0], 0)
+        self.assertEqual(self.correction_audits(), 0)
 
     # spec: F73.ac19
     def test_midnight_movement_and_microseconds_match_both_readers(self):
@@ -352,6 +362,265 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
         before = board(self.conn, 1, DAY)["rows"]
         self.assertEqual(evaluate(self.conn, END + timedelta(hours=12))["auto_logged_out"], 0)
         self.assertEqual(board(self.conn, 1, DAY)["rows"], before)
+
+    # spec: F73.ac18
+    # spec: F73.ac19
+    def test_existing_tie_keeps_capture_order_after_persisting_replacement(self):
+        ids = self.session(breaks=True)
+        # Two captured break edges at the same microsecond represent a known zero.
+        self.conn.execute("RESET ROLE")
+        self.conn.execute("ALTER TABLE time_entries DISABLE TRIGGER time_entries_append_only")
+        self.conn.execute("UPDATE time_entries SET punched_at = %s WHERE id = %s",
+                          (START + timedelta(hours=2, microseconds=123456), ids["break_start"]))
+        self.conn.execute("UPDATE time_entries SET punched_at = %s WHERE id = %s",
+                          (START + timedelta(hours=2, microseconds=123456), ids["break_end"]))
+        self.conn.execute("ALTER TABLE time_entries ENABLE TRIGGER time_entries_append_only")
+        self.as_role("app_rw")
+        reviewed, body = self.review(ids["break_start"], START + timedelta(hours=2, microseconds=123456))
+        correct(self.conn, self.shift, str(self.actor), body)
+        row, = board(self.conn, 1, DAY)["rows"]
+        self.assertFalse(row.incomplete)
+        self.assertEqual(row.actual_minutes, 480)
+        self.assertEqual(row.actual_minutes, reviewed["projections"][0]["after"]["actual_minutes"])
+
+    # spec: F73.ac18
+    def test_can_repair_incomplete_stream_without_creating_orphan(self):
+        ids = self.session(start=END + timedelta(minutes=15), end=END)
+        reviewed, body = self.review(ids["clock_in"], START)
+        self.assertTrue(reviewed["projections"][-1]["before"]["incomplete"])
+        correct(self.conn, self.shift, str(self.actor), body)
+        row, = board(self.conn, 1, DAY)["rows"]
+        self.assertEqual(row.actual_minutes, 480)
+        self.assertFalse(row.incomplete)
+
+    # spec: F73.ac19
+    def test_preview_includes_other_shifts_contributing_to_daily_row(self):
+        ids = self.session()
+        other = self.conn.execute("""
+            INSERT INTO shifts (tenant_id, schedule_id, location_id, start_at, end_at, role)
+            SELECT tenant_id, schedule_id, location_id, start_at - interval '12 hours',
+                   start_at - interval '10 hours', role FROM shifts WHERE shift_id = %s RETURNING shift_id
+        """, (self.shift,)).fetchone()[0]
+        self.conn.execute("INSERT INTO shift_assignments (tenant_id, employee_id, shift_id) VALUES (%s, 11, %s)",
+                          (self.tenant, other))
+        for kind, at in (("clock_in", START - timedelta(hours=12)), ("clock_out", START - timedelta(hours=10))):
+            self.conn.execute("""
+                INSERT INTO time_entries (tenant_id, employee_id, shift_id, kind, punched_at, source)
+                VALUES (%s, 11, %s, %s, %s, 'device')
+            """, (self.tenant, other, kind, at))
+        reviewed, body = self.review(ids["clock_in"], START + timedelta(minutes=15))
+        projection, = reviewed["projections"]
+        self.assertEqual((projection["before"]["actual_minutes"], projection["after"]["actual_minutes"]), (600, 585))
+        self.assertEqual(projection["after"]["scheduled_minutes"], 600)
+        correct(self.conn, self.shift, str(self.actor), body)
+        self.assertEqual(board(self.conn, 1, DAY)["rows"][0].actual_minutes, 585)
+
+
+@unittest.skipUnless(DSN and psycopg, "DATABASE_URL and psycopg are required")
+class CorrectionRaceTests(unittest.TestCase):
+    def setUp(self):
+        self.conn = self.enterContext(psycopg.connect(DSN))
+        self.tenant, self.actor, self.shift = TimeEntriesDatabaseTests.seed(self)
+        self.conn.commit()
+
+    def scoped(self, role="app_rw", employee=None):
+        from data_access.session import open_session_context
+        conn = psycopg.connect(DSN)
+        open_session_context(conn, role=role, tenant_id=self.tenant, employee_id=employee)
+        conn.execute("SET LOCAL statement_timeout = '5s'")
+        return conn
+
+    def prepare(self, *, closed=True):
+        from api.attendance import preview_correction
+        with self.scoped() as conn:
+            ids = {}
+            edges = [("clock_in", START)] + ([("clock_out", END)] if closed else [])
+            for kind, at in edges:
+                ids[kind] = conn.execute("""
+                    INSERT INTO time_entries (tenant_id, employee_id, shift_id, kind, punched_at, source)
+                    VALUES (%s, 11, %s, %s, %s, 'device') RETURNING id
+                """, (self.tenant, self.shift, kind, at)).fetchone()[0]
+        body = CorrectionRequest(employee_id=11, punch_id=ids["clock_in"], punched_at=START + timedelta(minutes=15),
+                                 note="Reviewed session")
+        with self.scoped() as conn:
+            reviewed = preview_correction(conn, self.shift, str(self.actor), body)
+        return ids, body.model_copy(update={"review_revision": reviewed["review_revision"]})
+
+    def assert_waiting(self, pid):
+        deadline = monotonic() + 3
+        while monotonic() < deadline:
+            if self.conn.execute("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = %s AND NOT granted)", (pid,)).fetchone()[0]:
+                return
+            sleep(0.01)
+        self.fail("Approval did not wait on the transaction-scoped lock")
+
+    # spec: F73.ac20
+    def test_different_punch_correction_serializes_and_unrelated_employee_can_punch(self):
+        from api.attendance import preview_correction
+        ids, body = self.prepare()
+        barrier = Barrier(2)
+        holder = self.enterContext(self.scoped())
+        peer = CorrectionRequest(employee_id=11, punch_id=ids["clock_out"], punched_at=END - timedelta(minutes=10),
+                                 note="Peer correction")
+        review = preview_correction(holder, self.shift, str(self.actor), peer)
+        correct(holder, self.shift, str(self.actor), peer.model_copy(update={"review_revision": review["review_revision"]}))
+
+        def approve():
+            with self.scoped() as conn:
+                pid = conn.info.backend_pid
+                barrier.wait(timeout=3)
+                try:
+                    correct(conn, self.shift, str(self.actor), body)
+                except AttendanceError as error:
+                    return pid, error.detail
+                return pid, None
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(approve)
+            barrier.wait(timeout=3)
+            waiting_pid = self.conn.execute("SELECT pid FROM pg_stat_activity WHERE application_name = '' AND wait_event = 'advisory' AND pid <> pg_backend_pid() LIMIT 1").fetchone()
+            # Query all waiting sessions if scheduling has not reached the lock yet.
+            deadline = monotonic() + 3
+            while waiting_pid is None and monotonic() < deadline:
+                self.conn.commit()
+                sleep(0.01)
+                waiting_pid = self.conn.execute("SELECT pid FROM pg_stat_activity WHERE wait_event = 'advisory' AND pid <> pg_backend_pid() LIMIT 1").fetchone()
+            self.assertIsNotNone(waiting_pid)
+            with self.scoped("app_employee", 12) as other:
+                other.execute("SET LOCAL statement_timeout = '500ms'")
+                punch(other, 12, PunchRequest(kind="clock_in", request_id=uuid4()))
+            holder.commit()
+            _, detail = future.result(timeout=5)
+            self.assertEqual(detail["code"], "attendance_changed")
+
+    # spec: F73.ac20
+    def test_sweep_waits_for_correction_and_uses_effective_clock_in(self):
+        from api.auto_logout import evaluate
+        _, body = self.prepare(closed=False)
+        holder = self.enterContext(self.scoped())
+        correct(holder, self.shift, str(self.actor), body)
+        barrier = Barrier(2)
+        worker_pid = []
+
+        def sweep():
+            with self.scoped() as conn:
+                worker_pid.append(conn.info.backend_pid)
+                barrier.wait(timeout=3)
+                return evaluate(conn, END + timedelta(hours=1))
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(sweep)
+            barrier.wait(timeout=3)
+            try:
+                self.assert_waiting(worker_pid[0])
+            finally:
+                holder.commit()
+            self.assertEqual(future.result(timeout=5)["auto_logged_out"], 1)
+        with self.scoped() as conn:
+            out = conn.execute("SELECT punched_at FROM time_entries WHERE tenant_id = %s AND kind = 'clock_out'", (self.tenant,)).fetchone()[0]
+            self.assertEqual(out, START + timedelta(hours=8, minutes=15))
+            with self.assertRaises(AttendanceError) as stale:
+                correct(conn, self.shift, str(self.actor), body)
+            self.assertEqual(stale.exception.detail["code"], "attendance_changed")
+
+    # spec: F73.ac21
+    def test_publication_week_lock_waits_then_recomputes_schedule_inputs(self):
+        from api.schedule_publish import lock_store_week
+        _, body = self.prepare()
+        holder = self.enterContext(self.scoped())
+        lock_store_week(holder, str(self.tenant), {"week_start": DAY, "location_id": 1})
+        holder.execute("UPDATE shifts SET end_at = end_at + interval '15 minutes' WHERE shift_id = %s", (self.shift,))
+        barrier = Barrier(2)
+        worker_pid = []
+
+        def approve():
+            with self.scoped() as conn:
+                worker_pid.append(conn.info.backend_pid)
+                barrier.wait(timeout=3)
+                try:
+                    correct(conn, self.shift, str(self.actor), body)
+                except AttendanceError as error:
+                    return error.detail
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(approve)
+            barrier.wait(timeout=3)
+            try:
+                self.assert_waiting(worker_pid[0])
+            finally:
+                holder.commit()
+            self.assertEqual(future.result(timeout=5)["code"], "attendance_changed")
+
+    # spec: F73.ac20
+    def test_employee_clock_out_invalidates_open_session_review(self):
+        _, body = self.prepare(closed=False)
+        barrier = Barrier(2)
+        holder = self.enterContext(self.scoped("app_employee", 11))
+        punch(holder, 11, PunchRequest(kind="clock_out", shift_id=self.shift, request_id=uuid4()))
+        worker_pid = []
+
+        def approve():
+            with self.scoped() as conn:
+                worker_pid.append(conn.info.backend_pid)
+                barrier.wait(timeout=3)
+                try:
+                    correct(conn, self.shift, str(self.actor), body)
+                except AttendanceError as error:
+                    return error.detail
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(approve)
+            barrier.wait(timeout=3)
+            try:
+                self.assert_waiting(worker_pid[0])
+            finally:
+                holder.commit()
+            self.assertEqual(future.result(timeout=5)["code"], "attendance_changed")
+
+    # spec: F73.ac17
+    # spec: F73.ac20
+    def test_gateway_preview_is_readonly_and_consistent_during_peer_write(self):
+        from api import attendance
+        from api.db import GatewayDatabase
+        ids, body = self.prepare()
+        peer = CorrectionRequest(employee_id=11, punch_id=ids["clock_out"], punched_at=END - timedelta(minutes=10),
+                                 note="Concurrent peer")
+        with self.scoped() as conn:
+            reviewed = attendance.preview_correction(conn, self.shift, str(self.actor), peer)
+        peer = peer.model_copy(update={"review_revision": reviewed["review_revision"]})
+        self.conn.commit()
+        barrier = Barrier(2)
+        between = attendance._between
+        settings = []
+
+        def pause_snapshot(conn, *args):
+            if conn is self.conn:
+                settings.append((conn.execute("SHOW transaction_isolation").fetchone()[0],
+                                 conn.execute("SHOW transaction_read_only").fetchone()[0]))
+                barrier.wait(timeout=3)
+                barrier.wait(timeout=3)
+            return between(conn, *args)
+
+        gateway = GatewayDatabase()
+        pool = Mock()
+        pool.connection.side_effect = lambda: nullcontext(self.conn)
+        with patch.object(gateway, "_pool_for_request", return_value=pool), patch.object(attendance, "_between", side_effect=pause_snapshot):
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(gateway.preview_correction, str(self.tenant), str(self.actor), self.shift, body)
+                barrier.wait(timeout=3)
+                try:
+                    with self.scoped() as writer:
+                        correct(writer, self.shift, str(self.actor), peer)
+                finally:
+                    barrier.wait(timeout=3)
+                preview = future.result(timeout=5)
+        self.assertEqual(settings, [("repeatable read", "on")])
+        self.assertEqual(preview["review_revision"], body.review_revision)
+        self.assertEqual(preview["projections"][0]["before"]["actual_minutes"], 480)
+        with self.scoped() as conn:
+            with self.assertRaises(AttendanceError) as stale:
+                correct(conn, self.shift, str(self.actor), body)
+            self.assertEqual(stale.exception.detail["code"], "attendance_changed")
 
 
 @unittest.skipUnless(DSN and psycopg, "DATABASE_URL and psycopg are required")
