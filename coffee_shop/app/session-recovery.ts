@@ -6,7 +6,7 @@ export type SessionRecoveryAction = "retry" | "login";
 export type RecoveryIdentity = {
   user_id: string; tenant_id: string; role: string; employee_id?: number | null;
 };
-export type RecoveryStatus = "restoring" | "reconfirm" | "discard";
+export type RecoveryStatus = "restoring" | "restored" | "reconfirm" | "discard";
 
 export function decideSessionRecovery(status: number, attempted: boolean): SessionRecoveryAction {
   return status === 200 && !attempted ? "retry" : "login";
@@ -55,12 +55,17 @@ export function createRecoveryFetch(
   transport: typeof fetch, renew: () => Promise<RecoveryIdentity | null>,
   before: RecoveryIdentity, status: (value: RecoveryStatus) => void,
 ): typeof fetch {
+  let awaitingReconfirmation = false;
   return async (input, init) => {
     const response = await transport(input, init);
     const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
     const raw = input instanceof Request ? input.url : String(input);
-    // The browser adapter passes only same-origin API requests. GETs retain normal navigation policy.
-    if (response.status !== 401 || method === "GET" || method === "HEAD" || !raw.includes("/api/")
+    if (response.ok && awaitingReconfirmation && method !== "GET" && method !== "HEAD") {
+      awaitingReconfirmation = false;
+      status("restored");
+    }
+    // The browser adapter passes only same-origin API requests. Sign-out never renews a session.
+    if (response.status !== 401 || !raw.includes("/api/")
       || raw.split("?")[0].endsWith("/api/auth/logout")) return response;
     status("restoring");
     const after = await renew();
@@ -68,6 +73,17 @@ export function createRecoveryFetch(
       status("discard");
       return response;
     }
+    if (method === "GET" || method === "HEAD") {
+      try {
+        const retried = await transport(input, init);
+        status(retried.status === 401 || retried.status === 403 ? "discard" : "restored");
+        return retried;
+      } catch (error) {
+        status("discard");
+        throw error;
+      }
+    }
+    awaitingReconfirmation = true;
     status("reconfirm");
     return Response.json({ detail: {
       code: "session_recovered", message: "Session restored. Review your draft and submit again to confirm.",

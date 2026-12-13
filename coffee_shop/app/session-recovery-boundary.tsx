@@ -11,7 +11,7 @@ export function SessionRecoveryBoundary({ identity, children }: { identity: Reco
     const prefix = tenantPrefix(window.location.pathname);
     const transport = createTenantFetch(prefix, window.location.origin, original.bind(window));
     const recover = createRecoveryFetch(transport, () => renewBrowserSession(prefix, transport), identity, (value) => {
-      setStatus(value);
+      setStatus((current) => current === "discard" ? "discard" : value);
       if (value === "discard") window.location.replace(`${prefix}/login`);
     });
     const wrapped: typeof fetch = (input, init) => {
@@ -27,6 +27,7 @@ export function SessionRecoveryBoundary({ identity, children }: { identity: Reco
   return <>
     {status && <p role="status" className="mx-auto max-w-7xl px-5 py-3 text-sm">
       {status === "restoring" ? "Restoring your session. Your draft is still here…"
+        : status === "restored" ? "Session restored. You can continue your work."
         : status === "reconfirm" ? "Session restored. Review your draft and submit again to confirm."
           : "Your session changed or ended. Returning to sign-in…"}
     </p>}
