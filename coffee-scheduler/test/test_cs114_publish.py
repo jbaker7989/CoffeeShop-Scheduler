@@ -177,6 +177,27 @@ def test_superseded_unpublished_draft_is_not_a_successful_retry(market):
     assert caught.value.status == 409
 
 
+# spec: F74.ac17
+def test_retry_returns_original_result_after_open_shift_publication(market):
+    reviewed = review(market)
+    first = publish(market, reviewed)
+    # Open-shift confirmation writes another immutable version on the SAME schedule.
+    with psycopg.connect(DSN) as conn:
+        open_session_context(conn, role="app_rw", tenant_id=market.tenant)
+        target = publication._target(conn, market.schedule)
+        publication.lock_store_week(conn, str(market.tenant), target)
+        snapshot = publication._snapshot(publication._assignments(conn, market.schedule))
+        now = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+        publication.write_publication(conn, target, str(market.editor), now, 2, snapshot, snapshot)
+    retry = publish(market, reviewed)
+    assert (retry["version"], retry["published_at"], retry["published_by"]) == (
+        first["version"], first["published_at"], first["published_by"],
+    )
+    with psycopg.connect(DSN) as conn:
+        assert conn.execute("SELECT count(*) FROM schedule_versions WHERE schedule_id=%s", (market.schedule,)).fetchone() == (2,)
+        assert conn.execute("SELECT count(*) FROM schedule_notifications WHERE schedule_id=%s", (market.schedule,)).fetchone() == (2,)
+
+
 # spec: F74.ac18
 def test_concurrent_stores_publish_independent_baselines(market):
     reviews = [review(market), review(market, market.other)]
