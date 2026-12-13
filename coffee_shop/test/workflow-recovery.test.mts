@@ -160,3 +160,19 @@ test("a second read denial terminates instead of recursing into renewal", async 
   assert.equal(renewals, 1);
   assert.deepEqual(statuses, ["restoring", "discard"]);
 });
+
+// spec: F61.ac9 — explicit resubmission clears the reconfirmation prompt after a successful save.
+// spec: F61.ac10 — the second write occurs only when the caller submits again.
+test("a later explicit successful write clears the reconfirmation status", async () => {
+  let calls = 0;
+  const statuses: string[] = [];
+  const fetcher = createRecoveryFetch(async () => {
+    calls++;
+    return new Response(null, { status: calls === 1 ? 401 : 200 });
+  }, async () => identity, identity, (status) => statuses.push(status));
+  assert.equal((await fetcher("/api/example", { method: "POST" })).status, 409);
+  assert.equal(calls, 1);
+  assert.equal((await fetcher("/api/example", { method: "POST" })).status, 200);
+  assert.equal(calls, 2);
+  assert.deepEqual(statuses, ["restoring", "reconfirm", "restored"]);
+});
