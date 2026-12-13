@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from compliance import engine, site_supervision
 from data_access.session import execute_statement
@@ -30,7 +30,14 @@ class ReviewedPublication(BaseModel):
     location_id: int = Field(strict=True, ge=-(2**31), lt=2**31)
     week_start: date
     baseline_schedule_id: UUID | None
-    baseline_version: int | None = Field(strict=True, ge=0, lt=2**31)
+    baseline_version: int | None = Field(strict=True, ge=1, lt=2**31)
+
+    @field_validator("week_start", mode="before")
+    @classmethod
+    def calendar_date(cls, value):
+        if not isinstance(value, str) or len(value) != 10:
+            raise ValueError("Use an ISO calendar date for the reviewed week.")
+        return value
 
     @model_validator(mode="after")
     def paired_baseline(self):
