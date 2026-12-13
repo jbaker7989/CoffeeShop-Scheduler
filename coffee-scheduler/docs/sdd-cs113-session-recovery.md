@@ -27,3 +27,14 @@ CS-113 active-workflow audit. No database or mutation endpoint changes.
 
 ## Expected outcome
 Renewal restores the current permitted workflow and requires explicit resubmission of writes.
+
+## Development-path integration discovered during CS-113
+- **F70.ac6**: A validated tenant-prefixed return page dispatches to the corresponding existing Next page without dropping the browser's tenant prefix.
+- **F61.ac14**: A development browser login or renewal scopes its refresh cookie to the resolver's canonical tenant-prefixed auth path.
+
+The original development integration only rewrote dashboard pages and emitted a root auth-path
+refresh cookie; browsers therefore withheld that cookie from tenant-prefixed refresh requests.
+Keep the resolver's validated development prefix in request scope for cookie issuance, route
+protected page rewrites after gateway rewrites, and carry the browser prefix into server and
+client API requests. Root sign-in/landing requests retain this prefix. Production cookie paths
+remain unchanged. This is a CS-113 integration defect; no migration is needed.
