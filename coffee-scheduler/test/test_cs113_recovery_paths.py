@@ -9,11 +9,12 @@ SCHEDULER_ROOT = Path(__file__).resolve().parents[1]
 if str(SCHEDULER_ROOT) not in sys.path:
     sys.path.insert(0, str(SCHEDULER_ROOT))
 
+from fastapi.testclient import TestClient
+
 from api.app import create_app
 from api.routing import TenantRoutingConfig
 from auth.api import BrowserCookieConfig
 from auth.service import TenantAuthService
-from fastapi.testclient import TestClient
 
 
 class RecoveryPathTests(unittest.TestCase):

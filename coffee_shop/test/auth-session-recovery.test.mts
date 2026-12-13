@@ -13,7 +13,7 @@ registerHooks({
       if (specifier === "next/navigation") return {
         url: `data:text/javascript,export function redirect(path) { throw new Error(path); }`, shortCircuit: true,
       };
-      if (specifier === "./auth-route") return nextResolve("./auth-route.ts", context);
+      if (specifier === "./auth-route" || specifier === "./session-recovery") return nextResolve(`${specifier}.ts`, context);
     }
     return nextResolve(specifier, context);
   },

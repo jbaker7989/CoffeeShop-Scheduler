@@ -114,3 +114,20 @@ test("logout is never intercepted as a recoverable write", async () => {
   assert.equal(response.status, 401);
   assert.equal(attempts, 0);
 });
+
+// spec: F70.ac6 — mounted workflows keep API requests within the selected tenant.
+test("tenant API transport scopes local requests and preserves foreign requests", async () => {
+  const { createTenantFetch } = await import("../app/session-recovery.ts");
+  const calls: string[] = [];
+  const scoped = createTenantFetch("/t/acme", "https://localhost", async (input, init) => {
+    calls.push(input instanceof Request ? input.url : String(input));
+    if (input instanceof Request) assert.equal(await input.text(), "draft");
+    else assert.equal(init?.method, "POST");
+    return new Response(null, { status: 200 });
+  });
+  await scoped("/api/example?week=2026-12-07", { method: "POST" });
+  await scoped(new Request("https://localhost/api/example", { method: "PATCH", body: "draft" }));
+  await scoped("https://foreign.test/api/example", { method: "POST" });
+  assert.deepEqual(calls, ["https://localhost/t/acme/api/example?week=2026-12-07",
+    "https://localhost/t/acme/api/example", "https://foreign.test/api/example"]);
+});
