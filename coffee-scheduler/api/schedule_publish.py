@@ -430,10 +430,9 @@ def lock_store_week(conn, tenant_id, target):
 
 def publish(conn, tenant_id: str, actor: str, schedule_id: UUID, reviewed: dict | None = None) -> dict:
     target = _target(conn, schedule_id, draft_revision=True)
-    seen_live = _live(conn, target)
     # Trusted in-process callers retain a call-time precondition. HTTP callers must
     # supply the explicit review captured by the manager's earlier preflight.
-    reviewed = ReviewedPublication.model_validate(reviewed if reviewed is not None else _review(target, seen_live))
+    reviewed = ReviewedPublication.model_validate(reviewed if reviewed is not None else _review(target, _live(conn, target)))
     lock_store_week(conn, tenant_id, target)
     locked = _target(conn, schedule_id, lock=True, draft_revision=True)
     if ((locked["location_id"], locked["week_start"]) != (reviewed.location_id, reviewed.week_start)
@@ -442,10 +441,14 @@ def publish(conn, tenant_id: str, actor: str, schedule_id: UUID, reviewed: dict 
     target = locked
     if target["row_version"] != reviewed.revision:
         _review_conflict("The draft changed since review.")
-    # Published revisions are immutable, including after supersession. A lost
-    # response must replay that result even though publication changed the baseline.
+    # Claims can append publications to the same schedule. Replay its FIRST
+    # immutable snapshot's metadata, even after a claim or later supersession.
     if target["status"] == "published" or (target["status"] == "superseded" and target["published_at"] is not None):
-        return {**target, "changed": False}
+        original = next((row for row in reversed(versions(conn, schedule_id))
+                         if row["schedule_id"] == schedule_id), None)
+        metadata = {key: original[key] for key in ("version", "published_at", "published_by")} if original else {}
+        return {**target, **metadata, "status": "published",
+                "published_by": str(original["published_by"]) if original else target["published_by"], "changed": False}
     if target["status"] != "draft":
         raise PublicationError(409, "Only a draft can be published.")
 
