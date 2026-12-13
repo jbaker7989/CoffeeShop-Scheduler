@@ -109,7 +109,9 @@ def test_notification_routes_derive_identity_from_session(role, employee_id, exp
 # spec: F74.ac13
 @pytest.mark.parametrize("body", [None, {}, {**REVIEW, "revision": True}, {**REVIEW, "revision": "7"},
                                   {**REVIEW, "revision": 0}, {**REVIEW, "revision": 2**31},
-                                  {**REVIEW, "baseline_version": 1}, {**REVIEW, "tenant_id": TENANT}])
+                                  {**REVIEW, "baseline_version": 1}, {**REVIEW, "tenant_id": TENANT},
+                                  {**REVIEW, "location_id": True}, {**REVIEW, "week_start": 0},
+                                  {**REVIEW, "baseline_schedule_id": str(SCHEDULE), "baseline_version": 0}])
 def test_publish_requires_explicit_review_before_io(body):
     api, storage = client("manager")
     assert api.post(f"/schedule/{SCHEDULE}/publish", json=body).status_code == 422
