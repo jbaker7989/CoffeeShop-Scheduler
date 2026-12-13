@@ -18,6 +18,19 @@ export type Punch = {
 };
 // A system-sourced punch is one the 8-hour auto-logout sweep created.
 export const isAutoLogout = (punch: Pick<Punch, "source">) => punch.source === "system";
+export type SessionReview = {
+  clock_in_id: string | null;
+  clock_in: string | null;
+  clock_out: string | null;
+  recorded_minutes: number | null;
+  incomplete: boolean;
+  approval_status: "pending" | "approved" | "rejected" | "no_record";
+  review_label: string;
+  review_origin: "unlinked" | "business_date_mismatch";
+  approval_id?: string | null;
+  decided_at?: string | null;
+  decided_by?: string | null;
+};
 export type Variance = {
   employee_id: number;
   day: string;
@@ -31,6 +44,7 @@ export type Variance = {
   incomplete: boolean;
   unscheduled: boolean;
   punches: Punch[];
+  sessions?: SessionReview[];
 };
 export type Timesheet = { today: string; week: string; timezone: string; rows: Variance[] };
 export type ClockData = Pick<Timesheet, "today" | "timezone"> & {
@@ -117,10 +131,29 @@ export async function fetchUnscheduledApprovals(): Promise<UnscheduledApproval[]
 }
 
 export async function decideUnscheduledApproval(id: string, decision: "approve" | "reject") {
-  const response = await fetch(`/api/attendance/unscheduled-approvals/${encodeURIComponent(id)}/decide`, {
+  const path = `/api/attendance/unscheduled-approvals/${encodeURIComponent(id)}/decide`;
+  const init = {
     method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ decision }),
-  });
+  } satisfies RequestInit;
+  // A lost response may follow a committed transition. The same scoped request
+  // is idempotent and returns the stored actor/time rather than deciding again.
+  let response: Response | undefined;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      response = await fetch(path, init);
+      if (attempt === 0 && [408, 502, 503, 504].includes(response.status)) continue;
+      break;
+    } catch (error) {
+      if (attempt === 1) throw error;
+    }
+  }
+  if (!response) throw new Error("Unable to update the approval.");
+  if (response.status === 409) {
+    const body = await response.json();
+    const recorded = body?.detail?.approval;
+    if (recorded?.id === id && ["approved", "rejected"].includes(recorded.status)) return recorded;
+  }
   if (!response.ok) throw new Error("Unable to update the approval.");
   return response.json();
 }

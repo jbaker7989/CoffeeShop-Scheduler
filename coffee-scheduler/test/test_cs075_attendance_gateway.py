@@ -120,5 +120,29 @@ def test_no_show_gateway_enforces_manager_role_and_uses_principal_tenant(role, s
         assert storage.mock_calls == []
 
 
+# spec: F73.ac33
+def test_review_decision_passes_real_actor_and_returns_scoped_conflicting_result():
+    client, storage = make_client("manager")
+    result = {"id": str(REQUEST), "status": "approved", "decided_by": ACTOR, "decided_at": "2027-04-05T12:00:00Z"}
+    storage.decide_unscheduled_approval.return_value = result
+    path = f"/attendance/unscheduled-approvals/{REQUEST}/decide"
+    assert client.post(path, json={"decision": "approve"}).json() == result
+    storage.decide_unscheduled_approval.assert_called_once_with(TENANT, REQUEST, "approve", ACTOR)
+    conflict = client.post(path, json={"decision": "reject"})
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"]["approval"] == result
+    storage.decide_unscheduled_approval.return_value = None
+    assert client.post(path, json={"decision": "approve"}).status_code == 404
+
+
+# spec: F73.ac34
+@pytest.mark.parametrize("role", ["staff", "read_only"])
+def test_review_queue_and_decisions_reject_non_managers(role):
+    client, storage = make_client(role, 11)
+    assert client.get("/attendance/unscheduled-approvals").status_code == 403
+    assert client.post(f"/attendance/unscheduled-approvals/{REQUEST}/decide", json={"decision": "approve"}).status_code == 403
+    assert storage.mock_calls == []
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
