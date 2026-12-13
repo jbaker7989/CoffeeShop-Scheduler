@@ -237,6 +237,102 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
             VALUES (%s, 11, %s, %s, %s, 'device') RETURNING id
         """, (self.tenant, self.shift, kind, at)).fetchone()[0] for kind, at in edges}
 
+    def multishift_sweep(self, *, corrected=False, earlier_unlinked=False,
+                         later_unlinked=False, later_closed=True):
+        from api.auto_logout import evaluate
+
+        later_start = START + timedelta(hours=12)
+        later_end = later_start + timedelta(hours=4)
+        later_shift = self.conn.execute("""
+            INSERT INTO shifts (tenant_id, schedule_id, location_id, start_at, end_at, role)
+            SELECT tenant_id, schedule_id, location_id, %s, %s, role FROM shifts
+            WHERE tenant_id = %s AND shift_id = %s RETURNING shift_id
+        """, (later_start, later_end, self.tenant, self.shift)).fetchone()[0]
+        self.conn.execute("""
+            INSERT INTO shift_assignments (tenant_id, shift_id, employee_id) VALUES (%s, %s, 11)
+        """, (self.tenant, later_shift))
+        self.conn.execute("UPDATE tenants SET jurisdiction = 'NY' WHERE id = %s", (self.tenant,))
+        earlier_stream = None if earlier_unlinked else self.shift
+        later_stream = None if later_unlinked else later_shift
+        self.as_role("app_rw")
+
+        def insert(stream, kind, at):
+            return self.conn.execute("""
+                INSERT INTO time_entries (tenant_id, employee_id, shift_id, kind, punched_at, source)
+                VALUES (%s, 11, %s, %s, %s, 'device') RETURNING id
+            """, (self.tenant, stream, kind, at)).fetchone()[0]
+
+        clock_in_id = insert(earlier_stream, "clock_in", START)
+        effective_start = START
+        if corrected:
+            effective_start += timedelta(minutes=15)
+            _, body = self.review(clock_in_id, effective_start)
+            clock_in_id = correct(self.conn, self.shift, str(self.actor), body)["id"]
+        insert(later_stream, "clock_in", later_start)
+        if later_closed:
+            insert(later_stream, "clock_out", later_end)
+
+        def entries(stream):
+            return self.conn.execute("""
+                SELECT id, kind, punched_at, source FROM time_entries
+                WHERE tenant_id = %s AND shift_id IS NOT DISTINCT FROM %s ORDER BY punched_at, id
+            """, (self.tenant, stream)).fetchall()
+
+        later_before = entries(later_stream)
+        sweep_at = later_start + timedelta(hours=9)
+        self.assertEqual(evaluate(self.conn, sweep_at), {"auto_logged_out": 1 if later_closed else 2})
+        system = [row[1:] for row in entries(earlier_stream) if row[3] == "system"]
+        self.assertEqual(system, [
+            ("break_start", effective_start + timedelta(hours=4), "system"),
+            ("break_end", effective_start + timedelta(hours=4, minutes=30), "system"),
+            ("clock_out", effective_start + timedelta(hours=8), "system"),
+        ])
+        alert, = self.conn.execute("""
+            SELECT a.clock_in_id, a.clock_out_id, a.auto_logout_at
+            FROM auto_logout_alerts a JOIN time_entries te ON te.id = a.clock_out_id
+                AND te.tenant_id = a.tenant_id
+            WHERE a.tenant_id = %s AND te.shift_id IS NOT DISTINCT FROM %s
+        """, (self.tenant, earlier_stream)).fetchall()
+        self.assertEqual(str(alert[0]), str(clock_in_id))
+        self.assertEqual(alert[1], entries(earlier_stream)[-1][0])
+        self.assertEqual(alert[2], effective_start + timedelta(hours=8))
+        if later_closed:
+            self.assertEqual(entries(later_stream), later_before)
+        else:
+            self.assertEqual(entries(later_stream)[-1][1:],
+                             ("clock_out", later_start + timedelta(hours=8), "system"))
+        counts_sql = "SELECT (SELECT count(*) FROM time_entries), (SELECT count(*) FROM auto_logout_alerts)"
+        counts = self.conn.execute(counts_sql).fetchone()
+        self.assertEqual(evaluate(self.conn, sweep_at + timedelta(days=1)), {"auto_logged_out": 0})
+        self.assertEqual(self.conn.execute(counts_sql).fetchone(), counts)
+
+    # spec: F73.ac23
+    # spec: F73.ac24
+    # spec: F73.ac25
+    # spec: F73.ac26
+    # spec: F73.ac27
+    def test_multishift_sweep_closes_earlier_stint_despite_later_clock_out(self):
+        self.multishift_sweep()
+
+    # spec: F73.ac23
+    # spec: F73.ac25
+    # spec: F73.ac27
+    def test_multishift_sweep_uses_corrected_earlier_clock_in(self):
+        self.multishift_sweep(corrected=True)
+
+    # spec: F73.ac28
+    def test_multishift_sweep_keeps_unlinked_and_linked_streams_separate(self):
+        self.multishift_sweep(earlier_unlinked=True)
+
+    # spec: F73.ac28
+    def test_multishift_sweep_unlinked_clock_out_cannot_close_linked_stint(self):
+        self.multishift_sweep(later_unlinked=True)
+
+    # spec: F73.ac29
+    # spec: F73.ac27
+    def test_multishift_sweep_closes_two_open_shifts_at_their_own_caps(self):
+        self.multishift_sweep(later_closed=False)
+
     def review(self, punch_id, at):
         from api.attendance import preview_correction
         body = CorrectionRequest(employee_id=11, punch_id=punch_id, punched_at=at, note="Verified time")
