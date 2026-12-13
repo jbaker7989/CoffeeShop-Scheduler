@@ -159,7 +159,8 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
           )}
           {roster.status === "draft" && (
             <section className={panel}>
-              <DraftPublication key={roster.schedule_id} scheduleId={roster.schedule_id} check={check} />
+              <DraftPublication key={roster.schedule_id} scheduleId={roster.schedule_id} check={check}
+                roster={{ ...roster, location_id: location }} />
             </section>
           )}
           <section className={panel}>
