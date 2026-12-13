@@ -146,6 +146,17 @@ class SessionReviewContract(unittest.TestCase):
         self.assertEqual(session["review_origin"], "business_date_mismatch")
         self.assertEqual(session["approval_status"], "no_record")
 
+    # spec: F73.ac32
+    def test_incomplete_break_history_keeps_row_total_but_session_minutes_unknown(self):
+        start = datetime(2027, 4, 5, 12, tzinfo=UTC)
+        events = [Punch(uuid4(), 11, None, kind, start + timedelta(hours=hour)) for kind, hour in (
+            ("clock_in", 0), ("break_start", 4), ("clock_out", 8),
+        )]
+        row, = calculate_variance([], events, "UTC")
+        self.assertEqual(row.actual_minutes, 480)
+        self.assertTrue(row.sessions[0]["incomplete"])
+        self.assertIsNone(row.sessions[0]["recorded_minutes"])
+
 
 if __name__ == "__main__":
     unittest.main()

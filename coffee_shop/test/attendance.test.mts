@@ -186,6 +186,11 @@ test("lost response retries the same decision and scoped conflicts reconcile the
   assert.deepEqual(await decideUnscheduledApproval("request-a", "approve"), recorded);
   assert.equal(request.mock.calls.length, 2);
   assert.deepEqual(request.mock.calls[0].arguments, request.mock.calls[1].arguments);
+  calls = 0;
+  request.mock.mockImplementation(async () => ++calls === 1
+    ? Response.json({}, { status: 504 }) : Response.json(recorded));
+  assert.deepEqual(await decideUnscheduledApproval("request-a", "approve"), recorded);
+  assert.equal(calls, 2);
   request.mock.mockImplementation(async () => Response.json({ detail: { approval: recorded } }, { status: 409 }));
   assert.deepEqual(await decideUnscheduledApproval("request-a", "reject"), recorded);
   request.mock.mockImplementation(async () => Response.json({}, { status: 500 }));
