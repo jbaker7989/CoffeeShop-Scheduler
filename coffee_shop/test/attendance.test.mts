@@ -179,6 +179,26 @@ test("component timeout blocks another approval until the effective chain is rea
   assert.match(paths[4], /\/preview$/);
 });
 
+// spec: F73.ac19
+// spec: F73.ac22
+test("timeout recovery never confuses distinct microsecond timestamps", async (t) => {
+  const ui = formHarness(t);
+  ui.change("punched_at", "2027-04-06T02:15:00.000123Z");
+  ui.change("note", "Clock verified");
+  t.mock.method(globalThis, "fetch", async (path: string) => {
+    if (path.endsWith("/preview")) return Response.json(previewResult);
+    if (path.includes("?employee_id=")) return Response.json({
+      effective_punch: { ...punch, id: "another-change", punched_at: "2027-04-06T02:15:00.000999Z", correction_note: "Clock verified" },
+      chain: [punch],
+    });
+    throw new DOMException("Response lost", "TimeoutError");
+  });
+  await (ui.find("form").onSubmit as (event: object) => Promise<void>)({ preventDefault() {} });
+  await (ui.find("button", "Approve correction").onClick as () => Promise<void>)();
+  assert.doesNotMatch(renderToStaticMarkup(ui.render()), /Correction saved/);
+  assert.match(renderToStaticMarkup(ui.render()), /Review the impact again/);
+});
+
 // spec: F73.ac5
 // spec: F73.ac8
 test("clock renders punch actions and local-time attendance with unscheduled status", () => {
