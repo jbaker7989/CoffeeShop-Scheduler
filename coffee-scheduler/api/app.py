@@ -68,6 +68,7 @@ from .open_shift_claims import ClaimDecision, ClaimQuoteUpdate, ClaimRequest
 from .open_shifts import OpenShiftCreate, OpenShiftPost, OpenShiftSolverPost
 from .routing import TenantResolver, TenantRoutingConfig, TenantRoutingMiddleware
 from .schedule_edit_request import AssignmentAdd, AssignmentSpan, parse_assignment_id, parse_revision
+from .schedule_publish import ReviewedPublication
 from .time_off_request import TimeOffCreate, TimeOffDecision
 
 if TYPE_CHECKING:
@@ -884,9 +885,12 @@ def create_app(
         return publication_call(publication_database().check_schedule_publication, principal.tenant_id, schedule_id)
 
     @app.post("/schedule/{schedule_id}/publish")
-    def publish_schedule(schedule_id: UUID, principal: Principal = Depends(schedule_manager)) -> dict:
+    def publish_schedule(
+        schedule_id: UUID, reviewed: ReviewedPublication, principal: Principal = Depends(schedule_manager),
+    ) -> dict:
         return publication_call(
             publication_database().publish_schedule, principal.tenant_id, principal.user_id, schedule_id,
+            reviewed.model_dump(mode="json"),
         )
 
     @app.get("/schedule/{schedule_id}/versions")

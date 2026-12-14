@@ -17,6 +17,8 @@ from auth.service import Principal, TenantAuthService
 
 TENANT, ACTOR = str(uuid4()), str(uuid4())
 SCHEDULE, NOTICE = uuid4(), uuid4()
+REVIEW = {"revision": 7, "location_id": 17, "week_start": "2027-01-04",
+          "baseline_schedule_id": None, "baseline_version": None}
 HEADERS = {"Authorization": "Bearer signed"}
 
 
@@ -45,7 +47,7 @@ def test_publish_and_history_role_matrix(role, allowed):
     storage.publish_schedule.return_value = {"changed": True, "version": 2}
     storage.fetch_schedule_versions.return_value = [version]
     storage.check_schedule_publication.return_value = {"can_publish": True, "issues": []}
-    post = api.post(f"/schedule/{SCHEDULE}/publish")
+    post = api.post(f"/schedule/{SCHEDULE}/publish", json=REVIEW)
     check = api.get(f"/schedule/{SCHEDULE}/publish-check")
     history = api.get(f"/schedule/{SCHEDULE}/versions")
     detail = api.get(f"/schedule/versions/2?schedule_id={SCHEDULE}")
@@ -56,7 +58,7 @@ def test_publish_and_history_role_matrix(role, allowed):
         assert check.json()["can_publish"]
         assert history.json() == {"versions": [version]}
         assert detail.json() == version
-        storage.publish_schedule.assert_called_once_with(TENANT, ACTOR, SCHEDULE)
+        storage.publish_schedule.assert_called_once_with(TENANT, ACTOR, SCHEDULE, REVIEW)
         storage.fetch_schedule_versions.assert_called_with(TENANT, SCHEDULE, version=2)
     else:
         assert storage.mock_calls == []
@@ -67,7 +69,7 @@ def test_publish_refusal_preserves_binding_rule():
     api, storage = client("manager")
     issue = {"group": "legality", "rule_id": "minor-cap", "reason": "Four hours maximum", "employee_id": 11}
     storage.publish_schedule.side_effect = PublicationError(409, "Publication blocked", [issue])
-    response = api.post(f"/schedule/{SCHEDULE}/publish")
+    response = api.post(f"/schedule/{SCHEDULE}/publish", json=REVIEW)
     assert response.status_code == 409
     assert response.json()["detail"]["issues"] == [issue]
 
@@ -102,6 +104,18 @@ def test_notification_routes_derive_identity_from_session(role, employee_id, exp
         assert api.post(f"/me/notifications/{uuid4()}/read").status_code == 404
     else:
         assert storage.mock_calls == []
+
+
+# spec: F74.ac13
+@pytest.mark.parametrize("body", [None, {}, {**REVIEW, "revision": True}, {**REVIEW, "revision": "7"},
+                                  {**REVIEW, "revision": 0}, {**REVIEW, "revision": 2**31},
+                                  {**REVIEW, "baseline_version": 1}, {**REVIEW, "tenant_id": TENANT},
+                                  {**REVIEW, "location_id": True}, {**REVIEW, "week_start": 0},
+                                  {**REVIEW, "baseline_schedule_id": str(SCHEDULE), "baseline_version": 0}])
+def test_publish_requires_explicit_review_before_io(body):
+    api, storage = client("manager")
+    assert api.post(f"/schedule/{SCHEDULE}/publish", json=body).status_code == 422
+    storage.publish_schedule.assert_not_called()
 
 
 if __name__ == "__main__":

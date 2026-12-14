@@ -115,3 +115,24 @@ distinct database microseconds; recovery now compares normalized instants at dat
 The auto-logout change minimally addresses BUG-102 by selecting effective clock-ins and clock-outs
 again after the shared writer lock. BUG-108's independent cross-shift sweep closure remains outside
 this change. No-show regression coverage confirms approved corrections retain clock-in evidence.
+
+## BUG-108: auto-logout stream boundaries
+
+Description: A later worked shift must not hide an earlier abandoned shift for the same employee.
+The sweep pairs effective punches by tenant, employee and shift; NULL shift IDs identify the
+unlinked stream. It retains the shared attendance lock and re-reads effective punches after locking.
+
+- **F73.ac23** A later linked shift's effective clock-out does not prevent closure of an earlier open shift at eight elapsed hours from its effective clock-in.
+- **F73.ac24** An auto-closed NY stint contains the existing unpaid meal break from hour four through hour four plus thirty minutes.
+- **F73.ac25** An auto-closed stint has one manager alert referencing its effective clock-in and generated clock-out.
+- **F73.ac26** A completed later shift retains its original punches after the sweep.
+- **F73.ac27** A repeated sweep leaves punch and alert counts unchanged.
+- **F73.ac28** Linked and unlinked clock-outs cannot close each other's open stints.
+- **F73.ac29** A later open shift closes at its own effective clock-in plus eight hours.
+
+Edge cases: corrected earlier clock-ins, completed later shifts, two abandoned shifts, and
+unlinked punches on either side of a linked stream. Existing F73.ac20 tests protect post-lock
+effective reads and corrected completed sessions (BUG-102 and CS-111).
+
+Cross-references: BUG-108, BUG-102, CS-111, time_entries, auto_logout_alerts, F73.ac20.
+Expected outcome: each abandoned attendance stream closes independently and idempotently.

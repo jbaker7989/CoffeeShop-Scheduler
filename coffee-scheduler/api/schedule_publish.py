@@ -2,12 +2,13 @@
 
 from collections import Counter, defaultdict
 from dataclasses import replace
-from datetime import UTC, timedelta
+from datetime import UTC, date, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from compliance import engine, site_supervision
 from data_access.session import execute_statement
@@ -20,6 +21,29 @@ class PublicationError(Exception):
         super().__init__(message)
         self.status = status
         self.detail = {"message": message, "issues": issues or []}
+
+
+class ReviewedPublication(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    revision: int = Field(strict=True, ge=1, lt=2**31)
+    location_id: int = Field(strict=True, ge=-(2**31), lt=2**31)
+    week_start: date
+    baseline_schedule_id: UUID | None
+    baseline_version: int | None = Field(strict=True, ge=1, lt=2**31)
+
+    @field_validator("week_start", mode="before")
+    @classmethod
+    def calendar_date(cls, value):
+        if not isinstance(value, str) or len(value) != 10:
+            raise ValueError("Use an ISO calendar date for the reviewed week.")
+        return value
+
+    @model_validator(mode="after")
+    def paired_baseline(self):
+        if (self.baseline_schedule_id is None) != (self.baseline_version is None):
+            raise ValueError("A live baseline requires both schedule identity and version.")
+        return self
 
 
 def check_assignments(
@@ -323,7 +347,7 @@ def _check(conn, tenant_id, target, rows, now, **options):
 
 
 def preflight(conn, tenant_id: str, schedule_id: UUID) -> dict:
-    target = _target(conn, schedule_id)
+    target = _target(conn, schedule_id, draft_revision=True)
     if target["status"] != "draft":
         raise PublicationError(409, "Only a draft can be checked for publication.")
     issues = _check(
@@ -336,7 +360,23 @@ def preflight(conn, tenant_id: str, schedule_id: UUID) -> dict:
             "SELECT transaction_timestamp()",
         ).fetchone()[0],
     )
-    return {"can_publish": not issues, "issues": issues}
+    return {"can_publish": not issues, "issues": issues, "review": _review(target, _live(conn, target))}
+
+
+def _review(target, live):
+    return {
+        "revision": target["row_version"],
+        "location_id": target["location_id"],
+        "week_start": target["week_start"].isoformat(),
+        "baseline_schedule_id": str(live[0]) if live else None,
+        "baseline_version": live[1] if live else None,
+    }
+
+
+def _review_conflict(message):
+    error = PublicationError(409, message + " The latest schedule is being loaded. Review it before publishing again.")
+    error.detail["code"] = "stale_review"
+    raise error
 
 
 def _snapshot(rows):
@@ -395,23 +435,33 @@ def lock_store_week(conn, tenant_id, target):
     execute_statement(conn, "SELECT public.lock_schedule_evidence(%s)", (tenant_id,))
 
 
-def publish(conn, tenant_id: str, actor: str, schedule_id: UUID) -> dict:
-    target = _target(conn, schedule_id)
-    seen_live = _live(conn, target)
+def publish(conn, tenant_id: str, actor: str, schedule_id: UUID, reviewed: dict | None = None) -> dict:
+    target = _target(conn, schedule_id, draft_revision=True)
+    # Trusted in-process callers retain a call-time precondition. HTTP callers must
+    # supply the explicit review captured by the manager's earlier preflight.
+    reviewed = ReviewedPublication.model_validate(reviewed if reviewed is not None else _review(target, _live(conn, target)))
     lock_store_week(conn, tenant_id, target)
-    locked = _target(conn, schedule_id, lock=True)
-    if (locked["location_id"], locked["week_start"]) != (target["location_id"], target["week_start"]):
-        raise PublicationError(409, "The draft moved to a different store or week. Retry publication.")
+    locked = _target(conn, schedule_id, lock=True, draft_revision=True)
+    if ((locked["location_id"], locked["week_start"]) != (reviewed.location_id, reviewed.week_start)
+            or (locked["location_id"], locked["week_start"]) != (target["location_id"], target["week_start"])):
+        _review_conflict("The draft moved to a different store or week.")
     target = locked
-    if target["status"] == "published":
-        _audit(conn, schedule_id, actor, False)
-        return {**target, "changed": False}
+    if target["row_version"] != reviewed.revision:
+        _review_conflict("The draft changed since review.")
+    # Claims can append publications to the same schedule. Replay its FIRST
+    # immutable snapshot's metadata, even after a claim or later supersession.
+    if target["status"] == "published" or (target["status"] == "superseded" and target["published_at"] is not None):
+        original = next((row for row in reversed(versions(conn, schedule_id))
+                         if row["schedule_id"] == schedule_id), None)
+        metadata = {key: original[key] for key in ("version", "published_at", "published_by")} if original else {}
+        return {**target, **metadata, "status": "published",
+                "published_by": str(original["published_by"]) if original else target["published_by"], "changed": False}
     if target["status"] != "draft":
         raise PublicationError(409, "Only a draft can be published.")
 
     live = _live(conn, target)
-    if live != seen_live:
-        raise PublicationError(409, "The live schedule changed. Review it and retry publication.")
+    if _review(target, live) != reviewed.model_dump(mode="json"):
+        _review_conflict("The live schedule changed since review.")
     now = execute_statement(conn, "SELECT clock_timestamp()").fetchone()[0]
     rows = _assignments(conn, schedule_id)
     issues = _check(conn, tenant_id, target, rows, now)

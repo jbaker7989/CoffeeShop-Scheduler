@@ -4,8 +4,17 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 type Issue = { group: string; rule_id: string | null; reason: string; employee_id: number; shift_id: string };
-export type PublishCheck = { can_publish: boolean; issues: Issue[] };
-type Feedback = { message: string; issues?: Issue[]; error?: boolean };
+type Review = {
+  revision: number; location_id: number; week_start: string;
+  baseline_schedule_id: string | null; baseline_version: number | null;
+};
+export type PublishCheck = { can_publish: boolean; issues: Issue[]; review: Review };
+type Feedback = { message: string; issues?: Issue[]; error?: boolean; requiresReview?: boolean };
+
+export function reviewedRoster(roster: { row_version: number | null; location_id: number | undefined; week_start: string }, check: PublishCheck | null) {
+  return check?.review && roster.row_version === check.review.revision && roster.location_id === check.review.location_id
+    && roster.week_start === check.review.week_start ? check : null;
+}
 type Assignment = {
   shift_id: string; employee_id: number; start_at: string; end_at: string;
   role: string | null; station_id: string | null; is_meal_break_covered: boolean | null;
@@ -15,13 +24,14 @@ export type ScheduleVersion = {
   diff: { added: Assignment[]; removed: Assignment[]; changed: { before: Assignment; after: Assignment }[] } | null;
 };
 
-export function PublishControls({ check, feedback, pending, publish }: {
-  check: PublishCheck | null; feedback?: Feedback; pending?: boolean; publish?: () => void;
+export function PublishControls({ check, feedback, pending, publish, reviewAgain }: {
+  check: PublishCheck | null; feedback?: Feedback; pending?: boolean; publish?: () => void; reviewAgain?: () => void;
 }) {
   const issues = feedback?.issues ?? check?.issues ?? [];
   return (
     <>
       <h2 className="font-semibold">Publish draft</h2>
+      {check?.review && <p className="mt-1 text-sm">Store #{check.review.location_id} · Week {check.review.week_start} · Draft revision {check.review.revision}</p>}
       <p className="mt-1 text-sm" role={feedback?.error ? "alert" : "status"}>
         {feedback?.message ?? (check?.can_publish
           ? "Pre-publish checks passed."
@@ -35,46 +45,73 @@ export function PublishControls({ check, feedback, pending, publish }: {
       <button
         type="button"
         className="mt-3 rounded-md bg-[#284b2e] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
-        disabled={!check?.can_publish || pending || Boolean(feedback?.issues?.length) || Boolean(feedback && !feedback.error)}
+        disabled={!check?.can_publish || !check?.review || pending || feedback?.requiresReview || Boolean(feedback?.issues?.length) || Boolean(feedback && !feedback.error)}
         onClick={publish}
       >
         {pending ? "Publishing…" : "Publish"}
       </button>
+      {feedback?.requiresReview && <button type="button" className="ml-3 text-sm underline"
+        disabled={!reviewAgain || pending} onClick={reviewAgain}>Review refreshed draft</button>}
     </>
   );
 }
 
-export function DraftPublication({ scheduleId, check }: { scheduleId: string; check: PublishCheck | null }) {
+export async function publishReviewedDraft(scheduleId: string, review: Review, {
+  feedback, refresh, refreshSession,
+}: { feedback: (value: Feedback) => void; refresh: () => void; refreshSession: () => void }) {
+  try {
+    const response = await fetch(`/api/schedule/${encodeURIComponent(scheduleId)}/publish`, {
+      method: "POST", credentials: "same-origin", cache: "no-store",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(review),
+    });
+    if (response.status === 401) {
+      refreshSession();
+      return;
+    }
+    const result = await response.json();
+    if (!response.ok) {
+      const detail = result.detail;
+      const requiresReview = response.status === 409 && detail?.code === "stale_review";
+      feedback({ message: detail?.message ?? "Could not publish the schedule.", issues: detail?.issues, error: true, requiresReview });
+      if (requiresReview) refresh();
+      return;
+    }
+    feedback({ message: result.changed ? `Published version ${result.version}.` : `Version ${result.version} was already published.` });
+    refresh();
+  } catch {
+    feedback({ message: "Could not publish the schedule. Try again.", error: true });
+  }
+}
+
+export function DraftPublication({ scheduleId, check: preflight, roster }: {
+  scheduleId: string; check: PublishCheck | null;
+  roster: { row_version: number | null; location_id: number | undefined; week_start: string };
+}) {
+  const check = reviewedRoster(roster, preflight);
   const router = useRouter();
   const [feedback, setFeedback] = useState<Feedback>();
   const [pending, setPending] = useState(false);
+  const [conflictedReview, setConflictedReview] = useState<string>();
+  const reviewKey = JSON.stringify(check?.review);
 
   async function publish() {
+    if (!check?.review || feedback?.requiresReview) return;
     setPending(true);
     try {
-      const response = await fetch(`/api/schedule/${encodeURIComponent(scheduleId)}/publish`, {
-        method: "POST", credentials: "same-origin", cache: "no-store",
+      await publishReviewedDraft(scheduleId, check.review, {
+        feedback: (value) => {
+          setFeedback(value);
+          if (value.requiresReview) setConflictedReview(reviewKey);
+        },
+        refresh: () => router.refresh(), refreshSession: () => router.push("/session-refresh"),
       });
-      if (response.status === 401) {
-        router.push("/session-refresh");
-        return;
-      }
-      const result = await response.json();
-      if (!response.ok) {
-        const detail = result.detail;
-        setFeedback({ message: detail?.message ?? "Could not publish the schedule.", issues: detail?.issues, error: true });
-        return;
-      }
-      setFeedback({ message: result.changed ? `Published version ${result.version}.` : `Version ${result.version} is already live.` });
-      router.refresh();
-    } catch {
-      setFeedback({ message: "Could not publish the schedule. Try again.", error: true });
     } finally {
       setPending(false);
     }
   }
 
-  return <PublishControls check={check} feedback={feedback} pending={pending} publish={publish} />;
+  return <PublishControls check={check} feedback={feedback} pending={pending} publish={publish}
+    reviewAgain={check && reviewKey !== conflictedReview ? () => setFeedback(undefined) : undefined} />;
 }
 
 export function VersionHistory({ versions, timezone }: { versions: ScheduleVersion[]; timezone: string }) {

@@ -26,6 +26,21 @@ registerHooks({
 });
 
 const { DraftEditFeedback, saveDraftEdit } = await import("../app/(manager)/schedule/draft-edit.tsx");
+const { reviewedRoster } = await import("../app/(manager)/schedule/publication.tsx");
+
+// spec: F74.ac19
+test("saving a draft invalidates its earlier publication review", async (context) => {
+  const check = { can_publish: true, issues: [], review: {
+    revision: 7, location_id: 17, week_start: "2027-01-04", baseline_schedule_id: null, baseline_version: null,
+  } };
+  let revision = 7;
+  context.mock.method(globalThis, "fetch", async () => Response.json({ row_version: 8, warnings: [] }));
+  await saveDraftEdit("/api/schedule/draft/assignments/assignment", revision, "DELETE", undefined, {
+    feedback: (value) => assert.equal(value.message, "Draft saved."),
+    refresh: () => { revision = 8; }, refreshSession: () => assert.fail("unexpected session refresh"),
+  });
+  assert.equal(reviewedRoster({ row_version: revision, location_id: 17, week_start: "2027-01-04" }, check), null);
+});
 
 // spec: F74.ac7
 test("a refused edit exposes the binding rule and reason inline", () => {
