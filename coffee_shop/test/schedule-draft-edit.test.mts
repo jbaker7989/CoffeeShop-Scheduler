@@ -82,3 +82,24 @@ test("a stale edit sends If-Match, displays the conflict, and reloads the draft"
   });
   assert.deepEqual(events, ["true:The draft changed.", "reload"]);
 });
+
+// spec: F61.ac9 — the real editor receives reconfirmation without reload or navigation.
+// spec: F61.ac10 — the editor transport sends exactly one mutation on expiry.
+test("session recovery leaves the draft editor ready for explicit resubmission", async (context) => {
+  const { createRecoveryFetch } = await import("../app/session-recovery.ts");
+  const me = { user_id: "u1", tenant_id: "a", role: "manager" };
+  let mutations = 0;
+  const recovered = createRecoveryFetch(async () => {
+    mutations++;
+    return new Response(null, { status: 401 });
+  }, async () => me, me, () => {});
+  context.mock.method(globalThis, "fetch", recovered);
+  const events: string[] = [];
+  await saveDraftEdit("/api/schedule/1/assignments", 7, "POST", { employee_id: 1 }, {
+    feedback: (value) => events.push(value.message),
+    refresh: () => assert.fail("draft must stay mounted"),
+    refreshSession: () => assert.fail("draft must stay mounted"),
+  });
+  assert.equal(mutations, 1);
+  assert.deepEqual(events, ["Session restored. Review your draft and submit again to confirm."]);
+});

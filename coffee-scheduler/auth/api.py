@@ -21,7 +21,7 @@ HTTP status. No raw token is ever logged.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from fastapi import APIRouter, Cookie, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -120,6 +120,12 @@ def _set_cookie(response: Response, *, name: str, value: str, path: str, max_age
     )
 
 
+def _browser_cookie_config(request: Request, cfg: BrowserCookieConfig) -> BrowserCookieConfig:
+    # CS-113: this prefix comes only from the canonical tenant resolver, never browser input.
+    prefix = request.scope.get("tenant_path_prefix", "")
+    return replace(cfg, refresh_path=f"{prefix}{cfg.refresh_path}") if prefix else cfg
+
+
 def _set_browser_cookies(response: Response, tokens: IssuedTokens, cfg: BrowserCookieConfig) -> None:
     _set_cookie(response, name=cfg.refresh_name, value=tokens.refresh_token, path=cfg.refresh_path, max_age=cfg.refresh_max_age, cfg=cfg)
     # Access cookie tracks the token's real lifetime (expires_in), never longer.
@@ -190,7 +196,7 @@ def create_auth_router(
             )
         except AuthenticationError:
             raise _unauthorized() from None
-        _set_browser_cookies(response, tokens, cfg)
+        _set_browser_cookies(response, tokens, _browser_cookie_config(request, cfg))
         return _browser_body(tokens)
 
     @router.post("/auth/browser/refresh", response_model=BrowserTokenResponse)
@@ -209,7 +215,7 @@ def create_auth_router(
             tokens = service.refresh_browser(refresh_token=refresh_token, client_ip=_client_ip(request))
         except AuthenticationError:
             raise _unauthorized() from None
-        _set_browser_cookies(response, tokens, cfg)
+        _set_browser_cookies(response, tokens, _browser_cookie_config(request, cfg))
         return _browser_body(tokens)
 
     @router.post("/auth/browser/password-reset/request")

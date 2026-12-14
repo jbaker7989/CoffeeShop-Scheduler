@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { SessionRecoveryBoundary } from "../session-recovery-boundary";
 import { requireArea } from "../auth-session";
 import { LogoutButton } from "../logout-button";
 import { readApprovals } from "./open-shift-approvals/read-approvals";
@@ -11,7 +12,7 @@ export default async function ManagerLayout({ children }: { children: ReactNode 
   const pending = (await readApprovals())?.length ?? 0;
 
   return (
-    <div className="min-h-screen bg-[#f7f5f0] text-[#1f271f]">
+    <SessionRecoveryBoundary identity={me}><div className="min-h-screen bg-[#f7f5f0] text-[#1f271f]">
       <header className="border-b border-[#dbe0d6] bg-white/90 backdrop-blur">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3 sm:px-6 lg:px-8">
           <a className="shrink-0 text-base font-bold tracking-tight text-[#284b2e]" href="/dashboard">
@@ -49,6 +50,6 @@ export default async function ManagerLayout({ children }: { children: ReactNode 
         </div>
       </header>
       <main className="mx-auto w-full max-w-7xl px-4 py-8 sm:px-6 lg:px-8">{children}</main>
-    </div>
+    </div></SessionRecoveryBoundary>
   );
 }

@@ -2,6 +2,7 @@
 
 import { type FormEvent, useState } from "react";
 import { useRouter } from "next/navigation";
+import { tenantPrefix } from "../session-recovery";
 
 const tenantSlug = "maven-demo";
 
@@ -42,7 +43,7 @@ export default function LoginPage() {
     try {
       // CS-061a browser transport: the gateway returns only HttpOnly cookies (access + refresh);
       // no token is ever exposed to client JavaScript. Same-origin so the Set-Cookie is stored.
-      const response = await fetch("/auth/browser/login", {
+      const response = await fetch(`${tenantPrefix(window.location.pathname)}/auth/browser/login`, {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
@@ -50,7 +51,7 @@ export default function LoginPage() {
       });
       if (response.status === 401) return setError("Invalid credentials");
       if (!response.ok) return setError("We could not sign you in. Please try again.");
-      router.replace("/");
+      router.replace(`${tenantPrefix(window.location.pathname)}/`);
       router.refresh();
     } catch {
       setError("We could not sign you in. Please try again.");
@@ -65,7 +66,7 @@ export default function LoginPage() {
     setResetError("");
     setResetNote("");
     try {
-      const response = await fetch("/auth/browser/password-reset/request", {
+      const response = await fetch(`${tenantPrefix(window.location.pathname)}/auth/browser/password-reset/request`, {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
@@ -94,7 +95,7 @@ export default function LoginPage() {
     setResetError("");
     setResetNote("");
     try {
-      const response = await fetch("/auth/browser/password-reset/redeem", {
+      const response = await fetch(`${tenantPrefix(window.location.pathname)}/auth/browser/password-reset/redeem`, {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },

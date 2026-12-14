@@ -3,12 +3,14 @@ const STATIC_ASSET = /\.(?:avif|css|gif|ico|jpe?g|js|map|png|svg|txt|webp|woff2?
 
 // The manager route group has no URL segment. New pages are gated by default.
 export function loginRedirectForPath(pathname: string, hasAccessCookie: boolean): string | null {
+  const original = pathname;
+  pathname = pathname.split("?")[0];
   const tenantPrefix = pathname.match(/^\/t\/[^/]+(?=\/|$)/)?.[0] ?? "";
   const path = pathname.slice(tenantPrefix.length) || "/";
   if (hasAccessCookie || path === "/" || PUBLIC_PATH.test(path) || STATIC_ASSET.test(path)) {
     return null;
   }
-  return `${tenantPrefix}/login`;
+  return `${tenantPrefix}/session-refresh?returnTo=${encodeURIComponent(original)}`;
 }
 
 type RoleIdentity = { role: string; employee_id?: number | null };

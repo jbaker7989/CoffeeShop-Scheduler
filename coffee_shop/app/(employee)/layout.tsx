@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { SessionRecoveryBoundary } from "../session-recovery-boundary";
 import { requireArea } from "../auth-session";
 import { LogoutButton } from "../logout-button";
 import { readClaimNotices, readNotices } from "./me/notifications/read-notices";
@@ -7,12 +8,12 @@ import { readClaimNotices, readNotices } from "./me/notifications/read-notices";
 export const instant = false;
 
 export default async function EmployeeLayout({ children }: { children: ReactNode }) {
-  await requireArea("employee");
+  const me = await requireArea("employee");
   const [notices, claims] = await Promise.all([readNotices(), readClaimNotices()]);
   const unread = [...notices ?? [], ...claims ?? []].filter((notice) => notice.read_at === null).length;
 
   return (
-    <div className="min-h-screen bg-[#f7f5f0] text-[#1f271f]">
+    <SessionRecoveryBoundary identity={me}><div className="min-h-screen bg-[#f7f5f0] text-[#1f271f]">
       <header className="border-b border-[#dbe0d6] bg-white">
         <div className="mx-auto flex max-w-2xl items-center justify-between gap-4 px-5 py-3">
           <span className="font-bold text-[#284b2e]">Coffee Scheduler</span>
@@ -35,6 +36,6 @@ export default async function EmployeeLayout({ children }: { children: ReactNode
         </nav>
       </header>
       <main className="mx-auto max-w-2xl px-5 py-8">{children}</main>
-    </div>
+    </div></SessionRecoveryBoundary>
   );
 }

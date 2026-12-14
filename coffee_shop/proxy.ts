@@ -3,7 +3,7 @@ import { loginRedirectForPath } from "./app/auth-route";
 
 export function proxy(request: NextRequest) {
   const loginRedirect = loginRedirectForPath(
-    request.nextUrl.pathname,
+    request.nextUrl.pathname + request.nextUrl.search,
     request.cookies.has("access_token"),
   );
   if (loginRedirect) {
@@ -14,6 +14,7 @@ export function proxy(request: NextRequest) {
   // internal rewrite destination.  The gateway accepts this only from its
   // configured trusted Next/ingress CIDR.
   const forwardedHeaders = new Headers(request.headers);
+  forwardedHeaders.set("x-session-return", request.nextUrl.pathname + request.nextUrl.search);
   // Never pass a browser-supplied RFC 7239 chain through a trusted Next hop.
   // The gateway uses the explicit single X-Forwarded-Host set below instead.
   forwardedHeaders.delete("forwarded");
@@ -27,6 +28,7 @@ export function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
+    "/",
     // Next requires a literal matcher. Keep these exclusions in sync with auth-route.ts.
     "/((?!(?:t/[^/]+/)?(?:login|session-refresh|api|auth|_next)(?:/|$)|.*\\.(?:avif|css|gif|ico|jpe?g|js|map|png|svg|txt|webp|woff2?|xml)$).+)",
     // Gateway rewrites still need the public Host for tenant routing (CS-070).

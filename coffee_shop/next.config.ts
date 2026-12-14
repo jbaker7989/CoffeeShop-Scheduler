@@ -23,9 +23,8 @@ const nextConfig: NextConfig = {
         source: "/t/:tenant/auth/browser/:path*",
         destination: `${apiBaseUrl}/t/:tenant/auth/browser/:path*`,
       },
-      { source: "/t/:tenant/dashboard/:path*", destination: "/dashboard/:path*" },
-      { source: "/t/:tenant/login", destination: "/login" },
-      { source: "/t/:tenant/session-refresh", destination: "/session-refresh" },
+      // The browser retains its tenant URL; gateway routes above keep their public prefix.
+      { source: "/t/:tenant/:path*", destination: "/:path*" },
       {
         source: "/api/:path*",
         destination: `${apiBaseUrl}/:path*`,
