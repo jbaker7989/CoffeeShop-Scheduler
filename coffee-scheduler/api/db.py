@@ -215,9 +215,9 @@ class GatewayDatabase:
         with self._publication_session("app_ro", tenant_id, repeatable_read=True) as conn:
             return preflight(conn, tenant_id, schedule_id)
 
-    def publish_schedule(self, tenant_id: str, actor: str, schedule_id: UUID) -> dict:
+    def publish_schedule(self, tenant_id: str, actor: str, schedule_id: UUID, reviewed: dict | None = None) -> dict:
         with self._publication_session("app_rw", tenant_id) as conn:
-            return publish(conn, tenant_id, actor, schedule_id)
+            return publish(conn, tenant_id, actor, schedule_id, reviewed)
 
     def edit_schedule_assignment(self, tenant_id: str, actor: str, schedule_id: UUID, revision: int, **edit) -> dict:
         with self._publication_session("app_rw", tenant_id) as conn:
