@@ -95,7 +95,7 @@ test("first-mount queue read that returns 401 is recovered through the boundary"
   for (let i = 0; i < 20 && !/Employee 7/.test(host.textContent); i++) {
     await act(async () => { await new Promise((resolve) => setImmediate(resolve)); });
   }
-  assert.ok(sent.includes("POST http://shop.test/t/acme/auth/browser/refresh"), sent.join("\n"));
+  assert.ok(sent.includes("POST /t/acme/auth/browser/refresh"), sent.join("\n"));
   assert.equal(queueReads, 2, "one original read and one retry");
   assert.match(host.textContent, /Employee 7: 2027-03-10 – 2027-03-11/);
   assert.doesNotMatch(host.textContent, /Your session ended/);
