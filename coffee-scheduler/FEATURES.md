@@ -886,6 +886,7 @@ new **surfaces** (employee app, publish gate) — never LLM-authored schedules.
   - **AC39** — Replaying an accepted punch returns its recorded result without duplicate rows.
   - **AC40** — Scheduled punches and non-clock-in actions retain their existing contracts.
   - **AC41** — Failure to insert an approval rolls back the new punch.
+  - **AC42** — A new unscheduled clock-in validates its reviewer against the tenant-local date of the same server-captured instant stored as its punch timestamp.
 - **Batch edge/adversarial cases:** Delayed/failed lookups, malformed payloads, aborts, duplicate filters, calendar boundaries, unknown stores, forged reviewers, and idempotent retries; see the batch development plan.
 
 ### F74. Schedule review, edit & publish workflow

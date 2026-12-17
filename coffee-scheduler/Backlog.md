@@ -54,6 +54,40 @@ Plan: [Detailed development and validation plan](./docs/plans/CS-115-CS-116-CS-1
 - **Verification / edge cases:** Prefixed attendance and time-off, unprefixed host, StrictMode remount, cleanup, first-read 401, and server rendering. Interactive browser checks remain separate from the real React effect test.
 - **Release dependency:** Fix before completing CS-116.
 
+### BUG-117 — Attendance lacks the required blocking-route declaration
+
+- **Feature:** F31 / F30 · **Priority:** P2 · **Size:** XS · **Status:** In progress (2026-12-17)
+- **Developer:** Claude (implementation/tests), Codex (runtime reproduction/validation/review)
+- **Reproduction:** Run the installed Next 16.4.5 development server and request `/t/demo/attendance?store=999&day=2027-02-29` through the synthetic test gateway. The HTML renders controls, but the server emits the `/attendance` uncached-data/prerender error at `fetchGateway`.
+- **Root cause:** The page performs uncached authenticated reads without declaring `instant = false`, unlike its manager layout and the schedule page.
+- **Impact:** The framework reports a blocking-prerender contract error on attendance navigation.
+- **Acceptance criteria:** The attendance page explicitly allows blocking navigation using the installed Next route contract, preserves uncached authentication/data reads, and no longer emits the reported error. Regression references F31.ac9.
+- **Verification / edge cases:** Real Next server rendering of an invalid-filter attendance URL; exported segment configuration test; existing filter and authorization behavior.
+- **Release dependency:** Fix before completing CS-117.
+
+### BUG-118 — Reviewer validation can use yesterday after a midnight lock wait
+
+- **Feature:** F73 · **Priority:** P1 · **Size:** S · **Status:** In progress (2026-12-17)
+- **Developer:** Claude (implementation/tests), Codex (review/validation)
+- **Reproduction:** Begin a punch transaction before tenant-local midnight, then let its employee attendance-lock wait finish after midnight. Reviewer eligibility uses transaction-start `now()` while `punched_at` uses later `clock_timestamp()`, selecting a different business date.
+- **Root cause:** Eligibility and persistence use different clocks and instants.
+- **Impact:** A new-day punch can be assigned to yesterday's reviewer or reject today's eligible reviewer.
+- **Acceptance criteria:** F73.ac42: capture one server wall-clock instant after lock/replay; use that exact instant for both tenant-local reviewer eligibility and the recorded unscheduled clock-in. Existing replay, scheduled/non-clock-in behavior, and atomic approval semantics remain intact.
+- **Verification / edge cases:** Deterministic post-lock day rollover, same captured instant reaching both queries, real PostgreSQL eligibility at the captured date, no OS clock manipulation, replay, and UTC-offset tenant dates.
+- **Release dependency:** Fix before completing BUG-111.
+
+### BUG-119 — Direct employee SQL can bypass reviewer eligibility
+
+- **Feature:** F73 / F68 · **Priority:** P2 · **Size:** M · **Status:** Open
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Found:** BUG-111 residual-risk review; independently reproduced by Codex on disposable PostgreSQL 16 using rollback-only synthetic data.
+- **Reproduction:** Create a synthetic tenant, punching employee and a tenant user with role `staff`. Enter `open_session_context(..., role="app_employee", employee_id=<self>)`; directly insert an unscheduled clock-in and a pending `unscheduled_punch_approvals` row naming that staff user. Both inserts succeed. Roll back the complete fixture.
+- **Root cause:** Migration 0059 grants direct employee INSERT on approval rows, with self/tenant scope and a tenant-user foreign key but no canonical reviewer-eligibility check.
+- **Impact:** A compromised or misused direct database role can bypass the gateway's corrected reviewer rule. This is a database defense-in-depth gap; the fixed HTTP punch endpoint rejects the request and tenant isolation remains enforced.
+- **Acceptance criteria:** A narrow database write primitive or equivalent constraint enforces eligible reviewer routing, self/tenant ownership, punch association and pending-only creation. Raw employee SQL cannot route to staff/inactive/foreign reviewers. Valid API routing and idempotent replay remain supported. Any migration round-trips without losing approval/audit history.
+- **Verification / edge cases:** Test with restricted application roles on a disposable target, valid owner/manager, invalid staff/inactive/unknown/foreign reviewer, forged punch association, duplicate request, and upgrade/downgrade.
+- **Dependencies / scope:** Separate schema/grant hardening follow-up to BUG-111; not required for the selected gateway enforcement acceptance. Coordinate with CS-112 audited review-state contracts.
+
 ### CS-115 — Link the time-off queue from manager navigation
 
 - **Feature:** [F72](./FEATURES.md#f72-availability--time-off--pto-intake) · **Priority:** P1 · **Size:** XS
