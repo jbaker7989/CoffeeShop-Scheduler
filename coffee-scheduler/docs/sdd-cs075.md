@@ -136,3 +136,50 @@ effective reads and corrected completed sessions (BUG-102 and CS-111).
 
 Cross-references: BUG-108, BUG-102, CS-111, time_entries, auto_logout_alerts, F73.ac20.
 Expected outcome: each abandoned attendance stream closes independently and idempotently.
+
+## BUG-111: server-enforced unscheduled clock-in reviewer routing
+
+Description: an unscheduled clock-in (`kind = clock_in`, no `shift_id`) is reviewed by a manager the
+employee selects. The server, not the client picker, decides whether that selection is allowed.
+Before this fix, an omitted `manager_id` recorded a punch with no approval row, and any tenant user
+could be named as reviewer because only the composite tenant foreign key was checked.
+
+- **F73.ac36** A new unscheduled clock-in without a reviewer is rejected with `422 reviewer_required` and writes no punch.
+- **F73.ac37** A reviewer outside the canonical eligible-manager source is rejected with `422 reviewer_ineligible` and writes no punch or approval.
+- **F73.ac38** A canonical eligible reviewer produces one punch and one pending approval in the same transaction.
+- **F73.ac39** Replaying an accepted request ID returns its recorded result without a duplicate punch, approval, or rerouting.
+- **F73.ac40** Scheduled punches and unscheduled non-clock-in punches keep their existing contract and need no reviewer.
+- **F73.ac41** A failed approval insertion rolls back the new punch.
+
+Canonical scope: validation and `GET /me/managers` execute one shared statement,
+`api.attendance.ELIGIBLE_REVIEWERS_SQL`, over migration 0061's `list_scheduled_managers(day)` with
+the tenant-local current date from `employee_schedule_timezone()`. That definer returns active
+`owner`/`manager` tenant users of the current tenant whose linked employee has a non-deleted
+assignment to a non-deleted shift starting on that tenant-local date. It does not filter by store,
+schedule status, or shift time-of-day; an unlinked punch has no store, so none is inferred from the
+request. A store-scoped reviewer policy is a separate story, as is the CS-120 no-approver fallback.
+Rejection responses share one code for unknown, foreign-tenant, staff, inactive, unlinked and
+unscheduled users so the endpoint does not enumerate tenant users.
+
+Design: `punch()` keeps its order — employee attendance advisory lock, request-ID replay, shift and
+employee checks, reviewer validation, then the punch and approval inserts in one savepoint. Replay
+precedes validation, so a committed request keeps its recorded routing after availability changes,
+and concurrent identical request IDs serialize on the lock. Validation reads the eligible set in the
+same transaction immediately before the inserts. The day is evaluated from the transaction start
+time (`now()`), as the picker does; a request that waits on the employee lock across tenant-local
+midnight is validated against the day on which its transaction began.
+
+Edge / adversarial cases: missing or malformed reviewer; staff, read-only, inactive, unlinked,
+unscheduled (other day or deleted assignment), foreign-tenant and unknown reviewer; zero eligible
+managers; UTC+14 tenant whose local day spans two UTC dates; replay after the reviewer is
+deactivated or with a different reviewer; four concurrent identical requests; injected approval
+insert failure and privilege failure.
+
+Residual risk: `app_employee` still holds the 0059 INSERT grant on `unscheduled_punch_approvals`, so
+the database itself does not enforce eligibility; the gateway service is the only authorized writer.
+Legacy rows without an approval keep the CS-112 `No approval record` label.
+
+Cross-references: BUG-111, CS-111 (attendance lock), CS-112 (approval model), migrations 0059 and
+0061, `api/attendance.py` `punch()`, `api/db.py` `fetch_tenant_managers()`, tests
+`test/test_bug111_reviewer_routing.py` and `test/test_bug111_reviewer_db.py`.
+Expected outcome: every new unscheduled clock-in has exactly one eligible reviewer and approval, or no rows.
