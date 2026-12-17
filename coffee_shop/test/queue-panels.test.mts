@@ -325,11 +325,10 @@ test("unscheduled approval decision shows a notice, disables actions while pendi
   const http = network(t, { [`POST ${APPROVALS}/appr-1/decide`]: () => post.promise });
   const decided: string[] = [];
   const ui = mount(UnscheduledApprovals, { initial: [approval], timezone: "UTC", onDecided: (id: string) => decided.push(id) });
-  const pending = ui.button("Approve").onClick();
+  ui.button("Approve").onClick();
   assert.equal(ui.button("Approving…").disabled, true);
   assert.equal(ui.button("Reject").disabled, true);
   post.resolve(Response.json({ ...approval, status: "approved" }));
-  await pending;
   await flush();
   assert.deepEqual(decided, ["appr-1"]);
   assert.equal(refreshes, 0, "the panel callback replaces router.refresh");
@@ -342,7 +341,8 @@ test("a failed unscheduled decision renders an alert and re-enables actions", as
   network(t, { [`POST ${APPROVALS}/appr-1/decide`]: json({ detail: "nope" }, 422) });
   const decided: string[] = [];
   const ui = mount(UnscheduledApprovals, { initial: [approval], timezone: "UTC", onDecided: (id: string) => decided.push(id) });
-  await ui.button("Reject").onClick();
+  ui.button("Reject").onClick();
+  await flush();
   assert.deepEqual(decided, []);
   assert.match(text(ui.render() as ReactNode), /Unable to update the approval\. Try again\./);
   assert.equal(ui.button("Reject").disabled, false);
@@ -355,7 +355,8 @@ test("unscheduled approvals without a panel callback keep router refresh", async
   t.after(() => setRouter(undefined));
   network(t, { [`POST ${APPROVALS}/appr-1/decide`]: json({ ...approval, status: "rejected" }) });
   const ui = mount(UnscheduledApprovals, { initial: [approval], timezone: "UTC" });
-  await ui.button("Reject").onClick();
+  ui.button("Reject").onClick();
+  await flush();
   assert.equal(refreshes, 1);
 });
 
@@ -370,7 +371,8 @@ test("auto-logout read reports to the panel, which marks it read and reports ref
   await flush();
   const onChanged = childProps(ui, AutoLogoutAlerts)!.onChanged as (change: object) => void;
   const child = mount(AutoLogoutAlerts, { initial: [alert], timezone: "UTC", onChanged });
-  await child.button("Mark as read").onClick();
+  child.button("Mark as read").onClick();
+  await flush();
   assert.match(text(child.render() as ReactNode), /Alert marked as read\./);
   await flush();
   const props = childProps(ui, AutoLogoutAlerts)!;
@@ -390,13 +392,12 @@ test("time-off approval keeps its notice when the follow-up reload fails", async
   t.after(() => ui.unmount());
   await flush();
   const approve = elements(ui.render()).filter((element) => element.type === "button" && text(element.props.children as ReactNode) === "Approve");
-  const pending = (approve[0].props.onClick as () => Promise<void>)();
+  (approve[0].props.onClick as () => void)();
   for (const button of elements(ui.render()).filter((element) => element.type === "button" && /Approve|Deny|Approving/.test(text(element.props.children as ReactNode)))) {
     assert.equal(button.props.disabled, true);
   }
   assert.equal(http.calls.filter((call) => call.init?.method === "POST").length, 1);
   post.resolve(Response.json({ id: "leave-1", status: "approved", conflicts: [] }));
-  await pending;
   await flush();
   const markup = ui.markup();
   assert.match(markup, /role="status"[^>]*>Request approved\./);
@@ -416,10 +417,12 @@ test("time-off decision failures and session recovery are shown, not swallowed",
   const ui = mount(ApprovalQueue, {});
   t.after(() => ui.unmount());
   await flush();
-  await ui.button("Deny").onClick();
+  ui.button("Deny").onClick();
+  await flush();
   assert.match(ui.markup(), /role="alert"[^>]*>Request already decided\./);
   assert.equal(ui.button("Deny").disabled, false);
-  await ui.button("Deny").onClick();
+  ui.button("Deny").onClick();
+  await flush();
   assert.match(ui.markup(), /Session restored\. Review your draft and submit again to confirm\./);
   assert.match(ui.markup(), /Employee 43/);
 });
