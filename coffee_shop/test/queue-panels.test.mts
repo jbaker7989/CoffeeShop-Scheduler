@@ -445,3 +445,69 @@ test("AttendanceQueuePanels renders both panels from a timezone prop alone", (t)
   assert.match(markup, /Unscheduled clock-in approvals/);
   assert.match(markup, /Auto-logout alerts/);
 });
+
+// BUG-115: an authorization denial on the post-write reload must not leave stale rows and actions.
+// spec: F30.ac10 — a reload denied with 401/403 replaces stale attendance rows with the access message.
+for (const status of [401, 403] as const) {
+  test(`attendance reload denied with ${status} clears stale rows and actions`, async (t) => {
+    network(t, {
+      [APPROVALS]: [json({ approvals: [approval, { ...approval, id: "appr-2", employee_name: "Second Barista" }] }),
+        json({ detail: "denied" }, status)],
+      [ALERTS]: [json({ alerts: [alert] }), json({ detail: "denied" }, status)],
+    });
+    const ui = panels(t);
+    await flush();
+    (childProps(ui, UnscheduledApprovals)!.onDecided as (id: string) => void)("appr-1");
+    (childProps(ui, AutoLogoutAlerts)!.onChanged as (change: object) => void)({ kind: "read", id: "alert-1" });
+    await flush();
+    const markup = ui.markup();
+    assert.equal(childProps(ui, UnscheduledApprovals), undefined, "no approval actions remain mounted");
+    assert.equal(childProps(ui, AutoLogoutAlerts), undefined, "no alert actions remain mounted");
+    assert.doesNotMatch(markup, /Second Barista|Sample Shift Lead|Approve|Mark as read|Run auto-logout sweep/);
+    assert.doesNotMatch(markup, /could not be refreshed/);
+    const access = status === 401 ? /Your session ended\. Sign in again to view unscheduled clock-in approvals\./
+      : /You do not have access to unscheduled clock-in approvals\./;
+    assert.match(markup, access);
+    assert.match(markup, status === 401 ? /Sign in again to view auto-logout alerts\./
+      : /You do not have access to auto-logout alerts\./);
+  });
+}
+
+// spec: F30.ac10 — a time-off reload denied after a decision clears rows but keeps the committed notice.
+test("time-off reload denied after a decision clears rows and keeps the decision notice", async (t) => {
+  network(t, {
+    [TIME_OFF]: [json({ requests: [leave, { ...leave, id: "leave-2", employee_id: 44 }] }), json({ detail: "no" }, 403)],
+    "POST /api/time-off/leave-1/approve": json({ id: "leave-1", status: "approved", conflicts: [] }),
+  });
+  const ui = mount(ApprovalQueue, {});
+  t.after(() => ui.unmount());
+  await flush();
+  elements(ui.render()).filter((element) => element.type === "button" && text(element.props.children as ReactNode) === "Approve")
+    .forEach((button, index) => { if (index === 0) (button.props.onClick as () => void)(); });
+  await flush();
+  const markup = ui.markup();
+  assert.match(markup, /role="status"[^>]*>Request approved\./);
+  assert.match(markup, /role="alert"[^>]*>You do not have access to time-off requests\./);
+  assert.doesNotMatch(markup, /Employee 44|<button/);
+  assert.doesNotMatch(markup, /could not be refreshed/);
+});
+
+// spec: F30.ac11 — transient reload failures still keep rows (the denial rule does not widen to them).
+test("a transient reload failure still keeps rows while a denial does not", async (t) => {
+  network(t, {
+    [APPROVALS]: [json({ approvals: [approval, { ...approval, id: "appr-2", employee_name: "Second Barista" }] }),
+      json({ detail: "busy" }, 503), json({ detail: "gone" }, 403)],
+    [ALERTS]: json({ alerts: [] }),
+  });
+  const ui = panels(t);
+  await flush();
+  const decided = childProps(ui, UnscheduledApprovals)!.onDecided as (id: string) => void;
+  decided("appr-1");
+  await flush();
+  assert.match(ui.markup(), /Second Barista/);
+  assert.match(ui.markup(), /Saved, but unscheduled clock-in approvals could not be refreshed\./);
+  ui.button(/^Retry unscheduled clock-in approvals$/).onClick();
+  await flush();
+  assert.doesNotMatch(ui.markup(), /Second Barista|could not be refreshed/);
+  assert.match(ui.markup(), /You do not have access to unscheduled clock-in approvals\./);
+});
