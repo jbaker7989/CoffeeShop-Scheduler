@@ -42,6 +42,18 @@ Plan: [Detailed development and validation plan](./docs/plans/CS-115-CS-116-CS-1
 - **Verification / edge cases:** Initial denied load, post-write 401 and 403, successful retry where authorized, transient refresh failure, and preserving a confirmed mutation notice.
 - **Release dependency:** Fix before completing CS-116.
 
+### BUG-116 — First-mounted client queues bypass tenant and recovery transport
+
+- **Feature:** F70 / F61 · **Priority:** P1 · **Size:** S · **Status:** In progress (2026-12-17)
+- **Developer:** Claude (reproduction/implementation/tests), Codex (discovery/validation/review)
+- **Found:** Codex review of CS-116 composition with CS-113; independently reproduced by Claude using real `react-dom/client` effects.
+- **Reproduction:** Mount `SessionRecoveryBoundary` around `AttendanceQueuePanels` or `ApprovalQueue` at `/t/acme/...`. The child's passive effect sends initial reads to `/api/...` before the parent's passive effect installs the tenant/recovery transport. Four of five real React regression tests fail against the original boundary; the unprefixed-host control passes.
+- **Root cause:** React commits child passive effects before parent passive effects. Installing the transport in the parent's `useEffect` is too late for new child mount reads.
+- **Impact:** Initial requests can lack the tenant prefix and miss bounded session renewal, displaying access failures despite a valid tenant page.
+- **Acceptance criteria:** F70.ac7: install the transport before child passive reads without hiding server-rendered content. StrictMode remount/unmount restores the original fetch. First-read expiry triggers one renewal and one retry.
+- **Verification / edge cases:** Prefixed attendance and time-off, unprefixed host, StrictMode remount, cleanup, first-read 401, and server rendering. Interactive browser checks remain separate from the real React effect test.
+- **Release dependency:** Fix before completing CS-116.
+
 ### CS-115 — Link the time-off queue from manager navigation
 
 - **Feature:** [F72](./FEATURES.md#f72-availability--time-off--pto-intake) · **Priority:** P1 · **Size:** XS

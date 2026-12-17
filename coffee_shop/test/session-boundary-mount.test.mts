@@ -35,6 +35,7 @@ async function render(t: TestContext, child: ReturnType<typeof createElement>, s
 // BUG-116: React runs a child's effects before its parent's, so a queue that loads on
 // mount must not reach the network before the boundary installs its tenant/recovery transport.
 // spec: F70.ac6 — first-mount client reads keep the browser's tenant prefix.
+// spec: F70.ac7 — the boundary transport is installed before child passive reads.
 test("first-mount attendance queue reads go through the tenant transport", async (t) => {
   setLocation("http://shop.test/t/acme/attendance?day=2027-03-01&store=4");
   const http = network(t);

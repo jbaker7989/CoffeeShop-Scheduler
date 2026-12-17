@@ -782,6 +782,7 @@ Convert the single-tenant deployment into a multi-tenant SaaS serving SMB coffee
   1. **AC1** — resolver extracts the tenant from subdomain (prod) or path-prefix (dev), looks up `tenant_id`, and sets the request context before any data access; unknown/suspended tenant → 404.
   2. **AC2** — the **reserved-slug denylist** (`admin`, `www`, `api`, `app`, `auth`, `billing`, `status`, …) is enforced so no tenant collides with the admin/API surface.
   3. **AC3** — wildcard TLS for `*.coffeescheduler.com`; **CORS** locked to tenant origins; **CSRF** protection and secure cookie flags (`HttpOnly`/`Secure`/`SameSite`) on the session path.
+  4. **AC7** — Client data reads issued on first mount under the session boundary use the tenant-scoped session recovery transport.
   - **Edge / adversarial:** enterprise **custom domains** (CNAME + per-domain TLS) are noted as a later feature beyond this `S` scope.
   - **Cross-refs:** PLAN §3 + §15.10; architecture §14.10.
 
