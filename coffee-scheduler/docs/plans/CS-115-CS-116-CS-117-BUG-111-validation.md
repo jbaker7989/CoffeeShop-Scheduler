@@ -97,4 +97,8 @@ All findings have detailed backlog entries with impact, acceptance, edge cases a
 
 ## Delivery record
 
-All required local checks passed. CS-115, CS-116, CS-117 and BUG-111 are Done on the integration branch; review findings BUG-114 through BUG-118 are fixed and BUG-119 remains Open. GitHub delivery details are appended after push. This report does not claim a merge to main.
+All required local checks passed. CS-115, CS-116, CS-117 and BUG-111 are Done on the integration branch; review findings BUG-114 through BUG-118 are fixed and BUG-119 remains Open. This report does not claim a merge to main.
+
+Pushed to `origin/jbaker7989/cs115-117-bug111-integration`; [PR #82](https://github.com/jbaker7989/CoffeeShop-Scheduler/pull/82) contains the implementation, test-first history, completed statuses and this evidence. Code integration through `cde7cf4` passed the full local suites; completion documentation is in `e79c135` and its delivery-link follow-up. The PR displays live CI status.
+
+The three Codex-owned disposable PostgreSQL containers and synthetic UI gateway/development servers were removed or stopped after validation. Worker sessions were released through Orca; worktrees and committed review artifacts remain available. The original dirty checkout was not staged, reset or modified.

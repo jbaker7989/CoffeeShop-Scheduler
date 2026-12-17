@@ -198,4 +198,4 @@ After Codex review and all required tests pass:
 - Codex reviewed and filed BUG-114 through BUG-119. BUG-114–118 are fixed; BUG-119 is a separate database-grant follow-up with its own plan.
 - Interactive Orca Browser Use was disabled. Actual Next server renders and real React DOM tests passed; phone-width and physical keyboard verification are disclosed as unavailable.
 - Full evidence: [Codex validation and review report](./CS-115-CS-116-CS-117-BUG-111-validation.md).
-- GitHub branch/PR delivery is recorded in that report after push.
+- GitHub delivery: [PR #82](https://github.com/jbaker7989/CoffeeShop-Scheduler/pull/82), pushed branch `jbaker7989/cs115-117-bug111-integration`. The validation report records full results and the PR exposes live CI status.

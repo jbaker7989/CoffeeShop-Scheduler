@@ -17,6 +17,7 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 ## Batch — CS-115, CS-116, CS-117, BUG-111
 
 Plan: [Detailed development and validation plan](./docs/plans/CS-115-CS-116-CS-117-BUG-111-development-plan.md).
+Delivery: [PR #82](https://github.com/jbaker7989/CoffeeShop-Scheduler/pull/82). The four selected items are implemented and independently validated; BUG-119 remains an open follow-up.
 
 ### BUG-114 — Spec traceability ignores frontend behavioral tests
 
