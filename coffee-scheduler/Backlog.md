@@ -30,6 +30,18 @@ Plan: [Detailed development and validation plan](./docs/plans/CS-115-CS-116-CS-1
 - **Verification / edge cases:** Valid frontend coverage, dangling frontend IDs, new and modified untagged `.test.mts` files, deleted files, nested checkout paths, unrelated sibling files, and existing Python regressions. Tests must fail before the fix and pass after it.
 - **Release dependency:** Required for truthful batch traceability; fix before marking the batch complete.
 
+### BUG-115 — A denied queue refresh retains stale rows and actions
+
+- **Feature:** F30 · **Priority:** P1 · **Size:** XS · **Status:** In progress (2026-12-17)
+- **Developer:** Claude (implementation/tests), Codex (discovery/validation/review)
+- **Found:** Codex independent review of the CS-116 implementation.
+- **Reproduction:** Load a populated queue, complete a decision, then return HTTP 401 or 403 for the post-write list refresh. `useQueue.reload()` sets only `refreshFailed`; its prior `ready` state and actionable rows remain mounted.
+- **Root cause:** The reload callback treats authorization denials like transient network errors.
+- **Impact:** The UI continues presenting stale restricted data/actions after access denial. Backend authorization remains authoritative, but the page misrepresents the user's current access.
+- **Acceptance criteria:** F30.ac10: a denied refresh transitions to the denied state and clears stale rows/actions. A transient refresh failure still retains committed-write success and provides a retry. No write is replayed.
+- **Verification / edge cases:** Initial denied load, post-write 401 and 403, successful retry where authorized, transient refresh failure, and preserving a confirmed mutation notice.
+- **Release dependency:** Fix before completing CS-116.
+
 ### CS-115 — Link the time-off queue from manager navigation
 
 - **Feature:** [F72](./FEATURES.md#f72-availability--time-off--pto-intake) · **Priority:** P1 · **Size:** XS
