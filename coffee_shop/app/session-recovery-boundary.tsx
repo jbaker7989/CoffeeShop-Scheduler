@@ -1,12 +1,16 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useLayoutEffect, useState, type ReactNode } from "react";
 import { createRecoveryFetch, createTenantFetch, tenantPrefix, type RecoveryIdentity, type RecoveryStatus } from "./session-recovery";
 import { renewBrowserSession } from "./browser-session-recovery";
 
 export function SessionRecoveryBoundary({ identity, children }: { identity: RecoveryIdentity; children: ReactNode }) {
   const [status, setStatus] = useState<RecoveryStatus | null>(null);
-  useEffect(() => {
+  // BUG-116: React runs children's passive effects before this parent's, so a child
+  // that loads on mount would reach the network before a passive install. Layout
+  // effects all commit before any passive effect, so the transport is ready for
+  // every child effect, and children still render on the server and first paint.
+  useLayoutEffect(() => {
     const original = window.fetch;
     const prefix = tenantPrefix(window.location.pathname);
     const transport = createTenantFetch(prefix, window.location.origin, original.bind(window));
