@@ -14,6 +14,72 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 
 ---
 
+## Active batch — CS-115, CS-116, CS-117, BUG-111
+
+Plan: [Detailed development and validation plan](./docs/plans/CS-115-CS-116-CS-117-BUG-111-development-plan.md).
+
+### CS-115 — Link the time-off queue from manager navigation
+
+- **Feature:** [F72](./FEATURES.md#f72-availability--time-off--pto-intake) · **Priority:** P1 · **Size:** XS
+- **Status:** In progress (2026-12-17)
+- **Developer:** Claude (implementation/tests), Codex (orchestration/validation/review) · **Started:** 2026-12-17 · **Duration:** ~0.5d (est.)
+- **Description:** As a manager, I want to reach Time-off approvals from the regular menu so I can act on pending requests.
+- **Audit evidence:** The live manager menu omitted Time off while the manager API returned one pending request. [Manager navigation](<../coffee_shop/app/(manager)/layout.tsx>)
+- **Dependencies:** CS-030 and CS-074. CS-134 adds cross-queue counts and prioritization.
+- **Detailed specifications:**
+  1. The manager menu includes a working **Time-off approvals** entry to the existing queue.
+  2. The entry is reachable through keyboard navigation and visible at desktop and phone widths, or through the standard overflow menu.
+  3. The employee workspace keeps its self-service time-off destination and role authorization still guards the manager queue.
+  4. The current destination is identified in the navigation.
+- **Verification and edge cases:** Test direct and menu navigation for manager, owner, and employee roles, including a queue with pending work.
+
+### CS-116 — Distinguish loading, empty, and failed queues
+
+- **Feature:** [F30](./FEATURES.md#f30-manager-facing-web-ui-umbrella) / [F72](./FEATURES.md#f72-availability--time-off--pto-intake) / [F73](./FEATURES.md#f73-time--attendance-actuals--no-show) · **Priority:** P1 · **Size:** S
+- **Status:** In progress (2026-12-17)
+- **Developer:** Claude (implementation/tests), Codex (orchestration/validation/review) · **Started:** 2026-12-17 · **Duration:** ~1d (est.)
+- **Description:** As a manager or employee, I want to know whether a lookup succeeded so I can trust the status shown on the page.
+- **Audit evidence:** Time-off initially displayed No pending requests even when the API had a request. Errors are swallowed there, and failed attendance panels can be rendered as empty. [Time-off queue](<../coffee_shop/app/(manager)/time-off/approval-queue.tsx>) · [Attendance panels](<../coffee_shop/app/(manager)/attendance/page.tsx>)
+- **Dependencies:** CS-113 provides shared session recovery. Initial scope covers time off and the attendance approval and alert panels.
+- **Detailed specifications:**
+  1. Each panel presents a loading state until its response is known and shows an empty message only after a successful empty response.
+  2. Authorization and transient load failures have distinct messages and a safe retry or recovery action.
+  3. A failed panel leaves content from independent successful panels available.
+  4. A later retry updates the affected panel and clears its stale error without losing the selected store or day.
+- **Verification and edge cases:** Test a slow successful request, one failed panel out of several, session expiry, malformed payload, and a successful retry.
+
+### CS-117 — Validate and recover from invalid store and date filters
+
+- **Feature:** [F31](./FEATURES.md#f31-weekly-schedule-view) / [F73](./FEATURES.md#f73-time--attendance-actuals--no-show) · **Priority:** P1 · **Size:** S
+- **Status:** In progress (2026-12-17)
+- **Developer:** Claude (implementation/tests), Codex (orchestration/validation/review) · **Started:** 2026-12-17 · **Duration:** ~1d (est.)
+- **Description:** As a manager, I want invalid filters explained so an old bookmark cannot make active stores look empty.
+- **Audit evidence:** The demo returned an ordinary empty schedule and attendance view for an unknown store. A malformed attendance date produced a generic load error. [Schedule filters](<../coffee_shop/app/(manager)/schedule/page.tsx>) · [Attendance filters](<../coffee_shop/app/(manager)/attendance/page.tsx>)
+- **Dependencies:** CS-031 and CS-075. Share week normalization with CS-118 where appropriate.
+- **Detailed specifications:**
+  1. Schedule and Attendance check a requested store against the current tenant's selectable stores. A missing or retired store shows a recovery action using only permitted stores.
+  2. Malformed, impossible, and out-of-range calendar dates are identified next to the filter with a safe reset.
+  3. A valid store or date selection is preserved when its companion filter is corrected.
+  4. A successful query for a valid store and date with zero rows still shows a genuine empty result.
+- **Verification and edge cases:** Test old links, a renamed or retired store, negative and unknown IDs, leap dates, duplicate query fields, and a tenant with no stores.
+
+### BUG-111 — Unscheduled clock-in approval routing is enforced only in the UI
+
+- **Feature:** [F73](./FEATURES.md#f73-time--attendance-actuals--no-show) · **Priority:** P1 · **Size:** S · **Status:** In progress (2026-12-17) · **Found:** `/code-review high` of the manager time-clock branch (2026-12-14); confirmed live on `origin/main`
+- **Developer:** Claude (implementation/tests), Codex (orchestration/validation/review) · **Started:** 2026-12-17 · **Duration:** ~1d (est.)
+- **Observed:** The server trusts the client to attach a manager for approval. In `punch()` the approval row is written only when all of `kind == 'clock_in'`, `shift_id IS NULL`, **and** `manager_id is not None` hold. Two gaps follow: (1) a request that omits `manager_id` records a normal unscheduled clock-in with **no `unscheduled_punch_approvals` row at all** — the "requires manager approval" routing the manager picker enforces client-side is skipped entirely; (2) when `manager_id` *is* supplied, the only backend check is the composite FK into `tenant_users (tenant_id, id)`, so the punch can be routed to **any user in the tenant** (another employee's user id, a suspended user), not an eligible/scheduled manager that the picker would ever offer.
+- **Audit evidence:** [`api/attendance.py` `punch()` approval insert](./api/attendance.py#L274) — guard `if rows and body.kind == "clock_in" and body.shift_id is None and body.manager_id is not None:`. No role/eligibility validation of `body.manager_id` before the `unscheduled_punch_approvals` insert; no server-side requirement that an unscheduled clock-in carry a reviewer.
+- **Impact / risk:** Undermines the approval controls just shipped in CS-111/CS-112. An unscheduled clock-in can permanently evade review (appears to managers only as "No approval record"), and a crafted request can assign a review to a principal who is not a manager, muddying the audit trail and the `decided_by` provenance. Tenant isolation itself is **not** breached (FK is tenant-scoped), so this is an authorization-integrity defect, not a cross-tenant leak.
+- **Detailed specifications (acceptance):**
+  1. The server, inside the existing attendance lock/transaction, requires an unscheduled clock-in (`kind == 'clock_in'` and `shift_id IS NULL`) to carry a `manager_id`; a missing reviewer is rejected with a specific 4xx and records no punch, or follows an explicitly specified and documented default-routing rule — the behavior must be defined server-side, not left to the client.
+  2. A supplied `manager_id` is validated server-side to be an **eligible manager** for the employee's tenant/store context (role = manager and the same eligibility the scheduled-managers picker applies), not merely FK-resolvable; an ineligible or unknown reviewer is rejected with a specific error and writes no approval row.
+  3. Scheduled punches (`shift_id` present) and the idempotent replay path (`request_id` re-use) are unchanged; valid flows continue to record exactly one punch and at most one approval row (`ON CONFLICT (tenant_id, time_entry_id) DO NOTHING` preserved).
+  4. The existing UI picker behavior and CS-112 status display ("Pending / Approved / Disputed / No approval record") remain correct for both newly guarded and legacy rows.
+- **Verification and edge cases:** Gateway/DB tests on a disposable seeded PostgreSQL — unscheduled clock-in with no `manager_id` (rejected or documented default, never a silent no-approval row); `manager_id` of a non-manager tenant user, a suspended manager, and a manager outside the employee's store (each rejected); a valid eligible manager (one approval row); replay of the same `request_id` (no duplicate approval); a scheduled punch (no approval path). Tag assertions `spec: F73.ac#` and allocate new acceptance ids in `docs/sdd-cs075.md`.
+- **Dependencies:** CS-112 (approval model + `decided_by`), CS-111 (approval guard). Coordinate with the scheduled-managers eligibility source used by the picker.
+
+---
+
 ## P0 — Blockers (nothing downstream runs without these)
 
 ### CS-001 — Validate weather×sales join & record Open-Meteo license
