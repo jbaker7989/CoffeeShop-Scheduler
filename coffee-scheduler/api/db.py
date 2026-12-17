@@ -375,15 +375,13 @@ class GatewayDatabase:
 
         The clock-in happens now, so the approver must be a manager working the current business day.
         """
+        from .attendance import ELIGIBLE_REVIEWERS_SQL
+
         with (
             self._publication_session("app_employee", tenant_id, employee_id=employee_id) as conn,
             conn.cursor(row_factory=dict_row) as cursor,
         ):
-            return execute_statement(cursor, """
-                SELECT id, email, role FROM public.list_scheduled_managers(
-                    (now() AT TIME ZONE public.employee_schedule_timezone())::date
-                )
-            """).fetchall()
+            return execute_statement(cursor, ELIGIBLE_REVIEWERS_SQL).fetchall()
 
     def fetch_employees(self, tenant_id):
         """The active roster, ascending by employee_id, for manager selection lists."""

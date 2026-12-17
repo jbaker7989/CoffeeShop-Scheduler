@@ -263,6 +263,8 @@ def punch(conn, employee_id: int, body: PunchRequest) -> dict:
         raise AttendanceError(403, "Shift is unavailable for this employee.")
     if not _query(conn, "SELECT 1 FROM employees WHERE employee_id = %s AND deleted_at IS NULL", (employee_id,)):
         raise AttendanceError(403, "Attendance is unavailable for this account.")
+    if body.kind == "clock_in" and body.shift_id is None:
+        _require_reviewer(conn, body.manager_id)
     try:
         with conn.transaction():
             rows = _query(conn, f"""
@@ -270,8 +272,8 @@ def punch(conn, employee_id: int, body: PunchRequest) -> dict:
                 VALUES (public.app_current_tenant(), %s, COALESCE(%s, gen_random_uuid()), %s, %s, clock_timestamp())
                 ON CONFLICT DO NOTHING RETURNING {_PUNCH_COLUMNS}
             """, (employee_id, body.request_id, body.shift_id, body.kind))
-            # Unscheduled clock-in: route the new punch to the chosen manager for approval.
-            if rows and body.kind == "clock_in" and body.shift_id is None and body.manager_id is not None:
+            # Unscheduled clock-in: route the new punch to the validated reviewer in the same savepoint.
+            if rows and body.kind == "clock_in" and body.shift_id is None:
                 _query(conn, """
                     INSERT INTO unscheduled_punch_approvals
                         (tenant_id, employee_id, time_entry_id, manager_id)
@@ -293,6 +295,32 @@ def punch(conn, employee_id: int, body: PunchRequest) -> dict:
     if not rows:
         raise AttendanceError(409, "Punch could not be recorded. Retry the request.")
     return _replay(rows[0], body)
+
+
+# BUG-111: the one canonical reviewer source. GET /me/managers lists it and punch() validates
+# against it, so the server never accepts a reviewer the picker could not offer.
+ELIGIBLE_REVIEWERS_SQL = """
+    SELECT id, email, role FROM public.list_scheduled_managers(
+        (now() AT TIME ZONE public.employee_schedule_timezone())::date
+    )
+"""
+
+
+def _require_reviewer(conn, manager_id: UUID | None) -> None:
+    """Reject an unscheduled clock-in whose reviewer is missing or outside the canonical source.
+
+    Unknown, foreign-tenant and ineligible users share one response so tenant users are not enumerated.
+    """
+    if manager_id is None:
+        raise AttendanceError(422, {
+            "code": "reviewer_required",
+            "message": "Choose a scheduled manager to review this unscheduled clock-in.",
+        })
+    if not _query(conn, f"SELECT 1 FROM ({ELIGIBLE_REVIEWERS_SQL}) eligible WHERE eligible.id = %s", (manager_id,)):
+        raise AttendanceError(422, {
+            "code": "reviewer_ineligible",
+            "message": "The selected manager cannot review this clock-in. Choose a manager scheduled today.",
+        })
 
 
 def _replay(row: dict, body: PunchRequest) -> dict:
