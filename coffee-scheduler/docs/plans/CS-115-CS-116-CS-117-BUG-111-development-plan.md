@@ -191,4 +191,3 @@ After Codex review and all required tests pass:
 
 - 2026-12-17: Isolated Orca integration worktree created from 88f215e; original checkout remains untouched.
 - Pending: Claude lane receipts, commit SHAs, Codex test evidence, review findings and GitHub delivery.
-

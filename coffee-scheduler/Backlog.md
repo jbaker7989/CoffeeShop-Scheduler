@@ -18,6 +18,18 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 
 Plan: [Detailed development and validation plan](./docs/plans/CS-115-CS-116-CS-117-BUG-111-development-plan.md).
 
+### BUG-114 — Spec traceability ignores frontend behavioral tests
+
+- **Feature:** F6 · **Priority:** P2 · **Size:** S · **Status:** In progress (2026-12-17)
+- **Developer:** Claude (implementation/tests), Codex (discovery/validation/review)
+- **Found:** Independent Codex review of the CS-115/116/117 batch.
+- **Reproduction:** With the CS-117 implementation and its 93 passing Node tests integrated, run `python3 scripts/ci/check_spec_traceability.py --base origin/main` from `coffee-scheduler/`. It reports F31.ac8–ac14 as uncovered although `coffee_shop/test/filters.test.mts` contains their standalone tags.
+- **Root cause:** `_test_tags()` scans only `coffee-scheduler/test/test_*.py`. Changed-file checking is also scoped to the scheduler project, excluding the sibling frontend test tree.
+- **Impact:** Valid frontend coverage cannot satisfy a completed feature's gate. Dangling or missing frontend tags escape checks, weakening the actual test/spec contract.
+- **Acceptance criteria:** F6.ac7: count and validate tags from both supported test trees; reject changed untagged frontend tests; retain Python behavior; exclude unrelated siblings.
+- **Verification / edge cases:** Valid frontend coverage, dangling frontend IDs, new and modified untagged `.test.mts` files, deleted files, nested checkout paths, unrelated sibling files, and existing Python regressions. Tests must fail before the fix and pass after it.
+- **Release dependency:** Required for truthful batch traceability; fix before marking the batch complete.
+
 ### CS-115 — Link the time-off queue from manager navigation
 
 - **Feature:** [F72](./FEATURES.md#f72-availability--time-off--pto-intake) · **Priority:** P1 · **Size:** XS
