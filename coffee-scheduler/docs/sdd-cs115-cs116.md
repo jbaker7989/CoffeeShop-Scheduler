@@ -51,9 +51,13 @@ State model (`app/queue-state.ts`):
 Hook (`app/use-queue.ts`): one instance per panel. Each mount/retry/reload starts a generation with its own
 `AbortController`; unmount aborts, and a response from an older generation is discarded, so a late or aborted
 lookup cannot overwrite newer state. `retry()` (from a failed initial load) returns to `loading`.
-`reload()` (after a successful write) keeps the current rows visible, and a failure is recorded as a separate
-`refreshError` rather than replacing the panel, so the write's success notice stays mounted. Writes are never
-replayed by recovery or reload.
+`reload()` (after a successful write) keeps the current rows visible on transient failures and records
+`refreshFailed` separately, so the write's success notice stays mounted. An authorization denial instead
+replaces the ready state, clearing stale rows/actions (BUG-115). Writes are never replayed by recovery or reload.
+
+`SessionRecoveryBoundary` installs its transport in a layout effect before child passive effects issue
+initial reads (BUG-116, F70.ac7). Real React DOM tests cover tenant-prefix routing, initial 401 recovery,
+StrictMode remount and fetch restoration; server-rendered children remain visible.
 
 Panels:
 - `ApprovalQueue` (time-off) — loading/denied/error/empty/rows, accessible retry, decision buttons disabled

@@ -228,7 +228,7 @@ The Next.js scaffold at `coffee_shop/app/` exists but is stock `create-next-app`
 - **Exposure acceptance — BUG-034:**
   3. **AC3** — The internal gateway denies cross-origin preflights and sends no cross-origin grants by default. Same-origin requests through Next continue to work.
 
-- **Batch follow-up acceptance — CS-115 / CS-116 (In progress, 2026-12-17):**
+- **Batch follow-up acceptance — CS-115 / CS-116 (Done, 2026-12-17):**
   - **AC4** — The manager navigation links to the existing time-off approval queue.
   - **AC5** — The active time-off approval link exposes aria-current.
   - **AC6** — The manager navigation remains keyboard reachable in its responsive shell.
@@ -257,7 +257,7 @@ The Next.js scaffold at `coffee_shop/app/` exists but is stock `create-next-app`
 - **Cross-references:** CS-031, F10, F30, and the `schedules`, `shifts`, `shift_assignments`, `stations`, and `rule_eval_log` tables.
 - **Expected outcome:** A manager can inspect who is scheduled, where they work, and which compliance rules were evaluated.
 
-- **Batch follow-up acceptance — CS-117 (In progress, 2026-12-17):**
+- **Batch follow-up acceptance — CS-117 (Done, 2026-12-17):**
   - **AC8** — Invalid or unselectable schedule stores render a recovery control.
   - **AC9** — Invalid attendance stores render a recovery control.
   - **AC10** — Invalid calendar dates render field-specific recovery controls.
@@ -879,7 +879,7 @@ new **surfaces** (employee app, publish gate) — never LLM-authored schedules.
 - **Cross-references:** F10 (time helpers), F14 (no-show cover), F78 (payroll), F80 (forecast feedback), F11.
 - **Expected outcome:** A reliable "actual labor" record closes the payroll and forecast-accuracy loops.
 
-- **Batch follow-up acceptance — BUG-111 (In progress, 2026-12-17):**
+- **Batch follow-up acceptance — BUG-111 (Done, 2026-12-17):**
   - **AC36** — A new unscheduled clock-in without a reviewer is rejected without writing a punch.
   - **AC37** — An ineligible reviewer is rejected without writing a punch or approval.
   - **AC38** — A canonical eligible reviewer produces one punch and one pending approval atomically.

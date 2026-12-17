@@ -190,4 +190,12 @@ After Codex review and all required tests pass:
 ## 11. Execution record
 
 - 2026-12-17: Isolated Orca integration worktree created from 88f215e; original checkout remains untouched.
-- Pending: Claude lane receipts, commit SHAs, Codex test evidence, review findings and GitHub delivery.
+- Claude UI lane: spec 78cf297, tests 92f901e/51f19da, implementation 23dab52; follow-up fixes 134d4fb (denied reload) and 862412f (transport mount order), each preceded by regression commits.
+- Claude filter lane: spec ed39aba, tests cd77540, implementation 0824ff4; follow-up traceability fix 5c31794 and blocking-route fix ab2d940, each preceded by regression commits.
+- Claude backend lane: spec 763877e, tests 4deb4cc, implementation ab4f990; captured-instant fix c5bde08, regression 7798b5d; CI opt-in 391bc90.
+- The integration branch retains cherry-picked spec/test/implementation history; original worker SHAs above identify delivery, while integration SHAs differ.
+- Codex independently ran the full seeded pytest suite (1,660 passed, 81 optional/gated skips), stdlib suite (1,144 run, 78 skips), frontend suite (216 passed), separate migration suite (8 passed), focused reviewer suite (29 passed), extra explicit-gateway auth/isolation suite (38 passed), Ruff, TypeScript, ESLint and all eight offline gates.
+- Codex reviewed and filed BUG-114 through BUG-119. BUG-114–118 are fixed; BUG-119 is a separate database-grant follow-up with its own plan.
+- Interactive Orca Browser Use was disabled. Actual Next server renders and real React DOM tests passed; phone-width and physical keyboard verification are disclosed as unavailable.
+- Full evidence: [Codex validation and review report](./CS-115-CS-116-CS-117-BUG-111-validation.md).
+- GitHub branch/PR delivery is recorded in that report after push.
