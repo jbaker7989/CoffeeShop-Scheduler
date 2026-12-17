@@ -201,6 +201,10 @@ jobs:
       - name: Run the suite
         # test_migrations_roundtrip.py is excluded: it downgrades to base and wipes the
         # database, so it runs in its own job against a disposable Postgres.
+        # BUG-111/BUG-118: the reviewer-routing DB suite is opt-in locally; this job's
+        # service database is disposable, so enable it explicitly rather than skip it.
+        env:
+          BUG111_DATABASE_INTEGRATION: "1"
         run: python -m pytest test/ -q --ignore=test/test_migrations_roundtrip.py --durations=10
 
   migration-roundtrip:
