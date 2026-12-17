@@ -10,6 +10,7 @@ under app_employee and the production gateway repository lives in
 import sys
 import unittest
 from contextlib import contextmanager, nullcontext
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -28,6 +29,8 @@ from auth.service import Principal, TenantAuthService
 EMPLOYEE = 11
 REVIEWER = uuid4()
 SHIFT = uuid4()
+# A fixed server instant returned by the scripted clock capture (BUG-118).
+INSTANT = datetime(2027, 4, 6, 4, 0, 1, tzinfo=UTC)
 
 
 def _label(statement: str) -> str:
@@ -40,6 +43,8 @@ def _label(statement: str) -> str:
         return "insert_approval"
     if "INSERT INTO time_entries" in text:
         return "insert_punch"
+    if text.startswith("SELECT clock_timestamp()"):
+        return "clock"
     if "employee_published_schedule" in text:
         return "shift"
     if "FROM employees" in text:
@@ -77,6 +82,8 @@ class ScriptedConnection:
             return [self.replay] if self.replay is not None and self.lookups == 1 else []
         if label in ("shift", "employee"):
             return [{"?column?": 1}]
+        if label == "clock":
+            return [{"at": INSTANT}]
         if label == "eligibility":
             return [{"id": params[-1]}] if self.eligible else []
         if label == "insert_punch":
@@ -89,7 +96,7 @@ class ScriptedConnection:
 
     @staticmethod
     def row(params):
-        employee_id, request_id, shift_id, kind = params
+        employee_id, request_id, shift_id, kind = params[:4]
         return {
             "id": request_id or uuid4(), "employee_id": employee_id, "shift_id": shift_id, "kind": kind,
             "punched_at": None, "source": "employee", "corrected_from": None, "correction_note": None,
@@ -146,7 +153,8 @@ class IneligibleReviewerTests(PunchRoutingCase):
         self.assertIsNotNone(error, "a reviewer absent from the canonical source must be rejected")
         self.assertTrue(400 <= error.status < 500, error.status)
         self.assertEqual(error.detail["code"], "reviewer_ineligible")
-        self.assertIn(("eligibility", (REVIEWER,)), conn.calls)
+        eligibility, = [params for label, params in conn.calls if label == "eligibility"]
+        self.assertEqual(eligibility[-1], REVIEWER)
         self.assert_no_writes(conn)
 
     def test_eligibility_reuses_the_picker_canonical_statement(self):
@@ -183,6 +191,68 @@ class IneligibleReviewerTests(PunchRoutingCase):
             punch(script, EMPLOYEE, PunchRequest(kind="clock_in", manager_id=REVIEWER))
         eligibility, = [statement for statement in statements if _label(statement) == "eligibility"]
         self.assertIn(canonical.strip(), eligibility)
+
+
+# spec: F73.ac42 — One post-lock server instant sets both the reviewer day and punched_at
+class CapturedInstantTests(PunchRoutingCase):
+    def test_unscheduled_clock_in_validates_and_records_one_post_lock_instant(self):
+        conn, row, error = self.run_punch(PunchRequest(kind="clock_in", request_id=uuid4(), manager_id=REVIEWER))
+        self.assertIsNone(error)
+        labels = conn.labels()
+        self.assertEqual(labels.count("clock"), 1, "capture exactly one server instant")
+        self.assertLess(labels.index("lookup"), labels.index("clock"))
+        self.assertLess(labels.index("clock"), labels.index("eligibility"))
+        eligibility, = [params for label, params in conn.calls if label == "eligibility"]
+        self.assertEqual(eligibility, (INSTANT, REVIEWER))
+        inserted, = [params for label, params in conn.calls if label == "insert_punch"]
+        self.assertEqual(inserted[-1], INSTANT)
+
+    def test_rejected_instant_day_writes_nothing(self):
+        conn, _, error = self.run_punch(PunchRequest(kind="clock_in", manager_id=REVIEWER), eligible=False)
+        self.assertEqual(error.detail["code"], "reviewer_ineligible")
+        self.assertIn(("eligibility", (INSTANT, REVIEWER)), conn.calls)
+        self.assert_no_writes(conn)
+
+    def test_scheduled_non_clock_in_and_replay_keep_database_clock(self):
+        cases = {
+            "scheduled": (PunchRequest(kind="clock_in", shift_id=SHIFT, manager_id=REVIEWER), {}),
+            "clock_out": (PunchRequest(kind="clock_out"), {}),
+            "replay": (
+                PunchRequest(kind="clock_in", request_id=(replayed := uuid4()), manager_id=REVIEWER),
+                {"replay": ScriptedConnection.row((EMPLOYEE, replayed, None, "clock_in"))},
+            ),
+        }
+        for name, (body, script) in cases.items():
+            with self.subTest(case=name):
+                conn, _, error = self.run_punch(body, **script)
+                self.assertIsNone(error)
+                self.assertNotIn("clock", conn.labels())
+                for label, params in conn.calls:
+                    if label == "insert_punch":
+                        self.assertIsNone(params[-1], "insert keeps clock_timestamp() when no instant is captured")
+
+    def test_picker_uses_current_wall_clock_through_the_shared_statement(self):
+        canonical = attendance.ELIGIBLE_REVIEWERS_SQL
+        self.assertIn("clock_timestamp()", canonical)
+        self.assertNotIn("now()", canonical)
+
+        from api.db import GatewayDatabase
+
+        gateway = GatewayDatabase()
+        executed = []
+        cursor = Mock()
+        cursor.__enter__ = Mock(return_value=cursor)
+        cursor.__exit__ = Mock(return_value=False)
+        conn = Mock()
+        conn.cursor.return_value = cursor
+        result = Mock()
+        result.fetchall.return_value = []
+        with (
+            patch.object(gateway, "_publication_session", return_value=nullcontext(conn)),
+            patch("api.db.execute_statement", side_effect=lambda _cur, sql, *args: executed.append((sql, args)) or result),
+        ):
+            gateway.fetch_tenant_managers(str(uuid4()), EMPLOYEE)
+        self.assertEqual(executed, [(canonical, ((None,),))])
 
 
 # spec: F73.ac38 — A canonical eligible reviewer creates one punch and one pending approval atomically

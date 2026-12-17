@@ -253,6 +253,59 @@ class ReviewerRoutingDatabaseTests(unittest.TestCase):
         self.assertEqual(accepted.status_code, 200, accepted.text)
         self.assertEqual(self.counts(tenant), (1, 1))
 
+    # spec: F73.ac42 — Validation follows the post-lock captured instant's tenant-local day
+    def test_validation_follows_captured_instant_across_tenant_local_midnight(self):
+        # Controlled seam: api.attendance._server_instant is the single post-lock clock read. The
+        # test substitutes one second past the next tenant-local midnight while the transaction's
+        # now() and the OS clock stay on the current day, so a now()-based day would pick today.
+        from datetime import datetime
+
+        from api import attendance
+
+        today = add_reviewer(self.conn, self.tenant, 21)
+        tomorrow = add_reviewer(self.conn, self.tenant, 22, day_offset=1, local_time="00:30")
+        self.assertEqual(self.listed(), {str(today)}, "the picker reads the current wall clock")
+        self.conn.execute("RESET ROLE")
+        instant = self.conn.execute("""
+            SELECT ((now() AT TIME ZONE timezone)::date + 1 + time '00:00:01') AT TIME ZONE timezone
+            FROM tenants WHERE id = %s
+        """, (self.tenant,)).fetchone()[0]
+        with patch.object(attendance, "_server_instant", return_value=instant, create=True):
+            rejected = self.post(manager_id=str(today))
+            accepted = self.post(manager_id=str(tomorrow))
+        self.assertEqual(rejected.status_code, 422, rejected.text)
+        self.assertEqual(rejected.json()["detail"]["code"], "reviewer_ineligible")
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        self.assertEqual(datetime.fromisoformat(accepted.json()["punched_at"]), instant)
+        self.conn.execute("RESET ROLE")
+        self.assertEqual(self.conn.execute(
+            "SELECT manager_id FROM unscheduled_punch_approvals WHERE tenant_id = %s", (self.tenant,),
+        ).fetchall(), [(tomorrow,)])
+        self.assertEqual(self.counts(), (1, 1))
+
+    # spec: F73.ac42 — The recorded punch time is the same post-lock instant used for validation
+    def test_recorded_punch_time_is_the_validated_server_instant(self):
+        from datetime import datetime
+
+        from api import attendance
+
+        reviewer = add_reviewer(self.conn, self.tenant, 21)
+        real = getattr(attendance, "_server_instant", None)
+        self.assertIsNotNone(real, "punch() must capture one server instant after the lock")
+        captured = []
+
+        def spy(conn):
+            captured.append(real(conn))
+            return captured[-1]
+
+        transaction_start = self.conn.execute("SELECT now()").fetchone()[0]
+        with patch.object(attendance, "_server_instant", side_effect=spy):
+            response = self.post(manager_id=str(reviewer))
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(len(captured), 1)
+        self.assertGreater(captured[0], transaction_start, "a wall-clock read, not the transaction start")
+        self.assertEqual(datetime.fromisoformat(response.json()["punched_at"]), captured[0])
+
     # spec: F73.ac39 — Replaying an accepted request returns its recorded result without duplicate rows
     def test_replay_after_eligibility_change_returns_recorded_result_and_routing(self):
         reviewer = add_reviewer(self.conn, self.tenant, 21)
