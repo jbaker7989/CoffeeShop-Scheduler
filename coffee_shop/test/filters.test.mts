@@ -54,7 +54,8 @@ registerHooks({
 });
 
 const { default: SchedulePage } = await import("../app/(manager)/schedule/page.tsx");
-const { default: AttendancePage } = await import("../app/(manager)/attendance/page.tsx");
+const attendanceModule = await import("../app/(manager)/attendance/page.tsx");
+const { default: AttendancePage } = attendanceModule;
 
 type Query = Record<string, string | string[] | undefined>;
 type Handler = Response | (() => Response | Promise<Response>) | object;
@@ -202,6 +203,14 @@ test("attendance delegates approval and auto-logout queues to the queue panel lo
   const markup = await renderAttendance({});
   assert.ok(!gw.calls.some((path) => /unscheduled-approvals|auto-logout/.test(path)));
   assert.match(markup, /data-queue-panels="America\/Chicago"/);
+});
+
+// spec: F31.ac9 — the attendance route is declared blocking: its per-request session and gateway
+// reads run outside Suspense, as on the schedule page and manager layout (BUG-117).
+test("attendance page opts out of instant-navigation validation like the schedule page", async () => {
+  const { instant: scheduleInstant } = await import("../app/(manager)/schedule/page.tsx");
+  assert.equal(scheduleInstant, false);
+  assert.equal(attendanceModule.instant, false);
 });
 
 // spec: F31.ac9 — an attendance store cannot be verified when the store lookup fails, so the board is not read.
