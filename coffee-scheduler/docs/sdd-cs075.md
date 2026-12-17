@@ -150,10 +150,12 @@ could be named as reviewer because only the composite tenant foreign key was che
 - **F73.ac39** Replaying an accepted request ID returns its recorded result without a duplicate punch, approval, or rerouting.
 - **F73.ac40** Scheduled punches and unscheduled non-clock-in punches keep their existing contract and need no reviewer.
 - **F73.ac41** A failed approval insertion rolls back the new punch.
+- **F73.ac42** A new unscheduled clock-in captures one server instant after the lock and replay lookup; reviewer eligibility uses that instant's tenant-local date and the punch records that instant as `punched_at` (BUG-118).
 
 Canonical scope: validation and `GET /me/managers` execute one shared statement,
 `api.attendance.ELIGIBLE_REVIEWERS_SQL`, over migration 0061's `list_scheduled_managers(day)` with
-the tenant-local current date from `employee_schedule_timezone()`. That definer returns active
+the tenant-local date (`employee_schedule_timezone()`) of `COALESCE(%s, clock_timestamp())`: the
+punch passes its captured instant and the picker passes NULL, so both read the server wall clock. That definer returns active
 `owner`/`manager` tenant users of the current tenant whose linked employee has a non-deleted
 assignment to a non-deleted shift starting on that tenant-local date. It does not filter by store,
 schedule status, or shift time-of-day; an unlinked punch has no store, so none is inferred from the
@@ -165,9 +167,18 @@ Design: `punch()` keeps its order — employee attendance advisory lock, request
 employee checks, reviewer validation, then the punch and approval inserts in one savepoint. Replay
 precedes validation, so a committed request keeps its recorded routing after availability changes,
 and concurrent identical request IDs serialize on the lock. Validation reads the eligible set in the
-same transaction immediately before the inserts. The day is evaluated from the transaction start
-time (`now()`), as the picker does; a request that waits on the employee lock across tenant-local
-midnight is validated against the day on which its transaction began.
+same transaction immediately before the inserts.
+
+BUG-118 (captured instant): the first BUG-111 version derived the day from transaction-start
+`now()` while inserting `punched_at = clock_timestamp()`, so a request that waited on the employee
+lock across tenant-local midnight was validated against the previous day yet recorded on the next.
+A new unscheduled clock-in now reads `clock_timestamp()` once, through `_server_instant(conn)`,
+after the lock, replay lookup and missing-reviewer check; that one value drives eligibility and is
+inserted as `punched_at`, leaving no second clock read between them. Scheduled punches, other kinds
+and replays capture nothing and keep `punched_at = clock_timestamp()` in the insert. Test seam:
+`_server_instant` is the only clock read; the PostgreSQL regression substitutes one second past the
+next tenant-local midnight (transaction `now()` and the OS clock unchanged) and separately spies on
+the real read to prove the recorded `punched_at` equals the validated instant.
 
 Edge / adversarial cases: missing or malformed reviewer; staff, read-only, inactive, unlinked,
 unscheduled (other day or deleted assignment), foreign-tenant and unknown reviewer; zero eligible
@@ -175,11 +186,18 @@ managers; UTC+14 tenant whose local day spans two UTC dates; replay after the re
 deactivated or with a different reviewer; four concurrent identical requests; injected approval
 insert failure and privilege failure.
 
-Residual risk: `app_employee` still holds the 0059 INSERT grant on `unscheduled_punch_approvals`, so
-the database itself does not enforce eligibility; the gateway service is the only authorized writer.
+Follow-up recommendation (BUG-119, filed separately; out of this batch's scope): `app_employee`
+still holds the 0059 INSERT grant on `unscheduled_punch_approvals` (and its 0034 time_entries policy
+does not bound `punched_at`), so the database does not enforce reviewer eligibility; the gateway
+service is the only authorized writer. Closing that needs a planned migration (for example a definer
+that performs the punch and approval together and revoking the direct grant).
 Legacy rows without an approval keep the CS-112 `No approval record` label.
 
-Cross-references: BUG-111, CS-111 (attendance lock), CS-112 (approval model), migrations 0059 and
+CI runs `test/test_bug111_reviewer_db.py` in the Test suite job by setting
+`BUG111_DATABASE_INTEGRATION=1` against its disposable service database; local runs still require
+the explicit flag and DSN.
+
+Cross-references: BUG-111, BUG-118, BUG-119, CS-111 (attendance lock), CS-112 (approval model), migrations 0059 and
 0061, `api/attendance.py` `punch()`, `api/db.py` `fetch_tenant_managers()`, tests
 `test/test_bug111_reviewer_routing.py` and `test/test_bug111_reviewer_db.py`.
 Expected outcome: every new unscheduled clock-in has exactly one eligible reviewer and approval, or no rows.
