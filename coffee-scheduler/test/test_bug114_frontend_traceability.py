@@ -11,6 +11,8 @@ import unittest
 from pathlib import Path
 
 CI_DIR = Path(__file__).resolve().parents[1] / "scripts/ci"
+# Fixture tags are assembled at runtime so the real gate, which scans this file, never reads them as tags.
+TAG = "spec" + ":"
 FEATURES = (
     "### F6. CI gates\n"
     "- **Status:** ✅ Done\n"
@@ -27,7 +29,7 @@ class FrontendTraceabilityTests(unittest.TestCase):
         shutil.copytree(CI_DIR, self.project / "scripts/ci")
         (self.project / "test").mkdir()
         (self.project / "FEATURES.md").write_text(FEATURES, encoding="utf-8")
-        self.write("coffee-scheduler/test/test_python.py", "# spec: F6.ac1\n")
+        self.write("coffee-scheduler/test/test_python.py", f"# {TAG} F6.ac1\n")
         self.frontend = self.repo / "coffee_shop/test"
         self.frontend.mkdir(parents=True)
 
@@ -61,7 +63,7 @@ class FrontendTraceabilityTests(unittest.TestCase):
 
     # spec: F6.ac7 — a Done AC tagged only by a frontend test counts as covered.
     def test_frontend_tag_counts_toward_done_coverage(self):
-        self.write("coffee_shop/test/filters.test.mts", "// spec: F6.ac7 — frontend\ntest('x', () => {});\n")
+        self.write("coffee_shop/test/filters.test.mts", f"// {TAG} F6.ac7 — frontend\ntest('x', () => {{}});\n")
         self.init()
         run = self.gate("--base", "base")
         self.assertEqual(run.returncode, 0, run.stderr)
@@ -69,7 +71,7 @@ class FrontendTraceabilityTests(unittest.TestCase):
 
     # spec: F6.ac7 — a frontend tag naming an undefined AC is dangling.
     def test_dangling_frontend_tag_fails(self):
-        self.write("coffee_shop/test/filters.test.mts", "// spec: F6.ac7\n// spec: F99.ac4\n")
+        self.write("coffee_shop/test/filters.test.mts", f"// {TAG} F6.ac7\n// {TAG} F99.ac4\n")
         self.init()
         run = self.gate("--base", "base")
         self.assertEqual(run.returncode, 1)
@@ -77,7 +79,7 @@ class FrontendTraceabilityTests(unittest.TestCase):
 
     # spec: F6.ac7 — a changed frontend test without a tag is rejected (committed and working tree).
     def test_changed_untagged_frontend_test_fails(self):
-        self.write("coffee_shop/test/covered.test.mts", "// spec: F6.ac7\n")
+        self.write("coffee_shop/test/covered.test.mts", f"// {TAG} F6.ac7\n")
         self.init()
         self.write("coffee_shop/test/new view.test.mts", "test('untagged', () => {});\n")
         self.git("add", "-A")
@@ -88,19 +90,19 @@ class FrontendTraceabilityTests(unittest.TestCase):
         run = self.gate("--base", "base")
         self.assertEqual(run.returncode, 1)
         self.assertIn("untagged test file: ../coffee_shop/test/new view.test.mts", run.stderr)
-        self.write("coffee_shop/test/new view.test.mts", "// spec: F6.ac7\ntest('tagged', () => {});\n")
+        self.write("coffee_shop/test/new view.test.mts", f"// {TAG} F6.ac7\ntest('tagged', () => {{}});\n")
         self.commit("tag it")
         run = self.gate("--base", "base")
         self.assertEqual(run.returncode, 0, run.stderr)
 
     # spec: F6.ac7 — only coffee_shop/test/*.test.mts counts; helpers, nested, app and other siblings do not.
     def test_unrelated_sibling_files_are_excluded(self):
-        self.write("coffee_shop/test/filters.test.mts", "// spec: F6.ac7\n")
+        self.write("coffee_shop/test/filters.test.mts", f"// {TAG} F6.ac7\n")
         self.init()
         for directory in ("coffee_shop/test/nested", "coffee_shop/app", "other_app/test"):
-            self.write(f"{directory}/dangling.test.mts", "// spec: F77.ac1\n")
+            self.write(f"{directory}/dangling.test.mts", f"// {TAG} F77.ac1\n")
             self.write(f"{directory}/untagged.test.mts", "test('untagged', () => {});\n")
-        self.write("coffee_shop/test/helpers.mts", "// spec: F77.ac1\n")
+        self.write("coffee_shop/test/helpers.mts", f"// {TAG} F77.ac1\n")
         self.write("coffee_shop/test/untagged-helper.mts", "export const x = 1;\n")
         self.commit("unrelated siblings")
         run = self.gate("--base", "base")
@@ -108,7 +110,7 @@ class FrontendTraceabilityTests(unittest.TestCase):
 
     # spec: F6.ac7 — a tag in an excluded frontend file does not cover a Done AC.
     def test_excluded_frontend_tag_does_not_cover(self):
-        self.write("coffee_shop/test/helpers.mts", "// spec: F6.ac7\n")
+        self.write("coffee_shop/test/helpers.mts", f"// {TAG} F6.ac7\n")
         self.init()
         run = self.gate("--base", "base")
         self.assertEqual(run.returncode, 1)
@@ -116,10 +118,10 @@ class FrontendTraceabilityTests(unittest.TestCase):
 
     # spec: F6.ac7 — Python collection, rules and messages are unchanged.
     def test_python_behavior_unchanged(self):
-        self.write("coffee_shop/test/filters.test.mts", "// spec: F6.ac7\n")
+        self.write("coffee_shop/test/filters.test.mts", f"// {TAG} F6.ac7\n")
         self.init()
         self.write("coffee-scheduler/test/test_new.py", "x = 1\n")
-        self.write("coffee-scheduler/test/test_dangling.py", "# spec: F42.ac9\n")
+        self.write("coffee-scheduler/test/test_dangling.py", f"# {TAG} F42.ac9\n")
         self.commit("python changes")
         run = self.gate("--base", "base")
         self.assertEqual(run.returncode, 1)
