@@ -38,11 +38,12 @@ export function useQueue<T>(load: QueueLoader<T>) {
       setRefreshFailed(false);
       begin(latest, load, setState);
     },
-    // After a committed write: keep the current rows, and report a failed refresh
-    // separately so the write's notice stays mounted. Writes are never replayed.
+    // After a committed write: keep the current rows on a transient/malformed failure
+    // and report it separately so the write's notice stays mounted. An access denial
+    // (BUG-115) instead clears the rows and their actions. Writes are never replayed.
     reload() {
       begin(latest, load, (next) => {
-        if (next.status === "ready") {
+        if (next.status === "ready" || next.status === "denied") {
           setRefreshFailed(false);
           setState(next);
         } else {
