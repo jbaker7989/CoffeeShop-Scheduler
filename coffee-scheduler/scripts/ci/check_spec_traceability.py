@@ -18,6 +18,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
@@ -27,6 +28,11 @@ from changed_files import changed_files
 ROOT = Path(__file__).resolve().parents[2]
 FEATURES = ROOT / "FEATURES.md"
 TEST_DIR = ROOT / "test"
+# BUG-114: the manager UI's behavioral tests live in the sibling project and run as
+# `node --test "test/*.test.mts"`; only those direct children are frontend test files.
+FRONTEND_ROOT = ROOT.parent / "coffee_shop"
+FRONTEND_TEST_DIR = FRONTEND_ROOT / "test"
+FRONTEND_TEST_GLOB = "*.test.mts"
 KNOWN_GAPS = Path(__file__).resolve().parent / "known_gaps.txt"
 
 SPEC_TAG = re.compile(r"spec:\s*(F\d+\.ac\d+)", re.IGNORECASE)
@@ -67,13 +73,41 @@ def _done_story_ac_ids() -> dict[str, set[str]]:
     return out
 
 
+def _project_path(path: Path) -> str:
+    """Key a test file by its path relative to the scheduler project (frontend: ../coffee_shop/...)."""
+    return Path(os.path.relpath(path, ROOT)).as_posix()
+
+
+def _frontend_tests() -> list[Path]:
+    if not FRONTEND_TEST_DIR.is_dir():
+        return []  # scheduler checked out without the manager UI: Python-only gate, as before
+    return sorted(path for path in FRONTEND_TEST_DIR.glob(FRONTEND_TEST_GLOB) if path.is_file())
+
+
 def _test_tags() -> dict[str, set[str]]:
-    """Return spec tags per test file."""
+    """Return spec tags per test file (scheduler Python tests and sibling frontend tests)."""
     tags: dict[str, set[str]] = {}
     for path in sorted(TEST_DIR.glob("test_*.py")):
         found = {m.lower() for m in SPEC_TAG.findall(path.read_text(encoding="utf-8", errors="ignore"))}
         tags[str(path.relative_to(ROOT))] = found
+    for path in _frontend_tests():
+        found = {m.lower() for m in SPEC_TAG.findall(path.read_text(encoding="utf-8", errors="ignore"))}
+        tags[_project_path(path)] = found
     return tags
+
+
+def _changed_frontend_tests(base: str | None) -> list[str]:
+    """Changed frontend test files, keyed like _test_tags; changed_files() stays scoped per root."""
+    if not FRONTEND_TEST_DIR.is_dir():
+        return []
+    changed = []
+    for path in changed_files(FRONTEND_ROOT, base):
+        relative = Path(path)
+        if relative.parent != Path("test") or not relative.match(FRONTEND_TEST_GLOB):
+            continue
+        if (FRONTEND_ROOT / relative).exists():  # skip deleted files
+            changed.append(_project_path(FRONTEND_ROOT / relative))
+    return changed
 
 
 def _known_gaps() -> set[str]:
@@ -108,6 +142,9 @@ def main(argv: list[str] | None = None) -> int:
             continue
         if not Path(ROOT / path).exists():
             continue  # deleted file
+        if not tags_by_file.get(path):
+            failures.append(f"untagged test file: {path} has no 'spec: F<id>.ac<n>' tag")
+    for path in _changed_frontend_tests(args.base):
         if not tags_by_file.get(path):
             failures.append(f"untagged test file: {path} has no 'spec: F<id>.ac<n>' tag")
 

@@ -87,8 +87,8 @@ Within each priority, stories are ordered by estimated size and then by audit ra
 #### CS-115 — Link the time-off queue from manager navigation
 
 - **Feature:** [F72](./FEATURES.md#f72-availability--time-off--pto-intake) · **Priority:** P1 · **Size:** XS
-- **Status:** Not started
-- **Developer:** Unassigned · **Started:** — · **Duration:** ~0.5d (est.)
+- **Status:** ✅ Done (2026-12-17) — PR #82 (merged to main); manager navigation links the Time-off approvals queue with role-guarded access. Delivered in the CS-115/116/117/BUG-111 parallel batch, independently validated.
+- **Developer:** Claude (implementation/tests), Codex (orchestration/validation/review) · **Started:** 2026-12-17 · **Duration:** Same-day parallel batch; individual time not measured
 - **Description:** As a manager, I want to reach Time-off approvals from the regular menu so I can act on pending requests.
 - **Audit evidence:** The live manager menu omitted Time off while the manager API returned one pending request. [Manager navigation](<../coffee_shop/app/(manager)/layout.tsx>)
 - **Dependencies:** CS-030 and CS-074. CS-134 adds cross-queue counts and prioritization.
@@ -102,8 +102,8 @@ Within each priority, stories are ordered by estimated size and then by audit ra
 #### CS-116 — Distinguish loading, empty, and failed queues
 
 - **Feature:** [F30](./FEATURES.md#f30-manager-facing-web-ui-umbrella) / [F72](./FEATURES.md#f72-availability--time-off--pto-intake) / [F73](./FEATURES.md#f73-time--attendance-actuals--no-show) · **Priority:** P1 · **Size:** S
-- **Status:** Not started
-- **Developer:** Unassigned · **Started:** — · **Duration:** ~1d (est.)
+- **Status:** ✅ Done (2026-12-17) — PR #82 (merged to main); queues distinguish loading, empty-after-success, and failed states with distinct auth/transient messaging and safe retry; related defects BUG-115/BUG-116 fixed. Delivered in the CS-115/116/117/BUG-111 parallel batch, independently validated.
+- **Developer:** Claude (implementation/tests), Codex (orchestration/validation/review) · **Started:** 2026-12-17 · **Duration:** Same-day parallel batch; individual time not measured
 - **Description:** As a manager or employee, I want to know whether a lookup succeeded so I can trust the status shown on the page.
 - **Audit evidence:** Time-off initially displayed No pending requests even when the API had a request. Errors are swallowed there, and failed attendance panels can be rendered as empty. [Time-off queue](<../coffee_shop/app/(manager)/time-off/approval-queue.tsx>) · [Attendance panels](<../coffee_shop/app/(manager)/attendance/page.tsx>)
 - **Dependencies:** CS-113 provides shared session recovery. Initial scope covers time off and the attendance approval and alert panels.
@@ -117,8 +117,8 @@ Within each priority, stories are ordered by estimated size and then by audit ra
 #### CS-117 — Validate and recover from invalid store and date filters
 
 - **Feature:** [F31](./FEATURES.md#f31-weekly-schedule-view) / [F73](./FEATURES.md#f73-time--attendance-actuals--no-show) · **Priority:** P1 · **Size:** S
-- **Status:** Not started
-- **Developer:** Unassigned · **Started:** — · **Duration:** ~1d (est.)
+- **Status:** ✅ Done (2026-12-17) — PR #82 (merged to main); Schedule and Attendance validate store/date filters against permitted stores with safe reset and genuine-empty handling; related defect BUG-117 (blocking-route declaration) fixed. Delivered in the CS-115/116/117/BUG-111 parallel batch, independently validated.
+- **Developer:** Claude (implementation/tests), Codex (orchestration/validation/review) · **Started:** 2026-12-17 · **Duration:** Same-day parallel batch; individual time not measured
 - **Description:** As a manager, I want invalid filters explained so an old bookmark cannot make active stores look empty.
 - **Audit evidence:** The demo returned an ordinary empty schedule and attendance view for an unknown store. A malformed attendance date produced a generic load error. [Schedule filters](<../coffee_shop/app/(manager)/schedule/page.tsx>) · [Attendance filters](<../coffee_shop/app/(manager)/attendance/page.tsx>)
 - **Dependencies:** CS-031 and CS-075. Share week normalization with CS-118 where appropriate.
@@ -3749,8 +3749,8 @@ closing regression evidence.
 
 ### BUG-111 — Unscheduled clock-in approval routing is enforced only in the UI
 
-- **Feature:** [F73](./FEATURES.md#f73-time--attendance-actuals--no-show) · **Priority:** P1 · **Size:** S · **Status:** Open · **Found:** `/code-review high` of the manager time-clock branch (2026-12-14); confirmed live on `origin/main`
-- **Developer:** Unassigned · **Started:** — · **Duration:** ~1d (est.)
+- **Feature:** [F73](./FEATURES.md#f73-time--attendance-actuals--no-show) · **Priority:** P1 · **Size:** S · **Status:** ✅ Done (2026-12-17) — PR #82 (merged to main); server-side enforcement now requires and validates an eligible reviewer on an unscheduled clock-in inside the attendance lock, rejecting a missing/ineligible `manager_id` and preserving idempotent replay. Delivered in the CS-115/116/117/BUG-111 parallel batch, independently validated. Residual database defense-in-depth tracked as BUG-119; clock-rollover edge as BUG-118. · **Found:** `/code-review high` of the manager time-clock branch (2026-12-14); confirmed live on `origin/main`
+- **Developer:** Claude (implementation/tests), Codex (orchestration/validation/review) · **Started:** 2026-12-17 · **Duration:** Same-day parallel batch; individual time not measured
 - **Observed:** The server trusts the client to attach a manager for approval. In `punch()` the approval row is written only when all of `kind == 'clock_in'`, `shift_id IS NULL`, **and** `manager_id is not None` hold. Two gaps follow: (1) a request that omits `manager_id` records a normal unscheduled clock-in with **no `unscheduled_punch_approvals` row at all** — the "requires manager approval" routing the manager picker enforces client-side is skipped entirely; (2) when `manager_id` *is* supplied, the only backend check is the composite FK into `tenant_users (tenant_id, id)`, so the punch can be routed to **any user in the tenant** (another employee's user id, a suspended user), not an eligible/scheduled manager that the picker would ever offer.
 - **Audit evidence:** [`api/attendance.py` `punch()` approval insert](./api/attendance.py#L274) — guard `if rows and body.kind == "clock_in" and body.shift_id is None and body.manager_id is not None:`. No role/eligibility validation of `body.manager_id` before the `unscheduled_punch_approvals` insert; no server-side requirement that an unscheduled clock-in carry a reviewer.
 - **Impact / risk:** Undermines the approval controls just shipped in CS-111/CS-112. An unscheduled clock-in can permanently evade review (appears to managers only as "No approval record"), and a crafted request can assign a review to a principal who is not a manager, muddying the audit trail and the `decided_by` provenance. Tenant isolation itself is **not** breached (FK is tenant-scoped), so this is an authorization-integrity defect, not a cross-tenant leak.
@@ -3791,3 +3791,78 @@ closing regression evidence.
   4. A regression test proves that after a role downgrade in one transaction, `current_setting('app.employee_id', true)` is empty/null and any employee-scoped RLS no longer resolves to the prior employee.
 - **Verification and edge cases:** DB test on a disposable seeded PostgreSQL — within one transaction: open `app_employee` (employee X), read a GUC-dependent view, downgrade to `app_ro`, assert `app.employee_id` is cleared and an employee-scoped read no longer returns X-only rows; confirm `fetch_employee_schedule` output is unchanged. Consider a defensive assertion in `open_session_context` that role transitions reset identity. Tag `spec: F68.ac#`.
 - **Dependencies:** `data_access/session.py` (`open_session_context`) owner; coordinate with the tenant-isolation gate (BUG-022 catalog test) so the new behavior is drift-guarded.
+
+### BUG-114 — Spec traceability ignores frontend behavioral tests
+
+- **Feature:** F6 · **Priority:** P2 · **Size:** S · **Status:** ✅ Done (2026-12-17)
+- **Developer:** Claude (implementation/tests), Codex (discovery/validation/review)
+- **Found:** Independent Codex review of the CS-115/116/117 batch.
+- **Reproduction:** With the CS-117 implementation and its 93 passing Node tests integrated, run `python3 scripts/ci/check_spec_traceability.py --base origin/main` from `coffee-scheduler/`. It reports F31.ac8–ac14 as uncovered although `coffee_shop/test/filters.test.mts` contains their standalone tags.
+- **Root cause:** `_test_tags()` scans only `coffee-scheduler/test/test_*.py`. Changed-file checking is also scoped to the scheduler project, excluding the sibling frontend test tree.
+- **Impact:** Valid frontend coverage cannot satisfy a completed feature's gate. Dangling or missing frontend tags escape checks, weakening the actual test/spec contract.
+- **Acceptance criteria:** F6.ac7: count and validate tags from both supported test trees; reject changed untagged frontend tests; retain Python behavior; exclude unrelated siblings.
+- **Verification / edge cases:** Valid frontend coverage, dangling frontend IDs, new and modified untagged `.test.mts` files, deleted files, nested checkout paths, unrelated sibling files, and existing Python regressions. Tests must fail before the fix and pass after it.
+- **Release dependency:** Required for truthful batch traceability; fix before marking the batch complete.
+- **Completion evidence:** [Independent Codex validation and review](./docs/plans/CS-115-CS-116-CS-117-BUG-111-validation.md); Claude implementation/test-first commits, Codex integrated execution. Merged to main in PR #82.
+
+### BUG-115 — A denied queue refresh retains stale rows and actions
+
+- **Feature:** F30 · **Priority:** P1 · **Size:** XS · **Status:** ✅ Done (2026-12-17)
+- **Developer:** Claude (implementation/tests), Codex (discovery/validation/review)
+- **Found:** Codex independent review of the CS-116 implementation.
+- **Reproduction:** Load a populated queue, complete a decision, then return HTTP 401 or 403 for the post-write list refresh. `useQueue.reload()` sets only `refreshFailed`; its prior `ready` state and actionable rows remain mounted.
+- **Root cause:** The reload callback treats authorization denials like transient network errors.
+- **Impact:** The UI continues presenting stale restricted data/actions after access denial. Backend authorization remains authoritative, but the page misrepresents the user's current access.
+- **Acceptance criteria:** F30.ac10: a denied refresh transitions to the denied state and clears stale rows/actions. A transient refresh failure still retains committed-write success and provides a retry. No write is replayed.
+- **Verification / edge cases:** Initial denied load, post-write 401 and 403, successful retry where authorized, transient refresh failure, and preserving a confirmed mutation notice.
+- **Release dependency:** Fix before completing CS-116.
+- **Completion evidence:** [Independent Codex validation and review](./docs/plans/CS-115-CS-116-CS-117-BUG-111-validation.md); Claude implementation/test-first commits, Codex integrated execution. Merged to main in PR #82.
+
+### BUG-116 — First-mounted client queues bypass tenant and recovery transport
+
+- **Feature:** F70 / F61 · **Priority:** P1 · **Size:** S · **Status:** ✅ Done (2026-12-17)
+- **Developer:** Claude (reproduction/implementation/tests), Codex (discovery/validation/review)
+- **Found:** Codex review of CS-116 composition with CS-113; independently reproduced by Claude using real `react-dom/client` effects.
+- **Reproduction:** Mount `SessionRecoveryBoundary` around `AttendanceQueuePanels` or `ApprovalQueue` at `/t/acme/...`. The child's passive effect sends initial reads to `/api/...` before the parent's passive effect installs the tenant/recovery transport. Four of five real React regression tests fail against the original boundary; the unprefixed-host control passes.
+- **Root cause:** React commits child passive effects before parent passive effects. Installing the transport in the parent's `useEffect` is too late for new child mount reads.
+- **Impact:** Initial requests can lack the tenant prefix and miss bounded session renewal, displaying access failures despite a valid tenant page.
+- **Acceptance criteria:** F70.ac7: install the transport before child passive reads without hiding server-rendered content. StrictMode remount/unmount restores the original fetch. First-read expiry triggers one renewal and one retry.
+- **Verification / edge cases:** Prefixed attendance and time-off, unprefixed host, StrictMode remount, cleanup, first-read 401, and server rendering. Interactive browser checks remain separate from the real React effect test.
+- **Release dependency:** Fix before completing CS-116.
+- **Completion evidence:** [Independent Codex validation and review](./docs/plans/CS-115-CS-116-CS-117-BUG-111-validation.md); Claude implementation/test-first commits, Codex integrated execution. Merged to main in PR #82.
+
+### BUG-117 — Attendance lacks the required blocking-route declaration
+
+- **Feature:** F31 / F30 · **Priority:** P2 · **Size:** XS · **Status:** ✅ Done (2026-12-17)
+- **Developer:** Claude (implementation/tests), Codex (runtime reproduction/validation/review)
+- **Reproduction:** Run the installed Next 16.4.5 development server and request `/t/demo/attendance?store=999&day=2027-02-29` through the synthetic test gateway. The HTML renders controls, but the server emits the `/attendance` uncached-data/prerender error at `fetchGateway`.
+- **Root cause:** The page performs uncached authenticated reads without declaring `instant = false`, unlike its manager layout and the schedule page.
+- **Impact:** The framework reports a blocking-prerender contract error on attendance navigation.
+- **Acceptance criteria:** The attendance page explicitly allows blocking navigation using the installed Next route contract, preserves uncached authentication/data reads, and no longer emits the reported error. Regression references F31.ac9.
+- **Verification / edge cases:** Real Next server rendering of an invalid-filter attendance URL; exported segment configuration test; existing filter and authorization behavior.
+- **Release dependency:** Fix before completing CS-117.
+- **Completion evidence:** [Independent Codex validation and review](./docs/plans/CS-115-CS-116-CS-117-BUG-111-validation.md); Claude implementation/test-first commits, Codex integrated execution. Merged to main in PR #82.
+
+### BUG-118 — Reviewer validation can use yesterday after a midnight lock wait
+
+- **Feature:** F73 · **Priority:** P1 · **Size:** S · **Status:** ✅ Done (2026-12-17)
+- **Developer:** Claude (implementation/tests), Codex (review/validation)
+- **Reproduction:** Begin a punch transaction before tenant-local midnight, then let its employee attendance-lock wait finish after midnight. Reviewer eligibility uses transaction-start `now()` while `punched_at` uses later `clock_timestamp()`, selecting a different business date.
+- **Root cause:** Eligibility and persistence use different clocks and instants.
+- **Impact:** A new-day punch can be assigned to yesterday's reviewer or reject today's eligible reviewer.
+- **Acceptance criteria:** F73.ac42: capture one server wall-clock instant after lock/replay; use that exact instant for both tenant-local reviewer eligibility and the recorded unscheduled clock-in. Existing replay, scheduled/non-clock-in behavior, and atomic approval semantics remain intact.
+- **Verification / edge cases:** Deterministic post-lock day rollover, same captured instant reaching both queries, real PostgreSQL eligibility at the captured date, no OS clock manipulation, replay, and UTC-offset tenant dates.
+- **Release dependency:** Fix before completing BUG-111.
+- **Completion evidence:** [Independent Codex validation and review](./docs/plans/CS-115-CS-116-CS-117-BUG-111-validation.md); Claude implementation/test-first commits, Codex integrated execution. Merged to main in PR #82.
+
+### BUG-119 — Direct employee SQL can bypass reviewer eligibility
+
+- **Feature:** F73 / F68 · **Priority:** P2 · **Size:** M · **Status:** Open
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Found:** BUG-111 residual-risk review; independently reproduced by Codex on disposable PostgreSQL 16 using rollback-only synthetic data.
+- **Reproduction:** Create a synthetic tenant, punching employee and a tenant user with role `staff`. Enter `open_session_context(..., role="app_employee", employee_id=<self>)`; directly insert an unscheduled clock-in and a pending `unscheduled_punch_approvals` row naming that staff user. Both inserts succeed. Roll back the complete fixture.
+- **Root cause:** Migration 0059 grants direct employee INSERT on approval rows, with self/tenant scope and a tenant-user foreign key but no canonical reviewer-eligibility check.
+- **Impact:** A compromised or misused direct database role can bypass the gateway's corrected reviewer rule. This is a database defense-in-depth gap; the fixed HTTP punch endpoint rejects the request and tenant isolation remains enforced.
+- **Acceptance criteria:** A narrow database write primitive or equivalent constraint enforces eligible reviewer routing, self/tenant ownership, punch association and pending-only creation. Raw employee SQL cannot route to staff/inactive/foreign reviewers. Valid API routing and idempotent replay remain supported. Any migration round-trips without losing approval/audit history.
+- **Verification / edge cases:** Test with restricted application roles on a disposable target, valid owner/manager, invalid staff/inactive/unknown/foreign reviewer, forged punch association, duplicate request, and upgrade/downgrade.
+- **Dependencies / scope:** Separate schema/grant hardening follow-up to BUG-111; not required for the selected gateway enforcement acceptance. Coordinate with CS-112 audited review-state contracts.

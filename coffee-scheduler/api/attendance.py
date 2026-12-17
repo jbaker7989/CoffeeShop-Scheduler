@@ -263,15 +263,21 @@ def punch(conn, employee_id: int, body: PunchRequest) -> dict:
         raise AttendanceError(403, "Shift is unavailable for this employee.")
     if not _query(conn, "SELECT 1 FROM employees WHERE employee_id = %s AND deleted_at IS NULL", (employee_id,)):
         raise AttendanceError(403, "Attendance is unavailable for this account.")
+    # BUG-118: one post-lock instant drives both the reviewer's day and punched_at. Other punches
+    # capture nothing and keep the insert's own clock_timestamp().
+    punched_at = None
+    if body.kind == "clock_in" and body.shift_id is None:
+        punched_at = _require_reviewer(conn, body.manager_id)
     try:
         with conn.transaction():
             rows = _query(conn, f"""
                 INSERT INTO time_entries (tenant_id, employee_id, id, shift_id, kind, punched_at)
-                VALUES (public.app_current_tenant(), %s, COALESCE(%s, gen_random_uuid()), %s, %s, clock_timestamp())
+                VALUES (public.app_current_tenant(), %s, COALESCE(%s, gen_random_uuid()), %s, %s,
+                        COALESCE(%s::timestamptz, clock_timestamp()))
                 ON CONFLICT DO NOTHING RETURNING {_PUNCH_COLUMNS}
-            """, (employee_id, body.request_id, body.shift_id, body.kind))
-            # Unscheduled clock-in: route the new punch to the chosen manager for approval.
-            if rows and body.kind == "clock_in" and body.shift_id is None and body.manager_id is not None:
+            """, (employee_id, body.request_id, body.shift_id, body.kind, punched_at))
+            # Unscheduled clock-in: route the new punch to the validated reviewer in the same savepoint.
+            if rows and body.kind == "clock_in" and body.shift_id is None:
                 _query(conn, """
                     INSERT INTO unscheduled_punch_approvals
                         (tenant_id, employee_id, time_entry_id, manager_id)
@@ -293,6 +299,42 @@ def punch(conn, employee_id: int, body: PunchRequest) -> dict:
     if not rows:
         raise AttendanceError(409, "Punch could not be recorded. Retry the request.")
     return _replay(rows[0], body)
+
+
+# BUG-111: the one canonical reviewer source. GET /me/managers lists it and punch() validates
+# against it, so the server never accepts a reviewer the picker could not offer. The single
+# parameter is the instant whose tenant-local date is evaluated; NULL means the current wall clock
+# (the picker), never the transaction start (BUG-118).
+ELIGIBLE_REVIEWERS_SQL = """
+    SELECT id, email, role FROM public.list_scheduled_managers(
+        (COALESCE(%s::timestamptz, clock_timestamp()) AT TIME ZONE public.employee_schedule_timezone())::date
+    )
+"""
+
+
+def _server_instant(conn) -> datetime:
+    """The one server clock read for a new unscheduled clock-in, taken after the lock and replay."""
+    return _query(conn, "SELECT clock_timestamp() AS at")[0]["at"]
+
+
+def _require_reviewer(conn, manager_id: UUID | None) -> datetime:
+    """Validate an unscheduled clock-in's reviewer and return the instant to record as punched_at.
+
+    Unknown, foreign-tenant and ineligible users share one response so tenant users are not enumerated.
+    """
+    if manager_id is None:
+        raise AttendanceError(422, {
+            "code": "reviewer_required",
+            "message": "Choose a scheduled manager to review this unscheduled clock-in.",
+        })
+    instant = _server_instant(conn)
+    if not _query(conn, f"SELECT 1 FROM ({ELIGIBLE_REVIEWERS_SQL}) eligible WHERE eligible.id = %s",
+                  (instant, manager_id)):
+        raise AttendanceError(422, {
+            "code": "reviewer_ineligible",
+            "message": "The selected manager cannot review this clock-in. Choose a manager scheduled today.",
+        })
+    return instant
 
 
 def _replay(row: dict, body: PunchRequest) -> dict:

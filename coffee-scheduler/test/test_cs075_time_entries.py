@@ -21,6 +21,8 @@ try:
 except ImportError:
     psycopg = None
 
+from test_bug111_reviewer_db import add_reviewer
+
 from api.attendance import AttendanceError, board, correct, punch, timesheet
 from api.attendance_request import CorrectionRequest, PunchRequest
 
@@ -115,11 +117,13 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
     # spec: F73.ac9
     def test_unscheduled_punches_are_kept_and_staff_can_only_read_and_write_their_own(self):
         other_tenant, _, other_shift = self.seed()
+        # BUG-111: a new unscheduled clock-in must name a reviewer from the canonical picker source.
+        reviewer = add_reviewer(self.conn, self.tenant, 21)
         self.as_role("app_employee", 11)
-        request = PunchRequest(kind="clock_in", request_id=uuid4())
+        request = PunchRequest(kind="clock_in", request_id=uuid4(), manager_id=reviewer)
         first = punch(self.conn, 11, request)
         self.assertEqual(first, punch(self.conn, 11, request))
-        second = punch(self.conn, 11, PunchRequest(kind="clock_in"))
+        second = punch(self.conn, 11, PunchRequest(kind="clock_in", manager_id=reviewer))
         self.assertNotEqual(first["id"], second["id"])
         self.assertTrue(first["unscheduled"] and second["unscheduled"])
         self.assertEqual(self.conn.execute("SELECT count(*) FROM time_entries").fetchone()[0], 2)
@@ -610,8 +614,10 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
     # spec: F73.ac34
     # spec: F73.ac35
     def test_employee_pending_request_producer_remains_compatible_with_restricted_grants(self):
+        # BUG-111: the designated reviewer is a scheduled manager, distinct from the deciding actor.
+        reviewer = add_reviewer(self.conn, self.tenant, 21)
         self.as_role("app_employee", 11)
-        body = PunchRequest(kind="clock_in", request_id=uuid4(), manager_id=self.actor)
+        body = PunchRequest(kind="clock_in", request_id=uuid4(), manager_id=reviewer)
         recorded = punch(self.conn, 11, body)
         self.assertEqual(punch(self.conn, 11, body), recorded)
         requests = self.conn.execute("""
@@ -620,7 +626,7 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
         """).fetchall()
         self.assertEqual(len(requests), 1)
         request, status, at, actor, manager, entry = requests[0]
-        self.assertEqual((status, at, actor, manager, entry), ("pending", None, None, self.actor, recorded["id"]))
+        self.assertEqual((status, at, actor, manager, entry), ("pending", None, None, reviewer, recorded["id"]))
         self.assertEqual(self.decide_review(request, "approve")["decided_by"], self.actor)
 
     # spec: F47.ac1
@@ -909,6 +915,8 @@ class CorrectionRaceTests(unittest.TestCase):
     # spec: F73.ac20
     def test_different_punch_correction_serializes_and_unrelated_employee_can_punch(self):
         from api.attendance import preview_correction
+        reviewer = add_reviewer(self.conn, self.tenant, 21)
+        self.conn.commit()
         ids, body = self.prepare()
         barrier = Barrier(2)
         holder = self.enterContext(self.scoped())
@@ -940,7 +948,7 @@ class CorrectionRaceTests(unittest.TestCase):
             self.assertIsNotNone(waiting_pid)
             with self.scoped("app_employee", 12) as other:
                 other.execute("SET LOCAL statement_timeout = '500ms'")
-                punch(other, 12, PunchRequest(kind="clock_in", request_id=uuid4()))
+                punch(other, 12, PunchRequest(kind="clock_in", request_id=uuid4(), manager_id=reviewer))
             holder.commit()
             _, detail = future.result(timeout=5)
             self.assertEqual(detail["code"], "attendance_changed")

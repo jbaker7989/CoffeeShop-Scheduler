@@ -25,7 +25,8 @@ export function WeekDateJump({ weekStart, baseParams }: {
           if (!start) return;
           const params = new URLSearchParams(baseParams);
           params.set("week_start", start);
-          router.push(`/schedule?${params}`);
+          // Relative URL keeps the /t/<tenant> development prefix.
+          router.push(`?${params}`);
         }}
       />
     </label>

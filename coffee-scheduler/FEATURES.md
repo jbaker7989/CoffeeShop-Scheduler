@@ -63,6 +63,7 @@ Features yet to be built for the Predictive Smart Shift Scheduler (build target 
   4. **AC4 (F6.ac4)** — Relative file references introduced by the CS-010 guidance resolve from the document containing each reference, and required file inventories are checked by an offline automated test.
   5. **AC5 (F6.ac5)** — Runtime configuration and test instructions name real files/commands; no CS-010 document instructs an agent to commit secrets, real PII, or synthetic data as production truth.
   6. **AC6** — The changed-file traceability and review scripts inspect scheduler files when the project is nested within a Git checkout.
+  7. **AC7** — The traceability gate counts valid frontend test tags and rejects dangling or changed untagged frontend tests alongside scheduler Python tests.
 - **Edge / adversarial cases:** A referenced file is renamed or missing; an agent's role is unclear or overlaps another; a skill's behavior disagrees with the implementation; a test command silently omits gated integrations; a document suggests that synthetic fixtures are customer data; an example contains a real secret or person identifier; instructions claim a component exists when it is still scaffolded.
 - **Cross-references:** `coffee-scheduler/AGENTS.md`; `agents/{scheduler,labor_compliance,demand_forecast,staff_comms}/AGENTS.md`; `skills/{labor-rule-evaluation,synthetic-roster-generation,sales-weather-join,standards-calibration,agent-card-authoring}/SKILL.md`; `test/SKILL.md`; F7; CS-001, CS-006, CS-010, CS-011, CS-013, CS-021.
 - **Expected outcome:** People and agents can follow one verified set of project conventions and reusable procedures without inventing policy or duplicating domain rules.
@@ -227,6 +228,20 @@ The Next.js scaffold at `coffee_shop/app/` exists but is stock `create-next-app`
 - **Exposure acceptance — BUG-034:**
   3. **AC3** — The internal gateway denies cross-origin preflights and sends no cross-origin grants by default. Same-origin requests through Next continue to work.
 
+- **Batch follow-up acceptance — CS-115 / CS-116 (Done, 2026-12-17):**
+  - **AC4** — The manager navigation links to the existing time-off approval queue.
+  - **AC5** — The active time-off approval link exposes aria-current.
+  - **AC6** — The manager navigation remains keyboard reachable in its responsive shell.
+  - **AC7** — Employee self-service navigation retains manager queue role restrictions.
+  - **AC8** — Pending queue lookups render loading rather than an empty result.
+  - **AC9** — Only successful empty queue lookups render the empty message.
+  - **AC10** — Queue authorization failures render an access or recovery message.
+  - **AC11** — Transient or malformed queue lookup failures render a retryable error.
+  - **AC12** — A failed attendance panel preserves independent successful panel content.
+  - **AC13** — A successful queue retry clears its error without changing URL filter context.
+  - **AC14** — An obsolete or aborted lookup cannot overwrite current queue state.
+- **Batch edge/adversarial cases:** Delayed/failed lookups, malformed payloads, aborts, duplicate filters, calendar boundaries, unknown stores, forged reviewers, and idempotent retries; see the batch development plan.
+
 ### F31. Weekly schedule view
 - **Status:** ✅ Done (CS-031, 2026-11-27) — read-only weekly roster in the manager shell: tenant-timezone grid with station coverage and meal-break indicators, store/role/status/multi-week filters, and a shift→`rule_eval_log` panel. Backed by `agents/scheduler/persist.py` (solver output → `schedules`/`shifts`/`shift_assignments`/`rule_eval_log`), migration `0026` (`schedules.status` CHECK), and gateway `/schedule` + `/schedule/shift/{id}/rules` under `app_ro` RLS. · **Size:** M · **Priority:** P1
 - **Description:** Managers and owners can read a store's published weekly roster, station coverage, and meal-break coverage. Selecting an assignment shows its recorded compliance results and reasons.
@@ -241,6 +256,16 @@ The Next.js scaffold at `coffee_shop/app/` exists but is stock `create-next-app`
 - **Edge cases:** Missing or forged credentials, routed-tenant mismatch, unknown location, empty week, uncovered station, and orphan or unassigned station IDs.
 - **Cross-references:** CS-031, F10, F30, and the `schedules`, `shifts`, `shift_assignments`, `stations`, and `rule_eval_log` tables.
 - **Expected outcome:** A manager can inspect who is scheduled, where they work, and which compliance rules were evaluated.
+
+- **Batch follow-up acceptance — CS-117 (Done, 2026-12-17):**
+  - **AC8** — Invalid or unselectable schedule stores render a recovery control.
+  - **AC9** — Invalid attendance stores render a recovery control.
+  - **AC10** — Invalid calendar dates render field-specific recovery controls.
+  - **AC11** — Repairing one filter preserves its valid companion filter.
+  - **AC12** — Duplicate filter fields are rejected as invalid.
+  - **AC13** — A valid query without records retains a genuine empty state.
+  - **AC14** — A tenant without selectable stores receives an explicit no-stores state.
+- **Batch edge/adversarial cases:** Delayed/failed lookups, malformed payloads, aborts, duplicate filters, calendar boundaries, unknown stores, forged reviewers, and idempotent retries; see the batch development plan.
 
 ### F32. Call-out approval
 - **Status:** Not started · **Size:** M · **Priority:** P2
@@ -757,6 +782,7 @@ Convert the single-tenant deployment into a multi-tenant SaaS serving SMB coffee
   1. **AC1** — resolver extracts the tenant from subdomain (prod) or path-prefix (dev), looks up `tenant_id`, and sets the request context before any data access; unknown/suspended tenant → 404.
   2. **AC2** — the **reserved-slug denylist** (`admin`, `www`, `api`, `app`, `auth`, `billing`, `status`, …) is enforced so no tenant collides with the admin/API surface.
   3. **AC3** — wildcard TLS for `*.coffeescheduler.com`; **CORS** locked to tenant origins; **CSRF** protection and secure cookie flags (`HttpOnly`/`Secure`/`SameSite`) on the session path.
+  4. **AC7** — Client data reads issued on first mount under the session boundary use the tenant-scoped session recovery transport.
   - **Edge / adversarial:** enterprise **custom domains** (CNAME + per-domain TLS) are noted as a later feature beyond this `S` scope.
   - **Cross-refs:** PLAN §3 + §15.10; architecture §14.10.
 
@@ -852,6 +878,16 @@ new **surfaces** (employee app, publish gate) — never LLM-authored schedules.
   idempotent.
 - **Cross-references:** F10 (time helpers), F14 (no-show cover), F78 (payroll), F80 (forecast feedback), F11.
 - **Expected outcome:** A reliable "actual labor" record closes the payroll and forecast-accuracy loops.
+
+- **Batch follow-up acceptance — BUG-111 (Done, 2026-12-17):**
+  - **AC36** — A new unscheduled clock-in without a reviewer is rejected without writing a punch.
+  - **AC37** — An ineligible reviewer is rejected without writing a punch or approval.
+  - **AC38** — A canonical eligible reviewer produces one punch and one pending approval atomically.
+  - **AC39** — Replaying an accepted punch returns its recorded result without duplicate rows.
+  - **AC40** — Scheduled punches and non-clock-in actions retain their existing contracts.
+  - **AC41** — Failure to insert an approval rolls back the new punch.
+  - **AC42** — A new unscheduled clock-in validates its reviewer against the tenant-local date of the same server-captured instant stored as its punch timestamp.
+- **Batch edge/adversarial cases:** Delayed/failed lookups, malformed payloads, aborts, duplicate filters, calendar boundaries, unknown stores, forged reviewers, and idempotent retries; see the batch development plan.
 
 ### F74. Schedule review, edit & publish workflow
 - **Status:** Not started · **Size:** M · **Priority:** P1

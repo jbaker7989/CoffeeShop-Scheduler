@@ -26,3 +26,13 @@ Repo-wide conventions.
 - Keep auth requests same-origin and cookie credentials explicit. Logout must call the server endpoint before redirecting; do not rely on deleting a browser cookie alone to invalidate a session.
 - Never place access or refresh tokens in URLs, local storage, or client-visible response data for browser-cookie flows. Preserve fixed redirect targets; do not accept arbitrary `returnTo` URLs without validation.
 - Run `npm test`, `npm run lint`, and `npx tsc --noEmit` for UI changes. Report failures and skipped checks explicitly.
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+## This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->

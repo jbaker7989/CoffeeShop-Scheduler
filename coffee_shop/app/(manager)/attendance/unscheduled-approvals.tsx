@@ -4,20 +4,27 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { type UnscheduledApproval, decideUnscheduledApproval, localTime } from "../../attendance-api";
 
-export function UnscheduledApprovals({ initial, timezone }: {
+// With onDecided, the client queue panel (CS-116) applies the committed decision and
+// reloads; without it the server-rendered page is refreshed as before.
+export function UnscheduledApprovals({ initial, timezone, onDecided }: {
   initial: UnscheduledApproval[];
   timezone: string;
+  onDecided?: (id: string) => void;
 }) {
   const router = useRouter();
   const [pending, setPending] = useState<string>();
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
 
   async function decide(id: string, decision: "approve" | "reject") {
     setPending(`${id}:${decision}`);
     setError("");
+    setNotice("");
     try {
       await decideUnscheduledApproval(id, decision);
-      router.refresh();
+      setNotice(decision === "approve" ? "Clock-in approved." : "Clock-in rejected.");
+      if (onDecided) onDecided(id);
+      else router.refresh();
     } catch {
       setError("Unable to update the approval. Try again.");
     } finally {
@@ -28,6 +35,7 @@ export function UnscheduledApprovals({ initial, timezone }: {
   return (
     <section aria-labelledby="unscheduled-approvals" className="space-y-3">
       <h2 id="unscheduled-approvals" className="text-lg font-semibold">Unscheduled clock-in approvals</h2>
+      {notice && <p role="status" className="text-sm text-[#284b2e]">{notice}</p>}
       {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
       {initial.length === 0 ? (
         <p className="text-sm text-[#55605a]">No pending requests.</p>

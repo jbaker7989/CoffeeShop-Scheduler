@@ -6,9 +6,14 @@ import {
   type AutoLogoutAlert, localTime, markAutoLogoutAlertRead, runAutoLogout,
 } from "../../attendance-api";
 
-export function AutoLogoutAlerts({ initial, timezone }: {
+export type AutoLogoutChange = { kind: "read"; id: string } | { kind: "sweep" };
+
+// With onChanged, the client queue panel (CS-116) applies the committed change and
+// reloads; without it the server-rendered page is refreshed as before.
+export function AutoLogoutAlerts({ initial, timezone, onChanged }: {
   initial: AutoLogoutAlert[];
   timezone: string;
+  onChanged?: (change: AutoLogoutChange) => void;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -21,7 +26,8 @@ export function AutoLogoutAlerts({ initial, timezone }: {
     try {
       const count = await runAutoLogout();
       setMessage(count === 0 ? "No stints needed auto-logout." : `Auto-logged out ${count} employee(s).`);
-      router.refresh();
+      if (onChanged) onChanged({ kind: "sweep" });
+      else router.refresh();
     } catch {
       setError("Unable to run the auto-logout sweep.");
     } finally {
@@ -30,10 +36,12 @@ export function AutoLogoutAlerts({ initial, timezone }: {
   }
 
   async function dismiss(id: string) {
-    setPending(id); setError("");
+    setPending(id); setMessage(""); setError("");
     try {
       await markAutoLogoutAlertRead(id);
-      router.refresh();
+      setMessage("Alert marked as read.");
+      if (onChanged) onChanged({ kind: "read", id });
+      else router.refresh();
     } catch {
       setError("Unable to update the alert.");
     } finally {
