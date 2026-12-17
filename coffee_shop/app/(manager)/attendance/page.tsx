@@ -26,6 +26,9 @@ const isCoverList = (body: unknown) => {
     && typeof list.timezone === "string" && typeof list.truncated === "boolean";
 };
 
+// Session, store and attendance reads are resolved per request, as on the schedule page — block, render dynamically.
+export const instant = false;
+
 export default async function AttendancePage({ searchParams }: { searchParams: Promise<SearchParams> }) {
   const session = await requireArea("manager");
   const query = await searchParams;
