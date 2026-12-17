@@ -227,6 +227,20 @@ The Next.js scaffold at `coffee_shop/app/` exists but is stock `create-next-app`
 - **Exposure acceptance — BUG-034:**
   3. **AC3** — The internal gateway denies cross-origin preflights and sends no cross-origin grants by default. Same-origin requests through Next continue to work.
 
+- **Batch follow-up acceptance — CS-115 / CS-116 (In progress, 2026-12-17):**
+  - **AC4** — The manager navigation links to the existing time-off approval queue.
+  - **AC5** — The active time-off approval link exposes aria-current.
+  - **AC6** — The manager navigation remains keyboard reachable in its responsive shell.
+  - **AC7** — Employee self-service navigation retains manager queue role restrictions.
+  - **AC8** — Pending queue lookups render loading rather than an empty result.
+  - **AC9** — Only successful empty queue lookups render the empty message.
+  - **AC10** — Queue authorization failures render an access or recovery message.
+  - **AC11** — Transient or malformed queue lookup failures render a retryable error.
+  - **AC12** — A failed attendance panel preserves independent successful panel content.
+  - **AC13** — A successful queue retry clears its error without changing URL filter context.
+  - **AC14** — An obsolete or aborted lookup cannot overwrite current queue state.
+- **Batch edge/adversarial cases:** Delayed/failed lookups, malformed payloads, aborts, duplicate filters, calendar boundaries, unknown stores, forged reviewers, and idempotent retries; see the batch development plan.
+
 ### F31. Weekly schedule view
 - **Status:** ✅ Done (CS-031, 2026-11-27) — read-only weekly roster in the manager shell: tenant-timezone grid with station coverage and meal-break indicators, store/role/status/multi-week filters, and a shift→`rule_eval_log` panel. Backed by `agents/scheduler/persist.py` (solver output → `schedules`/`shifts`/`shift_assignments`/`rule_eval_log`), migration `0026` (`schedules.status` CHECK), and gateway `/schedule` + `/schedule/shift/{id}/rules` under `app_ro` RLS. · **Size:** M · **Priority:** P1
 - **Description:** Managers and owners can read a store's published weekly roster, station coverage, and meal-break coverage. Selecting an assignment shows its recorded compliance results and reasons.
@@ -241,6 +255,16 @@ The Next.js scaffold at `coffee_shop/app/` exists but is stock `create-next-app`
 - **Edge cases:** Missing or forged credentials, routed-tenant mismatch, unknown location, empty week, uncovered station, and orphan or unassigned station IDs.
 - **Cross-references:** CS-031, F10, F30, and the `schedules`, `shifts`, `shift_assignments`, `stations`, and `rule_eval_log` tables.
 - **Expected outcome:** A manager can inspect who is scheduled, where they work, and which compliance rules were evaluated.
+
+- **Batch follow-up acceptance — CS-117 (In progress, 2026-12-17):**
+  - **AC8** — Invalid or unselectable schedule stores render a recovery control.
+  - **AC9** — Invalid attendance stores render a recovery control.
+  - **AC10** — Invalid calendar dates render field-specific recovery controls.
+  - **AC11** — Repairing one filter preserves its valid companion filter.
+  - **AC12** — Duplicate filter fields are rejected as invalid.
+  - **AC13** — A valid query without records retains a genuine empty state.
+  - **AC14** — A tenant without selectable stores receives an explicit no-stores state.
+- **Batch edge/adversarial cases:** Delayed/failed lookups, malformed payloads, aborts, duplicate filters, calendar boundaries, unknown stores, forged reviewers, and idempotent retries; see the batch development plan.
 
 ### F32. Call-out approval
 - **Status:** Not started · **Size:** M · **Priority:** P2
@@ -852,6 +876,15 @@ new **surfaces** (employee app, publish gate) — never LLM-authored schedules.
   idempotent.
 - **Cross-references:** F10 (time helpers), F14 (no-show cover), F78 (payroll), F80 (forecast feedback), F11.
 - **Expected outcome:** A reliable "actual labor" record closes the payroll and forecast-accuracy loops.
+
+- **Batch follow-up acceptance — BUG-111 (In progress, 2026-12-17):**
+  - **AC36** — A new unscheduled clock-in without a reviewer is rejected without writing a punch.
+  - **AC37** — An ineligible reviewer is rejected without writing a punch or approval.
+  - **AC38** — A canonical eligible reviewer produces one punch and one pending approval atomically.
+  - **AC39** — Replaying an accepted punch returns its recorded result without duplicate rows.
+  - **AC40** — Scheduled punches and non-clock-in actions retain their existing contracts.
+  - **AC41** — Failure to insert an approval rolls back the new punch.
+- **Batch edge/adversarial cases:** Delayed/failed lookups, malformed payloads, aborts, duplicate filters, calendar boundaries, unknown stores, forged reviewers, and idempotent retries; see the batch development plan.
 
 ### F74. Schedule review, edit & publish workflow
 - **Status:** Not started · **Size:** M · **Priority:** P1
