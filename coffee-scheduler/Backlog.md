@@ -14,6 +14,395 @@ Stories are grouped by priority tier and ordered by dependency within each tier.
 
 ---
 
+## UI/UX audit follow-up
+
+These 25 stories capture the manager and employee usability review. The audit used authenticated demo checks, source review, and rollback-only PostgreSQL reproductions. The mobile and assistive-technology items still require interactive verification.
+
+Within each priority, stories are ordered by estimated size and then by audit rank. The priorities reflect the impact of the finding on this workflow. Use the dependencies to sequence implementation.
+
+### P0 — Protect attendance, sessions, and publication
+
+#### CS-111 — Preview the attendance impact of a punch correction
+
+- **Feature:** [F73](./FEATURES.md#f73-time--attendance-actuals--no-show) · **Priority:** P0 · **Size:** M
+- **Status:** ✅ Done (2026-12-12) — PR #78; preview route + server-side approval guard with shared stream lock, migration 0063 (active-manager check), F73.ac17–ac22; includes the authorized minimal BUG-102 auto-logout overlap. Verified green (offline gates, seeded attendance suites, 0063 round-trip, frontend 47/0). Merged to main (reconciled with CS-112: 0063 re-pointed onto 0062).
+- **Developer:** Codex (dev) + Claude (verify) · **Started:** 2026-12-12 · **Duration:** ~1d
+- **Description:** As a manager, I want to see how a proposed correction affects the work session before I approve it so I can fix a punch without losing valid hours.
+- **Audit evidence:** A rollback-only test changed a 10:00 PM clock-in to 6:15 AM after the 6:00 AM clock-out. The write succeeded and the original day changed from 480 actual minutes to no actual total. [Attendance calculation](./api/attendance.py#L121) · [Correction review](<../coffee_shop/app/(manager)/attendance/correction-form.tsx>)
+- **Dependencies:** CS-075. Coordinate validation and preview support with CS-122.
+- **Detailed specifications:**
+  1. Preview uses the same calculation as the saved attendance board and shows before-and-after punch time, actual minutes, variance, and affected business dates. Reviewing creates no correction or audit row.
+  2. Approval revalidates the currently effective punch and the proposed session ordering. Clock-out before clock-in, reversed breaks, and a stale target receive specific errors and leave recorded totals unchanged.
+  3. A valid overnight correction preserves the tenant-local business-day rules. If a valid edit moves the session to another day, both affected dates are shown before approval.
+  4. An approved correction appends the replacement and audit entry atomically. The refreshed board shows the effective totals and prior punch time.
+- **Verification and edge cases:** Test the 480-minute reproduction, a valid overnight adjustment, equal timestamps, a repeated DST hour, and a competing manager correction.
+
+#### CS-112 — Show approval status alongside recorded unscheduled hours
+
+- **Feature:** [F73](./FEATURES.md#f73-time--attendance-actuals--no-show) · **Priority:** P0 · **Size:** M
+- **Status:** ✅ Done (2026-12-12) — PR #77; per-session review-state visibility + `decided_by` actor/time migration 0062, F73.ac30–ac35. Verified green (offline gates, seeded attendance suites incl. isolation gate, 0062 round-trip, frontend 44/0). Merged to main (ahead of CS-111; migration 0062).
+- **Developer:** Codex (dev) + Claude (verify) · **Started:** 2026-12-12 · **Duration:** ~1d
+- **Description:** As a manager reviewing attendance, I want to distinguish time worked from authorization status so I can resolve disputed unscheduled work and reconcile totals.
+- **Audit evidence:** A rollback-only test showed 480 actual minutes while an unscheduled clock-in was pending and again after rejection. The attendance calculation has no approval context. [Attendance calculation](./api/attendance.py#L142) · [Approval decision](./api/db.py#L482)
+- **Dependencies:** CS-075. The attendance and payroll owners must define how each review state is consumed before connecting reviewed totals to exports.
+- **Detailed specifications:**
+  1. The board associates an unscheduled session with its approval and shows Pending, Approved, Disputed, or No approval record beside the recorded minutes. Employee timesheets show the corresponding status for the employee's own entries.
+  2. Approval or rejection changes the review state while preserving the raw punches and recorded minutes. Older punches without approval data display an explicit status.
+  3. Any reviewed total is explicitly labeled and follows the agreed rules for unresolved entries. Existing downstream consumers receive a documented contract for recorded and reviewed values.
+  4. Review updates retain the decision actor and time, and a second conflicting decision is rejected or returns the recorded outcome.
+- **Verification and edge cases:** Test pending and rejected eight-hour sessions, an approved session spanning midnight, a legacy row, and two concurrent decisions.
+
+#### CS-113 — Restore the active workflow after session expiry
+
+- **Feature:** [F61](./FEATURES.md#f61-auth--per-tenant-rbac) / [F70](./FEATURES.md#f70-tenant-routing) · **Priority:** P0 · **Size:** M
+- **Status:** ✅ Done (2026-12-14) — PR #81 (merged to main); validated same-tenant return-context restore via allowlisted route id, mid-edit draft preservation without mutation replay, bounded single-refresh, revocation/role-change clearing, and foreign-destination rejection; F61/F70 acceptance ids added. Verified green (offline gates, seeded suite 1638/0, frontend npm test/lint/tsc). Reconciled against main (up-to-date) before merge.
+- **Developer:** Codex (dev) + Claude (verify) · **Started:** 2026-12-14 · **Duration:** ~1d
+- **Description:** As an employee or manager, I want session renewal to return me to the task I was doing so I can continue without re-entering work.
+- **Audit evidence:** A protected schedule link sent an employee to `/login` when the access cookie was missing even though the refresh cookie was present. The standalone refresh flow uses `/dashboard` as its success destination. [Route guard](../coffee_shop/app/auth-route.ts#L5) · [Refresh flow](../coffee_shop/app/session-recovery.ts#L9)
+- **Dependencies:** CS-061 and CS-070. Shared recovery supplies the session behavior for CS-116, CS-119, and CS-126.
+- **Detailed specifications:**
+  1. A valid refresh restores the permitted same-tenant route and its store, date, week, and filter context. Destinations come from a validated internal route identifier or equivalent allowlist.
+  2. An expired session during a write keeps the draft available to the same user and clearly asks for reconfirmation. Automatic recovery does not replay a mutation.
+  3. An expired, revoked, or unavailable refresh ends at sign-in without looping. A role or tenant change clears incompatible return state and drafts.
+  4. Concurrent failures in one browser produce a bounded refresh attempt, with clear status on success or failure.
+- **Verification and edge cases:** Test opening an existing bookmark after the access cookie expires, mid-edit expiry, two simultaneous requests, session revocation, role changes, and invalid return destinations.
+
+#### CS-114 — Publish the draft revision the manager reviewed
+
+- **Feature:** [F74](./FEATURES.md#f74-schedule-review-edit--publish-workflow) · **Priority:** P0 · **Size:** M
+- **Status:** ✅ Done (2026-12-14) — PR #80 (merged to main); publish now submits the reviewed draft revision and the server re-verifies that revision plus the live-schedule baseline inside the existing publication lock, returns an actionable conflict (requiring re-review) on a changed revision, and is idempotent on retry (no duplicate notices/snapshots); F74 acceptance ids added. Verified green (offline gates, seeded suite 1630/0, frontend npm test/lint/tsc).
+- **Developer:** Codex (dev) + Claude (verify) · **Started:** 2026-12-14 · **Duration:** ~1d
+- **Description:** As a publishing manager, I want approval tied to the version I reviewed so employees receive the assignments I approved.
+- **Audit evidence:** The Publish action sends a schedule ID. Draft edits use revision checks, but publication can validate and publish a newer draft than the one presented to the manager. [Publish UI](<../coffee_shop/app/(manager)/schedule/publication.tsx>) · [Publish transaction](./api/schedule_publish.py#L398)
+- **Dependencies:** CS-077 and CS-078. Add concurrent publication coverage in CS-126.
+- **Detailed specifications:**
+  1. The review includes the store, week, and draft revision. Publish submits the reviewed revision with the request.
+  2. Inside the existing publication lock, the server verifies the reviewed revision and the applicable live-schedule baseline before writing publication state or notices.
+  3. When the revision changed, show an actionable conflict and the new draft or a diff. Publication requires review again.
+  4. Retrying publication of the same already-published revision returns its existing result without duplicate notices or snapshots.
+- **Verification and edge cases:** Test two managers editing and publishing the same draft, concurrent publishing across stores, stale preflight, and a lost response after a successful publish.
+
+### P1 — Unblock daily employee and manager work
+
+#### CS-115 — Link the time-off queue from manager navigation
+
+- **Feature:** [F72](./FEATURES.md#f72-availability--time-off--pto-intake) · **Priority:** P1 · **Size:** XS
+- **Status:** Not started
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~0.5d (est.)
+- **Description:** As a manager, I want to reach Time-off approvals from the regular menu so I can act on pending requests.
+- **Audit evidence:** The live manager menu omitted Time off while the manager API returned one pending request. [Manager navigation](<../coffee_shop/app/(manager)/layout.tsx>)
+- **Dependencies:** CS-030 and CS-074. CS-134 adds cross-queue counts and prioritization.
+- **Detailed specifications:**
+  1. The manager menu includes a working **Time-off approvals** entry to the existing queue.
+  2. The entry is reachable through keyboard navigation and visible at desktop and phone widths, or through the standard overflow menu.
+  3. The employee workspace keeps its self-service time-off destination and role authorization still guards the manager queue.
+  4. The current destination is identified in the navigation.
+- **Verification and edge cases:** Test direct and menu navigation for manager, owner, and employee roles, including a queue with pending work.
+
+#### CS-116 — Distinguish loading, empty, and failed queues
+
+- **Feature:** [F30](./FEATURES.md#f30-manager-facing-web-ui-umbrella) / [F72](./FEATURES.md#f72-availability--time-off--pto-intake) / [F73](./FEATURES.md#f73-time--attendance-actuals--no-show) · **Priority:** P1 · **Size:** S
+- **Status:** Not started
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~1d (est.)
+- **Description:** As a manager or employee, I want to know whether a lookup succeeded so I can trust the status shown on the page.
+- **Audit evidence:** Time-off initially displayed No pending requests even when the API had a request. Errors are swallowed there, and failed attendance panels can be rendered as empty. [Time-off queue](<../coffee_shop/app/(manager)/time-off/approval-queue.tsx>) · [Attendance panels](<../coffee_shop/app/(manager)/attendance/page.tsx>)
+- **Dependencies:** CS-113 provides shared session recovery. Initial scope covers time off and the attendance approval and alert panels.
+- **Detailed specifications:**
+  1. Each panel presents a loading state until its response is known and shows an empty message only after a successful empty response.
+  2. Authorization and transient load failures have distinct messages and a safe retry or recovery action.
+  3. A failed panel leaves content from independent successful panels available.
+  4. A later retry updates the affected panel and clears its stale error without losing the selected store or day.
+- **Verification and edge cases:** Test a slow successful request, one failed panel out of several, session expiry, malformed payload, and a successful retry.
+
+#### CS-117 — Validate and recover from invalid store and date filters
+
+- **Feature:** [F31](./FEATURES.md#f31-weekly-schedule-view) / [F73](./FEATURES.md#f73-time--attendance-actuals--no-show) · **Priority:** P1 · **Size:** S
+- **Status:** Not started
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~1d (est.)
+- **Description:** As a manager, I want invalid filters explained so an old bookmark cannot make active stores look empty.
+- **Audit evidence:** The demo returned an ordinary empty schedule and attendance view for an unknown store. A malformed attendance date produced a generic load error. [Schedule filters](<../coffee_shop/app/(manager)/schedule/page.tsx>) · [Attendance filters](<../coffee_shop/app/(manager)/attendance/page.tsx>)
+- **Dependencies:** CS-031 and CS-075. Share week normalization with CS-118 where appropriate.
+- **Detailed specifications:**
+  1. Schedule and Attendance check a requested store against the current tenant's selectable stores. A missing or retired store shows a recovery action using only permitted stores.
+  2. Malformed, impossible, and out-of-range calendar dates are identified next to the filter with a safe reset.
+  3. A valid store or date selection is preserved when its companion filter is corrected.
+  4. A successful query for a valid store and date with zero rows still shows a genuine empty result.
+- **Verification and edge cases:** Test old links, a renamed or retired store, negative and unknown IDs, leap dates, duplicate query fields, and a tenant with no stores.
+
+#### CS-118 — Preserve the employee schedule week in the URL
+
+- **Feature:** [F71](./FEATURES.md#f71-employee-self-service-surface-umbrella) · **Priority:** P1 · **Size:** S
+- **Status:** Not started
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~1d (est.)
+- **Description:** As an employee, I want to share or reopen the week I selected so I can return to the same roster.
+- **Audit evidence:** My Schedule stores the week in component state. It falls back to the current week when a URL contains a valid non-Monday date, while the manager view resolves the corresponding Monday. [Employee week view](<../coffee_shop/app/(employee)/me/schedule/schedule-view.tsx>) · [Week parsing](<../coffee_shop/app/(employee)/me/schedule/schedule-api.ts>)
+- **Dependencies:** CS-072 and CS-089. Coordinate URL behavior with CS-113 and CS-130.
+- **Detailed specifications:**
+  1. Previous week, Next week, and date selection update the canonical week in the URL.
+  2. Manager and employee dates resolve to the same tenant-local Monday for a given valid calendar date.
+  3. Reload, Back, and opening a copied link restore the selected week. Invalid dates use a clear fallback.
+  4. Existing in-app links and offline cache lookups continue to identify the same tenant, employee, and canonical week.
+- **Verification and edge cases:** Test midweek input, year boundaries, tenant-local Sunday near UTC midnight, history navigation, and old valid week links.
+
+#### CS-119 — Confirm time-off submissions and cancellations reliably
+
+- **Feature:** [F72](./FEATURES.md#f72-availability--time-off--pto-intake) · **Priority:** P1 · **Size:** S
+- **Status:** Not started
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~1d (est.)
+- **Description:** As an employee, I want a clear result when I request or cancel time off so I can tell whether the manager received it.
+- **Audit evidence:** The form lacks an in-flight guard, cancelled requests can fail silently, and employee rows omit the manager's decision note. [Employee time-off form](<../coffee_shop/app/(employee)/me/time-off/time-off-form.tsx>)
+- **Dependencies:** CS-074 and BUG-080. Reuse the recovery and load-state patterns from CS-113 and CS-116.
+- **Detailed specifications:**
+  1. An in-flight guard prevents duplicate UI submissions and shows progress on the active action.
+  2. Successful submission or cancellation is announced and reflected in the list. A failed or uncertain action preserves the current input and provides a safe retry or status check.
+  3. A cancellation racing with a manager decision shows the current request status and explains the outcome.
+  4. The employee sees a decision note when present and the tenant-local 14-day minimum on the request form.
+- **Verification and edge cases:** Test repeated clicks, a dropped response after a write, a failed cancellation, the day-14 boundary, and concurrent approval and cancellation.
+
+#### CS-120 — Provide an unscheduled clock-in fallback when no approver is available
+
+- **Feature:** [F73](./FEATURES.md#f73-time--attendance-actuals--no-show) / [F71](./FEATURES.md#f71-employee-self-service-surface-umbrella) · **Priority:** P1 · **Size:** M
+- **Status:** Not started
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Description:** As an employee starting unscheduled work, I want a supported path when nobody is available to approve the clock-in so the attempt can be reconciled.
+- **Audit evidence:** The demo returned zero eligible managers. The employee dialog stops at Contact your manager and provides no in-app resolution. [Clock dialog](<../coffee_shop/app/(employee)/clock/clock-controls.tsx>) · [Approver eligibility](./db/migrations/versions/0061_scheduled_managers.py)
+- **Dependencies:** CS-075 and CS-112. Agree the fallback assignment policy with operations before implementation.
+- **Detailed specifications:**
+  1. When no eligible manager is available, present the configured fallback review route and state whether the punch was recorded.
+  2. If a chosen manager becomes unavailable before submission, refresh the available options or route to the configured fallback with clear feedback.
+  3. A fallback request reaches an authorized queue in the same tenant and retains the original punch timestamp and its unresolved status.
+  4. Retrying the same attempt produces one reviewable punch and one approval item.
+- **Verification and edge cases:** Test an empty list, an approver leaving mid-flow, an overnight shift, a timeout after capture, and an unavailable fallback.
+
+#### CS-121 — Guide employees to the next valid time-clock action
+
+- **Feature:** [F73](./FEATURES.md#f73-time--attendance-actuals--no-show) · **Priority:** P1 · **Size:** M
+- **Status:** Not started
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Description:** As an employee, I want the time clock to show my active shift and the next action so I can clock in, take a break, and clock out accurately.
+- **Audit evidence:** The current screen enables clock-in, clock-out, start break, and end break together whenever a shift is selected. [Time-clock actions](<../coffee_shop/app/(employee)/clock/clock-controls.tsx#L81>)
+- **Dependencies:** CS-075. Use the approval state defined by CS-112 and fallback behavior from CS-120.
+- **Detailed specifications:**
+  1. The time clock shows the authoritative state for the selected shift and identifies the active shift by store name and local time.
+  2. The UI offers actions appropriate to a not-started, working, on-break, or completed state and explains unavailable actions.
+  3. A conflicting or stale action refreshes the clock state and reports why the action was refused. The backend guards the same transition rules.
+  4. An open overnight shift remains available across midnight. Finishing one shift exposes the appropriate next shift without changing a pending choice silently.
+- **Verification and edge cases:** Test repeated clicks, simultaneous requests from two devices, two shifts on one day, stale data after refresh, and switching between scheduled and unscheduled work.
+
+#### CS-122 — Let managers resolve missing and unlinked punches
+
+- **Feature:** [F73](./FEATURES.md#f73-time--attendance-actuals--no-show) · **Priority:** P1 · **Size:** M
+- **Status:** Not started
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Description:** As a manager, I want to complete or link an incomplete attendance record so the day can be reconciled with an audit trail.
+- **Audit evidence:** Correct punch is offered only for an existing punch with a shift ID. A missing clock-out or unlinked punch has no action from the attendance row. [Attendance row actions](<../coffee_shop/app/(manager)/attendance/board-details.tsx#L26>)
+- **Dependencies:** CS-111 and CS-112. Reuse the existing attendance audit and tenant authorization mechanisms.
+- **Detailed specifications:**
+  1. An eligible manager can add a missing punch to the correct employee, shift, and business day through an explicit exception action.
+  2. An unlinked punch can be associated with a valid assignment or reviewed as unscheduled according to the agreed review policy.
+  3. The manager reviews the timestamp, association, reason, and before-and-after effect before approval. Approved changes append auditable records.
+  4. Duplicate, stale, or cross-tenant operations are rejected without changing the effective record.
+- **Verification and edge cases:** Test missing in and out punches, unlinked breaks, overnight work, pre-existing raw punches, and a concurrent manager action.
+
+#### CS-123 — Preview published-shift conflicts before approving time off
+
+- **Feature:** [F72](./FEATURES.md#f72-availability--time-off--pto-intake) · **Priority:** P1 · **Size:** M
+- **Status:** Not started
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Description:** As a manager, I want to know what shifts an approval affects so I can plan coverage and resolve conflicts deliberately.
+- **Audit evidence:** The queue reports only a count after approval and tells the manager to re-publish. It provides no affected-week links or persistent follow-up. [Time-off queue](<../coffee_shop/app/(manager)/time-off/approval-queue.tsx#L37>)
+- **Dependencies:** CS-074, CS-078, and CS-115. Coordinate the publication action with CS-114.
+- **Detailed specifications:**
+  1. Before approval, show employee name, leave dates, and each affected published shift with store name, local time, and a schedule link.
+  2. Approval rechecks conflicts. A material change since review requires confirmation of the new impact.
+  3. An approved request that still conflicts remains visible as a follow-up with the affected store and week until rescheduling resolves it.
+  4. The manager can record a decision note and the employee can see the result. Published shifts remain in place until a separate schedule update is approved.
+- **Verification and edge cases:** Test leave spanning several weeks and stores, an overnight shift, a concurrent publication, zero conflicts, and a denied request.
+
+#### CS-124 — Preserve availability drafts and support withdrawing a pending proposal
+
+- **Feature:** [F72](./FEATURES.md#f72-availability--time-off--pto-intake) · **Priority:** P1 · **Size:** M
+- **Status:** Not started
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Description:** As an employee, I want to revise or withdraw a proposed weekly pattern without losing my work or changing active availability unexpectedly.
+- **Audit evidence:** Changing Effective from reloads the weekly pattern and replaces local edits. A pending request blocks a replacement and there is no withdrawal action. [Availability form](<../coffee_shop/app/(employee)/availability/availability-form.tsx>) · [Pending constraint](./db/migrations/versions/0062_availability_approval.py#L30)
+- **Dependencies:** CS-073 and the existing availability approval workflow. Reuse CS-113 for expired sessions.
+- **Detailed specifications:**
+  1. Active availability and the proposed pattern have distinct labels, dates, states, and weekly windows.
+  2. Changing effective dates while edits exist preserves the draft or asks the employee before replacing it. Defaults use the tenant's local date.
+  3. The employee can withdraw their own pending request and submit a replacement. A decision race reports the final state and preserves valid active availability.
+  4. Overlaps, invalid effective ranges, and overnight boundaries identify the affected date or window. Manager approval remains the event that activates a proposal.
+- **Verification and edge cases:** Test date changes with unsaved edits, multiple daily windows, an overnight window, cross-tenant isolation, and withdrawal racing approval.
+
+#### CS-125 — Post an open shift from the manager schedule
+
+- **Feature:** [F75](./FEATURES.md#f75-open-shift--shift-swap-marketplace) · **Priority:** P1 · **Size:** M
+- **Status:** Not started
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Description:** As a manager, I want to post an available shift from its store and week so eligible employees can claim it.
+- **Audit evidence:** The employee claim screens and manager approvals exist, while vacancy posting has an API and no manager entry point. Reservation expiry requires a scheduled job. [Vacancy API](./api/app.py#L768) · [Expiry runbook](./docs/deployment/cs079-expiry-runbook.md)
+- **Dependencies:** CS-079 and CS-078. Production use of approval-mode reservations depends on a verified expiry job.
+- **Detailed specifications:**
+  1. An authorized manager can start vacancy posting from the relevant published store and week, review the shift and claim mode, and confirm the posting.
+  2. The schedule confirms that a vacancy is open and links to its claim state. Eligible employees see the same shift in Open shifts.
+  3. An invalid, stale, or already-posted vacancy returns a specific recovery action. Repeating a successful request does not create another posting.
+  4. A concurrent claim or expiry updates both manager and employee views, with outcomes displayed for the affected request.
+- **Verification and edge cases:** Test simultaneous posting and claiming, stale published revisions, expiry with no new claims, and a failed posting with a retry.
+
+#### CS-126 — Add browser acceptance tests for core manager and employee journeys
+
+- **Feature:** [F30](./FEATURES.md#f30-manager-facing-web-ui-umbrella) / [F71](./FEATURES.md#f71-employee-self-service-surface-umbrella) / [F73](./FEATURES.md#f73-time--attendance-actuals--no-show) / [F74](./FEATURES.md#f74-schedule-review-edit--publish-workflow) · **Priority:** P1 · **Size:** M
+- **Status:** Not started
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Description:** As the team maintaining the scheduler, we want browser-level checks for core workflows so failures in real navigation and interaction are caught before release.
+- **Audit evidence:** All 47 UI tests passed during the audit while live checks still found missing navigation, ambiguous empty states, and session loss. [Current UI test command](../coffee_shop/package.json#L10)
+- **Dependencies:** CS-030 and CS-071. Build the fixture and runner alongside CS-111–CS-114, then add coverage as each lands.
+- **Detailed specifications:**
+  1. A repeatable browser harness starts against isolated synthetic data with linked manager and employee accounts.
+  2. The suite covers employee clock-in through manager correction, draft review through publication, and employee request through manager decision.
+  3. Fault scenarios assert behavior for session expiry, failed loads, genuine empty results, stale approvals, and competing managers.
+  4. At least one employee and one manager journey run at phone width with keyboard navigation assertions and failure artifacts.
+- **Verification and edge cases:** Verify independent reruns, test separation, back/refresh behavior, and equivalent browser tests for overnight or timezone-sensitive cases where relevant.
+
+#### CS-127 — Start a manager draft from an empty week
+
+- **Feature:** [F74](./FEATURES.md#f74-schedule-review-edit--publish-workflow) / [F12](./FEATURES.md#f12-langgraph-state--schedule-generation-graph) / [F31](./FEATURES.md#f31-weekly-schedule-view) · **Priority:** P1 · **Size:** L
+- **Status:** Not started
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~8d (est.)
+- **Description:** As a manager, I want a clear way to start the schedule for a store and week when there is no draft so I can complete weekly planning from the app.
+- **Audit evidence:** The live current week displayed No schedule for this week with no action to start a draft. [Empty schedule view](<../coffee_shop/app/(manager)/schedule/page.tsx#L147>)
+- **Dependencies:** CS-015, CS-031, and CS-077. Confirm which generation inputs and operations are available in the target environment.
+- **Detailed specifications:**
+  1. A manager viewing a valid empty store-week sees the supported next action, with store and week already selected.
+  2. Where generation is configured, the app submits a deduplicated draft request and surfaces progress, completion, actionable missing inputs, or infeasibility.
+  3. A completed run opens the corresponding draft and preserves the selected week. Duplicate clicks and refresh recover the same in-flight run.
+  4. Where generation is unavailable, the page explains the approved operational path. A published schedule remains available during failed runs or regeneration.
+- **Verification and edge cases:** Test no stores, missing forecast or roster inputs, infeasibility, cancelled or failed runs, repeated requests, and an existing live publication.
+
+### P2 — Improve clarity and reduce repeat work
+
+#### CS-128 — Remove inactive manager navigation entries
+
+- **Feature:** [F30](./FEATURES.md#f30-manager-facing-web-ui-umbrella) · **Priority:** P2 · **Size:** XS
+- **Status:** Not started
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~0.5d (est.)
+- **Description:** As a manager, I want every visible navigation entry to open a working destination so I can find available features confidently.
+- **Audit evidence:** Rules and Forecast look like navigation items beside working links but render as static text. [Manager navigation](<../coffee_shop/app/(manager)/layout.tsx#L38>)
+- **Dependencies:** CS-030. Restore links when the relevant CS-033 and CS-034 browser surfaces are available.
+- **Detailed specifications:**
+  1. Inactive Rules and Forecast labels are removed from manager navigation.
+  2. Every displayed entry reaches a working destination for the current role.
+  3. Desktop and mobile menu order and keyboard traversal remain coherent after the removal.
+  4. Later features expose links only when their destination is ready for the relevant role.
+- **Verification and edge cases:** Test manager navigation on both viewport widths with the corresponding features unavailable.
+
+#### CS-129 — Keep station coverage accurate when schedule filters are applied
+
+- **Feature:** [F31](./FEATURES.md#f31-weekly-schedule-view) / [F26](./FEATURES.md#f26-coverage_rules--labor_rules-reconciliation-check) · **Priority:** P2 · **Size:** S
+- **Status:** Not started
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~1d (est.)
+- **Description:** As a manager, I want station staffing counts to describe the full roster even when I filter the grid to one role so I can judge coverage correctly.
+- **Audit evidence:** Station coverage is calculated from the filtered shifts, which can make a filtered roster appear understaffed. [Coverage calculation](<../coffee_shop/app/(manager)/schedule/page.tsx#L75>)
+- **Dependencies:** CS-031 and F26 coverage semantics.
+- **Detailed specifications:**
+  1. Changing the role filter filters visible assignments while the station coverage summary still uses all assignments in the selected roster version.
+  2. The summary states which store, week, and roster version it represents.
+  3. A filtered grid with no matching shifts identifies that filter state, and stations that truly have no staff still show as uncovered.
+  4. Switching from draft to published recomputes coverage for the selected version.
+- **Verification and edge cases:** Test a station staffed by a role excluded from the grid, no role filter, uncovered stations, and a different published roster.
+
+#### CS-130 — Open the affected week from employee schedule notices
+
+- **Feature:** [F71](./FEATURES.md#f71-employee-self-service-surface-umbrella) / [F74](./FEATURES.md#f74-schedule-review-edit--publish-workflow) · **Priority:** P2 · **Size:** S
+- **Status:** Not started
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~1d (est.)
+- **Description:** As an employee, I want a schedule notification to take me directly to the relevant week so I can check my shifts quickly.
+- **Audit evidence:** Publish notices present an internal store number and a week without a schedule link. [Employee notices](<../coffee_shop/app/(employee)/me/notifications/notice.tsx#L60>)
+- **Dependencies:** CS-072, CS-078, and CS-118.
+- **Detailed specifications:**
+  1. Each publication notice shows the store name and a link to the exact employee schedule week.
+  2. If the store name is unavailable, the notice uses a clear fallback label and the link still opens the week.
+  3. The destination explains the published schedule or current state for the employee's own assignments. Stale notices resolve gracefully.
+  4. Unread and read state remain accurate when navigating or returning from the schedule.
+- **Verification and edge cases:** Test multiple stores, notices for old weeks, renamed stores, missing names in legacy data, and a schedule where the employee's shift was removed.
+
+#### CS-131 — Separate offline schedule views from an empty published week
+
+- **Feature:** [F71](./FEATURES.md#f71-employee-self-service-surface-umbrella) · **Priority:** P2 · **Size:** S
+- **Status:** Not started
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~1d (est.)
+- **Description:** As an employee, I want to know whether my schedule is current, cached, or unavailable so I can make reliable plans.
+- **Audit evidence:** An unavailable result renders a load message alongside seven No shifts cards. [Employee schedule states](<../coffee_shop/app/(employee)/me/schedule/schedule-week.tsx#L8>)
+- **Dependencies:** CS-072 and CS-113. Reuse the recovery state from CS-116 where it fits.
+- **Detailed specifications:**
+  1. A successful zero-assignment response shows a clear empty-week message.
+  2. An unavailable week exposes a retry or session recovery action without rendering misleading empty day cards.
+  3. A usable cache shows its last-updated timestamp and store names where present. Returning online can refresh the selected week.
+  4. An explicit access denial or identity mismatch cannot display cached roster data.
+- **Verification and edge cases:** Test airplane mode with and without a cache, stale data, corrupted storage, access denial, and successful recovery in the same week.
+
+#### CS-132 — Use date and AM/PM time controls for shift and punch edits
+
+- **Feature:** [F74](./FEATURES.md#f74-schedule-review-edit--publish-workflow) / [F73](./FEATURES.md#f73-time--attendance-actuals--no-show) · **Priority:** P2 · **Size:** M
+- **Status:** Not started
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Description:** As a manager, I want to enter a date and time with familiar controls so I can edit shifts and punches without typing a UTC offset.
+- **Audit evidence:** The draft editor and attendance correction show AM/PM, but both require a single date, time, and offset string. [Timestamp entry](../coffee_shop/app/timestamp-input.ts)
+- **Dependencies:** CS-077, CS-075, and CS-111. Preserve the existing timestamp API contract.
+- **Detailed specifications:**
+  1. Draft edits and punch corrections offer labeled date and AM/PM time controls with the tenant or store time zone visible.
+  2. The app maps wall time to the correct instant. A skipped DST time gets an actionable validation message, and a repeated hour offers a choice between both occurrences.
+  3. Existing timestamps load without changing their instant. Overnight starts and ends allow different dates.
+  4. Request payloads continue to use timezone-aware timestamps. Before-and-after review and error feedback use readable local times.
+- **Verification and edge cases:** Test noon, midnight, cross-midnight shifts, both occurrences of the fall-back hour, the spring-forward gap, and editing an unchanged existing timestamp.
+
+#### CS-133 — Make attendance exceptions usable on phones and by keyboard
+
+- **Feature:** [F73](./FEATURES.md#f73-time--attendance-actuals--no-show) · **Priority:** P2 · **Size:** M
+- **Status:** Not started
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Description:** As a manager reviewing attendance on a phone, or an employee using the clock by keyboard, I want controls I can reach without losing my place.
+- **Audit evidence:** Manager correction actions sit in the final column of a horizontally scrolling attendance table. Clock dialog focus behavior still needs interactive verification. [Attendance table](../coffee_shop/app/attendance-table.tsx#L13) · [Clock dialog](<../coffee_shop/app/(employee)/clock/clock-controls.tsx#L105>)
+- **Dependencies:** CS-075, CS-111, and CS-120. Add regression coverage under CS-126.
+- **Detailed specifications:**
+  1. At phone widths, a manager can identify an attendance exception and open its review action without horizontal navigation through all columns.
+  2. The dense desktop view keeps useful employee, store, date, and status context while actions remain reachable by keyboard.
+  3. The employee clock dialog has a meaningful initial focus, predictable tab order, Escape dismissal when safe, and focus return to its trigger.
+  4. Review errors and approval results are visible and announced through accessible status feedback.
+- **Verification and edge cases:** Verify at representative phone widths, 200% zoom, keyboard-only operation, and with a screen reader. Check long employee and store names.
+
+#### CS-134 — Add a manager work queue for pending decisions and exceptions
+
+- **Feature:** [F30](./FEATURES.md#f30-manager-facing-web-ui-umbrella) / [F72](./FEATURES.md#f72-availability--time-off--pto-intake) / [F73](./FEATURES.md#f73-time--attendance-actuals--no-show) / [F75](./FEATURES.md#f75-open-shift--shift-swap-marketplace) · **Priority:** P2 · **Size:** M
+- **Status:** Not started
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Description:** As a manager, I want one place to see what needs attention across my stores so routine approvals do not get missed.
+- **Audit evidence:** The landing screen lists store metadata, while time off, availability, open shifts, and attendance exceptions live in separate screens. [Manager dashboard](<../coffee_shop/app/(manager)/dashboard/page.tsx#L33>)
+- **Dependencies:** CS-115 and CS-116. Incorporate review states from CS-112 and CS-123 when available.
+- **Detailed specifications:**
+  1. The manager landing screen shows counts for time off, availability, open-shift claims, and attendance exceptions with tenant-appropriate store context.
+  2. Each count opens the relevant queue with an appropriate store/status filter or links to the specific item.
+  3. A partial service failure marks the affected count unavailable and lets the other counts remain visible. A real zero has a distinct display.
+  4. After a decision, the count and queue reconcile on refresh and remain scoped to the manager's authorized tenant.
+- **Verification and edge cases:** Test multiple stores, empty and unavailable queues, a decision made from a second manager's session, and a manager without stores.
+
+#### CS-135 — Require deliberate credential entry and link expiry warnings to renewal
+
+- **Feature:** [F77](./FEATURES.md#f77-certification--work-permit-expiry-tracking) · **Priority:** P2 · **Size:** M
+- **Status:** Not started
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Description:** As a manager, I want to confirm the employee before adding credentials and open a renewal from its warning so I avoid entering evidence against the wrong person.
+- **Audit evidence:** The credentials page defaults to the lowest employee ID and exposes a form immediately. Expiry warnings do not carry the manager into the relevant employee and renewal context. [Credential selection](<../coffee_shop/app/(manager)/credentials/page.tsx#L18>)
+- **Dependencies:** CS-082. Use consistent tenant-local date handling and session recovery.
+- **Detailed specifications:**
+  1. A new credential starts with deliberate employee selection and the form shows the selected employee's name before submission.
+  2. An expiry warning opens that employee's relevant credential and renewal context within the same tenant.
+  3. Invalid or inverted dates receive field-level guidance. The UI explains the date the credential stops being valid.
+  4. An expired session or rejected write keeps the form available for correction and clearly describes the result.
+- **Verification and edge cases:** Test the oldest employee ID, shared employee names, stale employee links, boundary expiry dates, duplicates, and cross-tenant navigation.
+
+---
+
 ## P0 — Blockers (nothing downstream runs without these)
 
 ### CS-001 — Validate weather×sales join & record Open-Meteo license
@@ -991,6 +1380,57 @@ Postgres data plane (F42–F47); until that lands they are **Blocked**.
 - **Feature:** [F64](./FEATURES.md) · **Priority:** P1 · **Size:** M · **Status:** Blocked
 - **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
 - **Detailed specifications:** suspend/activate/churn (append-only audit); capped-duration impersonation recording `impersonated_by`; plan management via Stripe (F64.AC2–AC3). Depends on CS-061c audit log.
+
+### CS-110 — Customer-support cross-tenant access (umbrella)
+- **Feature:** [F81](./FEATURES.md) · **Priority:** P2 · **Size:** L · **Status:** Blocked (on CS-061, CS-064)
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~10d (est., sum of sub-stories)
+- **Description:** The support **super-user** flow (F81): a `saas_admins` agent signs in and enters any
+  tenant to reproduce/validate/resolve user-reported issues — time-boxed, read-first, reason-tagged and
+  fully audited, with RLS containment to one tenant. Specifies the impersonation flow F64/CS-064b
+  deferred. Broken into identity, directory, session, audit/writes and containment hardening.
+
+#### CS-110a — Super-user identity & MFA login
+- **Feature:** [F81](./FEATURES.md) · **Priority:** P2 · **Size:** M · **Status:** Blocked (on CS-061b)
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~2d (est.)
+- **Detailed specifications:** `saas_admins` authentication (argon2id + **required** MFA), separate from
+  tenant login; issue an `is_saas_admin=true` token carrying **no** `tenant_id` until a tenant is entered;
+  a tenant user can never obtain `is_saas_admin`, and a super-user never lands in a tenant view
+  implicitly; MFA-disabled super-user cannot sign in (F81.AC1).
+
+#### CS-110b — Tenant directory & search
+- **Feature:** [F81](./FEATURES.md) · **Priority:** P2 · **Size:** M · **Status:** Blocked (on CS-110a)
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~2d (est.)
+- **Detailed specifications:** list/search **every** tenant by name/slug/owner-email (paginated), exposing
+  only directory metadata (name, slug, status, plan, last activity) — never tenant business data — before
+  a session opens; lookups rate-limited and append-only audit-logged (F81.AC2). Reuses CS-064a where it
+  overlaps.
+
+#### CS-110c — Scoped, time-boxed impersonation session
+- **Feature:** [F81](./FEATURES.md) · **Priority:** P2 · **Size:** M · **Status:** Blocked (on CS-110a, CS-061c)
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~3d (est.)
+- **Detailed specifications:** entering a tenant issues a **capped-duration**, single-`tenant_id`,
+  **read-only** support token (`is_saas_admin=true`, `impersonated_by=<agent>`); open/close and the
+  **reason/ticket reference** are append-only audited; auto-expire + immediate revoke, expired/revoked
+  rejected; persistent impersonation **banner** + one-click **End session** returning to the support
+  surface with no residual tenant context (F81.AC3, AC7).
+
+#### CS-110d — Audited actions & write elevation
+- **Feature:** [F81](./FEATURES.md) · **Priority:** P2 · **Size:** M · **Status:** Blocked (on CS-110c)
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~2d (est.)
+- **Detailed specifications:** every request under a session recorded in append-only `audit_log`
+  (`actor_type='saas_admin'`, `impersonated_by`, target, action, before/after for writes, IP/UA);
+  writes require an explicit, reason-logged **read→write elevation** (itself audited); irreversible /
+  money-moving / security-setting actions **blocked or double-gated** even when elevated; the trail is
+  tamper-evident and queryable per tenant and per agent (F81.AC4, AC5).
+
+#### CS-110e — Containment & isolation-gate coverage
+- **Feature:** [F81](./FEATURES.md) · **Priority:** P2 · **Size:** M · **Status:** Blocked (on CS-110c, CS-068)
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~2d (est.)
+- **Detailed specifications:** RLS binds every read/write under a session to the single entered
+  `tenant_id`; a crafted `tenant_id` cannot widen the session; support access never weakens the tenant's
+  own RLS/security controls; extend the F68 isolation gate (`test/test_cs068b_http_isolation.py`) to prove
+  a support session is contained to exactly one tenant, with adversarial tests (stale/revoked token,
+  escalation-without-elevation, cross-tenant read/write) (F81.AC6).
 
 ### CS-065 — Billing & plan tiers (umbrella)
 - **Feature:** [F65](./FEATURES.md) · **Priority:** P1 · **Size:** L · **Status:** Blocked (on CS-062)
@@ -3250,3 +3690,104 @@ closing regression evidence.
   - The correct citation is reported with an empty catalog and in a mixed cashiering/baking assignment. An equipment approval cannot override the restricted operation.
   - The documentation identifies §570.34(c) as the referenced cooking exception and the canonical rule stays `VERIFY`.
 - **Proposed fix:** Correct the existing citation in `OPERATIONS` and the CS-021c SDD, and pin the citation in a focused duty-verdict regression. Leave evaluation of individual cooking exceptions for separately reviewed policy work.
+
+### BUG-102 — Auto-logout closes a corrected session using the original clock-in
+
+- **Feature:** F73 · **Priority:** P0 · **Status:** Open · **Found:** Independent CS-111 baseline validation on `bc1f2fd`
+- **Observed:** In a disposable PostgreSQL fixture, correcting an open 22:00 clock-in to 22:15 still produced a 06:00 system clock-out when the sweep ran at 06:01. A second sweep at 06:16 skipped the session. The employee lost 15 recorded minutes.
+- **Acceptance criteria:** The first sweep leaves the session open. The second inserts one 06:15 system clock-out and one alert linked to the effective clock-in. The recorded session reaches eight hours before any applicable break deduction. Repeating the sweep leaves both counts unchanged. Cover corrections and sweep concurrency under the CS-111 approval protocol.
+- **Release dependency:** Validate with CS-111 before closing the correction story.
+
+### BUG-103 — Documented frontend typecheck fails in a fresh checkout
+
+- **Feature:** Manager UI development workflow · **Priority:** P3 · **Status:** Open · **Found:** Independent baseline validation on `bc1f2fd`
+- **Observed:** In a clean `coffee_shop/` checkout after `npm ci`, the documented `npx tsc --noEmit` command fails at `app/layout.tsx` with `TS2304: Cannot find name 'LayoutProps'`. Running `npx next typegen` first makes typechecking pass.
+- **Acceptance criteria:** A developer and CI can run the documented typecheck from a fresh install with no pre-existing `.next` directory. The command generates the needed route types and still fails on a genuine TypeScript error.
+
+### BUG-104 — A punch correction can move an unpaired break outside its session
+
+- **Feature:** F73 · **Priority:** P0 · **Status:** Open · **Found:** Codex validation of CS-111 at `504566b`
+- **Observed:** With a 22:00 clock-in, an unpaired 23:00 break-end and a 06:00 clock-out, preview and approval accepted moving the break-end to 21:45. Comparing the number of incomplete sessions missed the newly orphaned punch.
+- **Acceptance criteria:** Preview identifies the invalid order. Approval rejects it and leaves the effective punch, corrections, audit rows and recorded time unchanged. An existing unrelated incomplete session still permits an otherwise valid edit.
+
+### BUG-105 — Manager attendance returns HTTP 500 for a linked punch
+
+- **Feature:** F73 · **Priority:** P0 · **Status:** ✅ Done (2026-12-12) — PR #76 (merged to main); defensive fix: manager attendance board resolves store names to serializable data on the server (no function props across the server→client boundary) + failing-first regression. Verified green (frontend 42/0, lint/tsc, offline gates). Note: the full linked-comparison reproduction depends on CS-111's comparison UI and is verified on that merge. · **Found:** Authenticated desktop and phone validation of CS-111 at `504566b`
+- **Observed:** Rendering a linked punch passes a store-name function across the Next.js server-to-client component boundary. The attendance page fails before the manager can review a correction.
+- **Acceptance criteria:** The real manager attendance page renders linked punches on desktop and phone. A manager can review without writing, approve once, and see the refreshed result. Stale and interrupted requests recover with the correct recorded state.
+
+### BUG-106 — Other database tests can connect to shared loopback services without an explicit target
+
+- **Feature:** Test isolation · **Priority:** P2 · **Status:** Open · **Found:** BUG-100 development on `bc1f2fd`
+- **Observed:** The CS-031 test reached the shared PgBouncer listener when its gateway target was absent. Other test modules, including scheduler inputs, forecast contracts and tenant stamping, contain implicit localhost PostgreSQL targets. Some perform connection checks during import.
+- **Acceptance criteria:** Inventory affected test entry points, including collection. With the relevant variables absent or blank, they make zero database connections and gate database cases explicitly. Configured disposable targets still run the cases, and setup failures remain visible. Verify with isolated listening and closed ports.
+
+### BUG-107 — An incomplete break shows a full duration for an unscheduled session
+
+- **Feature:** F73, CS-112 · **Priority:** P0 · **Status:** Open · **Found:** Independent PostgreSQL validation of `9603b5f`
+- **Observed:** For an 08:00 clock-in, a 10:00 break-start and a 16:00 clock-out with no break-end, the manager board and employee timesheet both flag the session as incomplete yet report 480 minutes for that session.
+- **Acceptance criteria:** Both views return `null` for the incomplete session’s `recorded_minutes` and show its incomplete state. The existing aggregate row still returns 480 minutes for this fixture. Complete sessions keep their calculated durations and review labels.
+
+
+### BUG-108 — Auto-logout does not close an earlier open shift when an employee works another shift later
+
+- **Feature:** F73 · **Priority:** P1 · **Status:** ✅ Done (2026-12-14) — PR #79 (merged to main); sweep closure now scoped to the same employee and shift (or unlinked punch stream), so a later linked shift's clock-out no longer closes an earlier open shift; two-shift regression closes the first shift at its cap with system clock-out + manager alert, BUG-102 effective-clock-in and CS-111 sweep concurrency preserved, idempotent. F73 acceptance ids added. Verified green (offline gates, seeded attendance suites, CI). · **Found:** CS-111/CS-112 candidate review
+- **Observed:** Auto-logout treats a later effective clock-out in another linked shift as closing an earlier shift’s open clock-in. The earlier shift then remains open indefinitely while the board marks it incomplete.
+- **Acceptance criteria:** Sweep closure is scoped to the same employee and shift or unlinked punch stream. A two-shift regression closes the first shift at its applicable cap, while BUG-102’s corrected-clock-in behavior remains valid.
+
+### BUG-109 — F73 acceptance identifiers are duplicated across specifications
+
+- **Feature:** F73 · **Priority:** P2 · **Status:** Open · **Found:** CS-111/CS-112 candidate review
+- **Observed:** F73.ac11–ac14 appear in both the no-show and time-clock approval specifications, so tagged tests can refer ambiguously to different criteria.
+- **Acceptance criteria:** Each F73 acceptance identifier has one definition. Renumber and retag the affected tests. The traceability check fails when a criterion identifier is defined more than once.
+
+### BUG-110 — Time-clock approval documentation points to a missing database test file
+
+- **Feature:** F73 · **Priority:** P2 · **Status:** Open · **Found:** CS-111/CS-112 candidate review
+- **Observed:** The time-clock approval test documentation points to `test/test_timeclock_approvals_db.py`, which is absent. Manager selection and auto-logout database cases outside BUG-102 lack the referenced coverage.
+- **Acceptance criteria:** Add the referenced PostgreSQL suite for the documented criteria, or update the documentation to point to the existing real-database coverage and track any uncovered behavior separately.
+
+### BUG-111 — Unscheduled clock-in approval routing is enforced only in the UI
+
+- **Feature:** [F73](./FEATURES.md#f73-time--attendance-actuals--no-show) · **Priority:** P1 · **Size:** S · **Status:** Open · **Found:** `/code-review high` of the manager time-clock branch (2026-12-14); confirmed live on `origin/main`
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~1d (est.)
+- **Observed:** The server trusts the client to attach a manager for approval. In `punch()` the approval row is written only when all of `kind == 'clock_in'`, `shift_id IS NULL`, **and** `manager_id is not None` hold. Two gaps follow: (1) a request that omits `manager_id` records a normal unscheduled clock-in with **no `unscheduled_punch_approvals` row at all** — the "requires manager approval" routing the manager picker enforces client-side is skipped entirely; (2) when `manager_id` *is* supplied, the only backend check is the composite FK into `tenant_users (tenant_id, id)`, so the punch can be routed to **any user in the tenant** (another employee's user id, a suspended user), not an eligible/scheduled manager that the picker would ever offer.
+- **Audit evidence:** [`api/attendance.py` `punch()` approval insert](./api/attendance.py#L274) — guard `if rows and body.kind == "clock_in" and body.shift_id is None and body.manager_id is not None:`. No role/eligibility validation of `body.manager_id` before the `unscheduled_punch_approvals` insert; no server-side requirement that an unscheduled clock-in carry a reviewer.
+- **Impact / risk:** Undermines the approval controls just shipped in CS-111/CS-112. An unscheduled clock-in can permanently evade review (appears to managers only as "No approval record"), and a crafted request can assign a review to a principal who is not a manager, muddying the audit trail and the `decided_by` provenance. Tenant isolation itself is **not** breached (FK is tenant-scoped), so this is an authorization-integrity defect, not a cross-tenant leak.
+- **Detailed specifications (acceptance):**
+  1. The server, inside the existing attendance lock/transaction, requires an unscheduled clock-in (`kind == 'clock_in'` and `shift_id IS NULL`) to carry a `manager_id`; a missing reviewer is rejected with a specific 4xx and records no punch, or follows an explicitly specified and documented default-routing rule — the behavior must be defined server-side, not left to the client.
+  2. A supplied `manager_id` is validated server-side to be an **eligible manager** for the employee's tenant/store context (role = manager and the same eligibility the scheduled-managers picker applies), not merely FK-resolvable; an ineligible or unknown reviewer is rejected with a specific error and writes no approval row.
+  3. Scheduled punches (`shift_id` present) and the idempotent replay path (`request_id` re-use) are unchanged; valid flows continue to record exactly one punch and at most one approval row (`ON CONFLICT (tenant_id, time_entry_id) DO NOTHING` preserved).
+  4. The existing UI picker behavior and CS-112 status display ("Pending / Approved / Disputed / No approval record") remain correct for both newly guarded and legacy rows.
+- **Verification and edge cases:** Gateway/DB tests on a disposable seeded PostgreSQL — unscheduled clock-in with no `manager_id` (rejected or documented default, never a silent no-approval row); `manager_id` of a non-manager tenant user, a suspended manager, and a manager outside the employee's store (each rejected); a valid eligible manager (one approval row); replay of the same `request_id` (no duplicate approval); a scheduled punch (no approval path). Tag assertions `spec: F73.ac#` and allocate new acceptance ids in `docs/sdd-cs075.md`.
+- **Dependencies:** CS-112 (approval model + `decided_by`), CS-111 (approval guard). Coordinate with the scheduled-managers eligibility source used by the picker.
+
+### BUG-112 — A failed refresh after a successful availability submit is shown as a submit failure
+
+- **Feature:** [F72](./FEATURES.md#f72-availability--time-off--pto-intake) · **Priority:** P2 · **Size:** XS · **Status:** Open · **Found:** `/code-review high` of the manager time-clock branch (2026-12-14); present in the in-flight availability-approval work, not yet on `main`
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~0.5d (est.)
+- **Observed:** In the availability submit handler, `submit()` awaits `saveAvailability(...)` (which succeeds and creates the request server-side), sets the "submitted for approval" notice, then calls `setRequests(await readAvailabilityRequests(...))` to refresh the list. Both the save and the refresh are inside the **same `try/catch`**, so if the refresh throws (transient 5xx, or a 401 that `availabilityFetch` converts into a thrown `Error`), the catch sets `error` and overwrites the success notice.
+- **Audit evidence:** `coffee_shop/app/(employee)/availability/availability-form.tsx` `submit()` — the post-save `setRequests(await readAvailabilityRequests(...))` shares the catch that renders `error`. (The approval-refresh flow is new on the in-flight branch; `origin/main`'s version of this file does not yet have it.)
+- **Impact / risk:** The employee believes the submission failed and resubmits, hitting the one-pending-request `UniqueViolation` (409) and a confusing error for a request that already succeeded. No data corruption; purely a misleading-state / duplicate-attempt UX defect.
+- **Detailed specifications (acceptance):**
+  1. A successful `saveAvailability` always shows the success/"submitted for approval" state, regardless of whether the follow-up list refresh succeeds.
+  2. A refresh failure after a successful save is surfaced as a **non-blocking** secondary notice (e.g. "saved — couldn't refresh the list, reload to see it"), separated from the submit-error channel, so the success state is not clobbered.
+  3. A genuine `saveAvailability` failure still shows the submit error and does not show the success state.
+  4. An aborted refresh (component unmount / `AbortController`) is ignored and sets no error, consistent with the existing load effect.
+- **Verification and edge cases:** Frontend `.mts` tests — save succeeds + refresh rejects (success retained, secondary notice shown, no resubmit prompt); save succeeds + refresh succeeds (list updates, no error); save fails (error shown, no success); refresh aborted (no error). Assert no second `saveAvailability` is issued on the refresh-failure path.
+- **Dependencies:** The availability-approval feature currently in flight (same branch); land with or after it.
+
+### BUG-113 — `app.employee_id` session GUC is not cleared when a transaction downgrades from `app_employee` to `app_ro`
+
+- **Feature:** [F68](./FEATURES.md#f68-tenant-isolation--security) · **Priority:** P3 · **Size:** S · **Status:** Open · **Found:** `/code-review high` of the manager time-clock branch (2026-12-14); present in the in-flight work, not yet on `main`
+- **Developer:** Unassigned · **Started:** — · **Duration:** ~1d (est.)
+- **Observed:** `fetch_employee_schedule` opens its unit of work as `app_employee` (setting `app.employee_id` via a transaction-local `set_config(..., true)`), then, to resolve store names, re-enters `open_session_context(conn, role="app_ro", ...)` on the **same** connection/transaction. `open_session_context` writes `app.employee_id` **only** when `role == 'app_employee'` and never resets it otherwise, so the earlier `SET LOCAL app.employee_id` persists through the `app_ro` phase and for the rest of the unit of work.
+- **Audit evidence:** [`api/db.py` `fetch_employee_schedule`](./api/db.py#L127) — mid-transaction `open_session_context(conn, role="app_ro", tenant_id=tenant_id)` after the `app_employee` phase; [`data_access/session.py` `open_session_context`](./data_access/session.py#L62) — sets `app.employee_id` only for `app_employee`, with no reset on other roles.
+- **Impact / risk:** Latent, not currently exploitable. The one `app_ro` statement here (stores lookup, scoped by explicit `tenant_id` + `location_id = ANY`) does not read `app.employee_id`, so behavior is correct today. The risk is a trap for future code: any `app_ro` RLS policy or helper that reads `app.employee_id` — now or added later — would silently operate as if scoped to the one employee from the earlier phase, a cross-context scoping leak that no current test would catch.
+- **Detailed specifications (acceptance):**
+  1. `open_session_context` leaves the session identity consistent with the role it sets: entering a non-`app_employee` role clears any prior `app.employee_id` (e.g. `set_config('app.employee_id', NULL, true)` / reset to empty) rather than leaving a stale value.
+  2. The `app_employee` path is unchanged (still sets and validates an integer `employee_id`), and `SET LOCAL` transaction-locality (BUG-025) is preserved — no change to autocommit guarding.
+  3. `fetch_employee_schedule` continues to return the same schedule + store names; the store-name resolution runs correctly under `app_ro` with no employee scoping.
+  4. A regression test proves that after a role downgrade in one transaction, `current_setting('app.employee_id', true)` is empty/null and any employee-scoped RLS no longer resolves to the prior employee.
+- **Verification and edge cases:** DB test on a disposable seeded PostgreSQL — within one transaction: open `app_employee` (employee X), read a GUC-dependent view, downgrade to `app_ro`, assert `app.employee_id` is cleared and an employee-scoped read no longer returns X-only rows; confirm `fetch_employee_schedule` output is unchanged. Consider a defensive assertion in `open_session_context` that role transitions reset identity. Tag `spec: F68.ac#`.
+- **Dependencies:** `data_access/session.py` (`open_session_context`) owner; coordinate with the tenant-isolation gate (BUG-022 catalog test) so the new behavior is drift-guarded.
