@@ -1,14 +1,14 @@
 import { redirect } from "next/navigation";
 import { fetchGateway, requireArea } from "../../auth-session";
+import { MAX_DATE, MIN_DATE, currentQueryHref, loadStores, parseStore, parseWeek, type SearchParams } from "../../filters";
 import {
-  applyFilters, buildWeekGrid, dayparts, stationCoverage, weekDays, weekNav, weekStartFor,
+  applyFilters, buildWeekGrid, dayparts, stationCoverage, weekDays, weekNav,
   type Shift, type Station,
 } from "../../schedule/grid";
 import { DraftEditor, type DraftEmployee } from "./draft-edit";
 import { WeekDateJump } from "./schedule-week-jump";
 import { DraftPublication, VersionHistory, type PublishCheck, type ScheduleVersion } from "./publication";
 
-type Store = { location_id: number; store_location: string };
 type Roster = {
   schedule_id: string | null;
   status: string | null;
@@ -20,7 +20,6 @@ type Roster = {
   stations: Station[];
 };
 type Rule = { rule_id: string; result: string; reason: string | null };
-type SearchParams = Record<string, string | string[] | undefined>;
 
 const panel = "rounded-2xl border border-[#dbe0d6] bg-white p-5 shadow-sm";
 const control = "rounded-md border border-[#cbd4c7] bg-white px-3 py-2 text-sm";
@@ -40,27 +39,22 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
     return response.json() as Promise<T>;
   }
 
-  const { stores } = await read<{ stores: Store[] }>("/stores");
-  stores.sort((a, b) => a.location_id - b.location_id);
+  const storeLookup = await loadStores(fetchGateway);
+  const stores = storeLookup.ok ? storeLookup.stores : null;
   const field = (name: string) => typeof query[name] === "string" ? query[name] : undefined;
-  const requestedStore = field("location_id");
-  const location = requestedStore && /^-?\d{1,10}$/.test(requestedStore)
-    && Number(requestedStore) >= -(2 ** 31) && Number(requestedStore) < 2 ** 31
-    ? Number(requestedStore) : stores[0]?.location_id;
-  const requestedWeek = field("week_start");
-  const date = requestedWeek && /^\d{4}-\d{2}-\d{2}$/.test(requestedWeek)
-    ? new Date(`${requestedWeek}T00:00:00Z`) : null;
-  // Accept any valid calendar date in week_start and snap it to its week's Monday, so a manually
-  // entered mid-week date lands on the same Mon–Sun grid the Previous/Next buttons use.
-  const week = date && Number.isFinite(+date) && date.toISOString().slice(0, 10) === requestedWeek
-    && date.getUTCFullYear() >= 2 && date.getUTCFullYear() <= 9998
-    ? weekStartFor(requestedWeek!) ?? undefined : undefined;
+  const storeField = parseStore(query, "location_id", stores);
+  const weekField = parseWeek(query, "week_start");
+  // An omitted store defaults to the first selectable store; an invalid or unverifiable one is never read.
+  const location = storeField.state === "valid" ? storeField.value
+    : storeField.state === "absent" ? stores?.[0]?.location_id : undefined;
+  const week = weekField.state === "valid" ? weekField.value : undefined;
+  const filtersValid = storeField.state !== "invalid" && weekField.state !== "invalid";
   const role = field("role") ?? "";
   const status = field("status") ?? "";
   const rosterQuery = new URLSearchParams();
   if (location !== undefined) rosterQuery.set("location_id", String(location));
   if (week) rosterQuery.set("week_start", week);
-  const roster = location === undefined ? null
+  const roster = !filtersValid || location === undefined ? null
     : await read<Roster>(`/schedule?${rosterQuery}&include_draft=${status !== "published"}`);
   const scheduleId = roster?.schedule_id;
   const [history, check] = scheduleId ? await Promise.all([
@@ -85,13 +79,14 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
       `/schedule/shift/${encodeURIComponent(selected.shift_id)}/rules?include_draft=${roster?.status === "draft"}`,
     )).rules
     : [];
+  // Relative links keep the /t/<tenant> development prefix (CS-070) on every navigation.
   function scheduleLink(weekStart: string, shiftId?: string) {
     const params = new URLSearchParams(rosterQuery);
     params.set("week_start", weekStart);
     if (role) params.set("role", role);
     if (status) params.set("status", status);
     if (shiftId) params.set("shift", shiftId);
-    return `/schedule?${params}${shiftId ? "#shift-rules" : ""}`;
+    return `?${params}${shiftId ? "#shift-rules" : ""}`;
   }
 
   return (
@@ -101,17 +96,46 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
         {roster && <p className="mt-2 text-sm text-[#657064]">{roster.timezone}</p>}
       </header>
 
-      {roster && (
+      {!storeLookup.ok && (
+        <p id="stores-error" role="alert" className={`${panel} text-sm text-red-800`}>
+          {storeLookup.message} <a className="underline" href={currentQueryHref(query)}>Try again</a>
+        </p>
+      )}
+      {stores?.length === 0 && (
+        <p id="no-stores" className={`${panel} text-sm text-[#657064]`}>
+          No stores are available for this account, so there is no schedule to show.
+        </p>
+      )}
+
+      {stores && stores.length > 0 && (
         <div className={`${panel} flex flex-wrap items-end justify-between gap-4`}>
-          <form action="/schedule" method="get" className="flex flex-wrap items-end gap-3">
-            <input type="hidden" name="week_start" value={roster.week_start} />
+          {/* No action: submitting to the current path keeps the /t/<tenant> prefix. Only valid
+              companion filters are carried; an invalid field is left for the manager to re-enter. */}
+          <form method="get" aria-label="Schedule filters" className="flex flex-wrap items-end gap-3">
+            {(roster?.week_start ?? week) && <input type="hidden" name="week_start" value={roster?.week_start ?? week} />}
             <label className="grid gap-1 text-sm font-medium">
               Store
-              <select className={control} name="location_id" defaultValue={location}>
-                {!stores.some((store) => store.location_id === location) && <option value={location}>Unknown store</option>}
-                {stores.map((store) => <option key={store.location_id} value={store.location_id}>{store.store_location}</option>)}
+              <select className={control} name="location_id" defaultValue={location ?? stores[0].location_id}
+                aria-invalid={storeField.state === "invalid" || undefined}
+                aria-describedby={storeField.state === "invalid" ? "store-filter-error" : undefined}>
+                {stores.map((store) => (
+                  <option key={store.location_id} value={store.location_id}>
+                    {store.store_location || `Store #${store.location_id}`}
+                  </option>
+                ))}
               </select>
+              {storeField.state === "invalid" && (
+                <span id="store-filter-error" role="alert" className="text-sm font-normal text-red-800">{storeField.message}</span>
+              )}
             </label>
+            {weekField.state === "invalid" && (
+              <label className="grid gap-1 text-sm font-medium">
+                Week of
+                <input className={control} type="date" name="week_start" min={MIN_DATE} max={MAX_DATE} required
+                  aria-invalid aria-describedby="week-filter-error" />
+                <span id="week-filter-error" role="alert" className="text-sm font-normal text-red-800">{weekField.message}</span>
+              </label>
+            )}
             <label className="grid gap-1 text-sm font-medium">
               Role
               <select className={control} name="role" defaultValue={role}>
@@ -128,23 +152,30 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
             </label>
             <button className="rounded-md bg-[#284b2e] px-4 py-2 text-sm font-semibold text-white" type="submit">Apply filters</button>
           </form>
-          <nav aria-label="Schedule weeks" className="flex flex-wrap items-center gap-2 text-sm">
-            <a className={control} href={scheduleLink(weekNav(roster.week_start, -1))}>Previous week</a>
-            <time dateTime={roster.week_start} className="px-1 font-semibold">{roster.week_start}</time>
-            <a className={control} href={scheduleLink(weekNav(roster.week_start, 1))}>Next week</a>
-            <WeekDateJump
-              weekStart={roster.week_start}
-              baseParams={{
-                ...(location !== undefined ? { location_id: String(location) } : {}),
-                ...(role ? { role } : {}),
-                ...(status ? { status } : {}),
-              }}
-            />
-          </nav>
+          {roster && (
+            <nav aria-label="Schedule weeks" className="flex flex-wrap items-center gap-2 text-sm">
+              {/* Weeks outside the gateway's 0002–9998 range are not offered. */}
+              {weekNav(roster.week_start, -1) >= MIN_DATE && (
+                <a className={control} href={scheduleLink(weekNav(roster.week_start, -1))}>Previous week</a>
+              )}
+              <time dateTime={roster.week_start} className="px-1 font-semibold">{roster.week_start}</time>
+              {weekNav(roster.week_start, 1) <= MAX_DATE && (
+                <a className={control} href={scheduleLink(weekNav(roster.week_start, 1))}>Next week</a>
+              )}
+              <WeekDateJump
+                weekStart={roster.week_start}
+                baseParams={{
+                  ...(location !== undefined ? { location_id: String(location) } : {}),
+                  ...(role ? { role } : {}),
+                  ...(status ? { status } : {}),
+                }}
+              />
+            </nav>
+          )}
         </div>
       )}
 
-      {!roster?.schedule_id ? (
+      {!roster ? null : !roster.schedule_id ? (
         <p className="rounded-2xl border border-dashed border-[#cbd4c7] bg-white/60 p-8 text-sm text-[#657064]">
           No schedule for this week.
         </p>
