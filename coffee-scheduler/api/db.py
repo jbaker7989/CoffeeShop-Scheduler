@@ -381,7 +381,8 @@ class GatewayDatabase:
             self._publication_session("app_employee", tenant_id, employee_id=employee_id) as conn,
             conn.cursor(row_factory=dict_row) as cursor,
         ):
-            return execute_statement(cursor, ELIGIBLE_REVIEWERS_SQL).fetchall()
+            # NULL instant: the picker evaluates the tenant-local date of the current wall clock.
+            return execute_statement(cursor, ELIGIBLE_REVIEWERS_SQL, (None,)).fetchall()
 
     def fetch_employees(self, tenant_id):
         """The active roster, ascending by employee_id, for manager selection lists."""
