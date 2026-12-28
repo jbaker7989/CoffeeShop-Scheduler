@@ -137,6 +137,20 @@ effective reads and corrected completed sessions (BUG-102 and CS-111).
 Cross-references: BUG-108, BUG-102, CS-111, time_entries, auto_logout_alerts, F73.ac20.
 Expected outcome: each abandoned attendance stream closes independently and idempotently.
 
+## BUG-102: auto-logout caps a corrected open session from its effective clock-in
+
+Description: an open 10:00 PM clock-in corrected to 10:15 PM under the CS-111 protocol keeps its
+original row; the sweep must ignore it and cap the session from the effective replacement.
+
+- **F73.ac43** A sweep at 6:01 AM leaves the corrected open session open and inserts no clock-out or alert.
+- **F73.ac44** A sweep at 6:16 AM inserts exactly one system clock-out at 6:15 AM, eight hours after the effective clock-in.
+- **F73.ac45** The sweep records exactly one manager alert referencing the effective 10:15 PM clock-in and the generated clock-out.
+- **F73.ac46** The recorded session reaches 480 minutes before any meal deduction; a NY tenant reports 450 after the unpaid break.
+- **F73.ac47** Repeating the sweep leaves the system clock-out and alert counts unchanged.
+
+Cross-references: BUG-102, CS-111, BUG-108, F73.ac20, F73.ac23–ac27, `api/auto_logout.py`.
+Expected outcome: no recorded minutes are lost when a clock-in is corrected before the sweep.
+
 ## BUG-111: server-enforced unscheduled clock-in reviewer routing
 
 Description: an unscheduled clock-in (`kind = clock_in`, no `shift_id`) is reviewed by a manager the

@@ -337,6 +337,65 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
     def test_multishift_sweep_closes_two_open_shifts_at_their_own_caps(self):
         self.multishift_sweep(later_closed=False)
 
+    def corrected_open_session_sweep(self, *, ny=False):
+        """BUG-102 fixture: open 22:00 clock-in corrected to 22:15, swept at 06:01, 06:16, again."""
+        from api.auto_logout import evaluate
+
+        self.conn.execute("UPDATE tenants SET jurisdiction = %s WHERE id = %s",
+                          ("NY-STATE+NYC" if ny else "NJ", self.tenant))
+        self.as_role("app_rw")
+        original = self.conn.execute("""
+            INSERT INTO time_entries (tenant_id, employee_id, shift_id, kind, punched_at, source)
+            VALUES (%s, 11, %s, 'clock_in', %s, 'device') RETURNING id
+        """, (self.tenant, self.shift, START)).fetchone()[0]
+        effective_start = START + timedelta(minutes=15)
+        _, body = self.review(original, effective_start)
+        effective = correct(self.conn, self.shift, str(self.actor), body)["id"]
+        self.assertEqual(self.conn.execute(
+            "SELECT punched_at FROM time_entries WHERE id = %s", (original,)).fetchone()[0], START)
+
+        counts_sql = """
+            SELECT (SELECT count(*) FROM time_entries
+                    WHERE tenant_id = %(t)s AND kind = 'clock_out' AND source = 'system'),
+                   (SELECT count(*) FROM auto_logout_alerts WHERE tenant_id = %(t)s)
+        """
+        self.assertEqual(evaluate(self.conn, END + timedelta(minutes=1)), {"auto_logged_out": 0})
+        self.assertEqual(self.conn.execute(counts_sql, {"t": self.tenant}).fetchone(), (0, 0))
+
+        self.assertEqual(evaluate(self.conn, END + timedelta(minutes=16)), {"auto_logged_out": 1})
+        out, = self.conn.execute("""
+            SELECT id, punched_at FROM time_entries
+            WHERE tenant_id = %s AND kind = 'clock_out' AND source = 'system'
+        """, (self.tenant,)).fetchall()
+        self.assertEqual(out[1], END + timedelta(minutes=15))
+        self.assertEqual(out[1] - effective_start, timedelta(hours=8))
+        alert, = self.conn.execute(
+            "SELECT clock_in_id, clock_out_id, auto_logout_at FROM auto_logout_alerts WHERE tenant_id = %s",
+            (self.tenant,)).fetchall()
+        self.assertEqual((str(alert[0]), alert[1], alert[2]),
+                         (str(effective), out[0], END + timedelta(minutes=15)))
+        self.assertEqual(board(self.conn, 1, DAY)["rows"][0].actual_minutes, 450 if ny else 480)
+
+        counts = self.conn.execute(counts_sql, {"t": self.tenant}).fetchone()
+        self.assertEqual(counts, (1, 1))
+        self.assertEqual(evaluate(self.conn, END + timedelta(minutes=16)), {"auto_logged_out": 0})
+        self.assertEqual(evaluate(self.conn, END + timedelta(days=1)), {"auto_logged_out": 0})
+        self.assertEqual(self.conn.execute(counts_sql, {"t": self.tenant}).fetchone(), counts)
+
+    # spec: F73.ac43 — first sweep before the corrected cap leaves the session open
+    # spec: F73.ac44 — second sweep closes at the effective clock-in plus eight hours
+    # spec: F73.ac45 — the alert references the effective corrected clock-in
+    # spec: F73.ac46 — recorded session reaches eight hours before meal deduction
+    # spec: F73.ac47 — repeated sweeps leave clock-out and alert counts unchanged
+    def test_bug102_sweep_caps_corrected_open_clock_in_from_effective_time(self):
+        self.corrected_open_session_sweep()
+
+    # spec: F73.ac44 — second sweep closes at the effective clock-in plus eight hours
+    # spec: F73.ac46 — recorded session reaches eight hours before meal deduction
+    # spec: F73.ac47 — repeated sweeps leave clock-out and alert counts unchanged
+    def test_bug102_ny_sweep_deducts_meal_only_after_full_corrected_session(self):
+        self.corrected_open_session_sweep(ny=True)
+
     def review(self, punch_id, at):
         from api.attendance import preview_correction
         body = CorrectionRequest(employee_id=11, punch_id=punch_id, punched_at=at, note="Verified time")
