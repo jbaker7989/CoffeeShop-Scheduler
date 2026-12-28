@@ -337,6 +337,65 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
     def test_multishift_sweep_closes_two_open_shifts_at_their_own_caps(self):
         self.multishift_sweep(later_closed=False)
 
+    def corrected_open_session_sweep(self, *, ny=False):
+        """BUG-102 fixture: open 22:00 clock-in corrected to 22:15, swept at 06:01, 06:16, again."""
+        from api.auto_logout import evaluate
+
+        self.conn.execute("UPDATE tenants SET jurisdiction = %s WHERE id = %s",
+                          ("NY-STATE+NYC" if ny else "NJ", self.tenant))
+        self.as_role("app_rw")
+        original = self.conn.execute("""
+            INSERT INTO time_entries (tenant_id, employee_id, shift_id, kind, punched_at, source)
+            VALUES (%s, 11, %s, 'clock_in', %s, 'device') RETURNING id
+        """, (self.tenant, self.shift, START)).fetchone()[0]
+        effective_start = START + timedelta(minutes=15)
+        _, body = self.review(original, effective_start)
+        effective = correct(self.conn, self.shift, str(self.actor), body)["id"]
+        self.assertEqual(self.conn.execute(
+            "SELECT punched_at FROM time_entries WHERE id = %s", (original,)).fetchone()[0], START)
+
+        counts_sql = """
+            SELECT (SELECT count(*) FROM time_entries
+                    WHERE tenant_id = %(t)s AND kind = 'clock_out' AND source = 'system'),
+                   (SELECT count(*) FROM auto_logout_alerts WHERE tenant_id = %(t)s)
+        """
+        self.assertEqual(evaluate(self.conn, END + timedelta(minutes=1)), {"auto_logged_out": 0})
+        self.assertEqual(self.conn.execute(counts_sql, {"t": self.tenant}).fetchone(), (0, 0))
+
+        self.assertEqual(evaluate(self.conn, END + timedelta(minutes=16)), {"auto_logged_out": 1})
+        out, = self.conn.execute("""
+            SELECT id, punched_at FROM time_entries
+            WHERE tenant_id = %s AND kind = 'clock_out' AND source = 'system'
+        """, (self.tenant,)).fetchall()
+        self.assertEqual(out[1], END + timedelta(minutes=15))
+        self.assertEqual(out[1] - effective_start, timedelta(hours=8))
+        alert, = self.conn.execute(
+            "SELECT clock_in_id, clock_out_id, auto_logout_at FROM auto_logout_alerts WHERE tenant_id = %s",
+            (self.tenant,)).fetchall()
+        self.assertEqual((str(alert[0]), alert[1], alert[2]),
+                         (str(effective), out[0], END + timedelta(minutes=15)))
+        self.assertEqual(board(self.conn, 1, DAY)["rows"][0].actual_minutes, 450 if ny else 480)
+
+        counts = self.conn.execute(counts_sql, {"t": self.tenant}).fetchone()
+        self.assertEqual(counts, (1, 1))
+        self.assertEqual(evaluate(self.conn, END + timedelta(minutes=16)), {"auto_logged_out": 0})
+        self.assertEqual(evaluate(self.conn, END + timedelta(days=1)), {"auto_logged_out": 0})
+        self.assertEqual(self.conn.execute(counts_sql, {"t": self.tenant}).fetchone(), counts)
+
+    # spec: F73.ac43 — first sweep before the corrected cap leaves the session open
+    # spec: F73.ac44 — second sweep closes at the effective clock-in plus eight hours
+    # spec: F73.ac45 — the alert references the effective corrected clock-in
+    # spec: F73.ac46 — recorded session reaches eight hours before meal deduction
+    # spec: F73.ac47 — repeated sweeps leave clock-out and alert counts unchanged
+    def test_bug102_sweep_caps_corrected_open_clock_in_from_effective_time(self):
+        self.corrected_open_session_sweep()
+
+    # spec: F73.ac44 — second sweep closes at the effective clock-in plus eight hours
+    # spec: F73.ac46 — recorded session reaches eight hours before meal deduction
+    # spec: F73.ac47 — repeated sweeps leave clock-out and alert counts unchanged
+    def test_bug102_ny_sweep_deducts_meal_only_after_full_corrected_session(self):
+        self.corrected_open_session_sweep(ny=True)
+
     def review(self, punch_id, at):
         from api.attendance import preview_correction
         body = CorrectionRequest(employee_id=11, punch_id=punch_id, punched_at=at, note="Verified time")
@@ -514,6 +573,73 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
             preview_correction(self.conn, self.shift, str(self.actor), body)
         self.assertEqual(invalid.exception.detail["code"], "invalid_punch_order")
 
+    def edges(self, *edges):
+        self.as_role("app_rw")
+        return [self.conn.execute("""
+            INSERT INTO time_entries (tenant_id, employee_id, shift_id, kind, punched_at, source)
+            VALUES (%s, 11, %s, %s, %s, 'device') RETURNING id
+        """, (self.tenant, self.shift, kind, at)).fetchone()[0] for kind, at in edges]
+
+    def attendance_state(self):
+        rows = self.conn.execute("""
+            SELECT id, kind, punched_at, corrected_from FROM time_entries
+            WHERE tenant_id = %s ORDER BY punched_at, id
+        """, (self.tenant,)).fetchall()
+        return rows, board(self.conn, 1, DAY)["rows"], self.correction_audits()
+
+    def orphaned_break_end(self):
+        # BUG-104: 22:00 clock-in, unpaired 23:00 break-end, 06:00 clock-out.
+        _, break_end, _ = self.edges(("clock_in", START), ("break_end", START + timedelta(hours=1)),
+                                     ("clock_out", END))
+        return CorrectionRequest(employee_id=11, punch_id=break_end, punched_at=START - timedelta(minutes=15),
+                                 note="Move break before clock-in")
+
+    # spec: F73.ac48
+    def test_preview_flags_break_end_moved_before_clock_in(self):
+        from api.attendance import preview_correction
+        body = self.orphaned_break_end()
+        before = self.attendance_state()
+        self.assertTrue(before[1][0].incomplete)
+        with self.assertRaises(AttendanceError) as invalid:
+            preview_correction(self.conn, self.shift, str(self.actor), body)
+        self.assertEqual(invalid.exception.status, 422)
+        self.assertEqual(invalid.exception.detail["code"], "invalid_punch_order")
+        self.assertEqual(self.attendance_state(), before)
+
+    # spec: F73.ac49
+    def test_approval_rejects_orphaning_break_end_and_keeps_attendance(self):
+        from api.attendance import _review
+        body = self.orphaned_break_end()
+        # The pre-fix incomplete-session count is equal (one before, one after). Bind
+        # a genuine revision so only sequence validation can stop the approval.
+        revision = _review(self.conn, self.shift, body)[0]["review_revision"]
+        before = self.attendance_state()
+        with self.assertRaises(AttendanceError) as invalid:
+            correct(self.conn, self.shift, str(self.actor), body.model_copy(update={"review_revision": revision}))
+        self.assertEqual(invalid.exception.status, 422)
+        self.assertEqual(invalid.exception.detail["code"], "invalid_punch_order")
+        after = self.attendance_state()
+        self.assertEqual(after, before)
+        self.assertEqual(len(after[0]), 3)
+        self.assertTrue(all(row[3] is None for row in after[0]))
+        self.assertEqual(after[2], 0)
+
+    # spec: F73.ac50
+    def test_unrelated_incomplete_session_permits_valid_edit(self):
+        clock_in, _, stray = self.edges(("clock_in", START), ("clock_out", END),
+                                        ("break_end", END + timedelta(hours=1)))
+        reviewed, body = self.review(clock_in, START + timedelta(minutes=15))
+        projections = {p["day"]: p for p in reviewed["projections"]}
+        self.assertEqual(projections[DAY]["after"]["actual_minutes"], 465)
+        self.assertTrue(projections[DAY + timedelta(days=1)]["before"]["incomplete"])
+        self.assertTrue(projections[DAY + timedelta(days=1)]["after"]["incomplete"])
+        replacement = correct(self.conn, self.shift, str(self.actor), body)
+        self.assertEqual(replacement["corrected_from"], clock_in)
+        row, = board(self.conn, 1, DAY)["rows"]
+        self.assertEqual(row.actual_minutes, 465)
+        self.assertEqual(self.correction_audits(), 1)
+        self.assertIn(stray, {r[0] for r in self.attendance_state()[0]})
+
     # spec: F73.ac19
     def test_known_zero_actual_is_distinct_from_unavailable_or_missing(self):
         self.as_role("app_rw")
@@ -661,6 +787,47 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
                 self.assertIsNone(manager.sessions[0]["decided_by"])
                 self.assertNotIn("decided_by", employee.sessions[0])
                 self.assertNotIn("approval_id", employee.sessions[0])
+
+    # spec: F73.ac51 — An unclosed-break unscheduled session reports null recorded minutes on the board
+    # spec: F73.ac52 — The same session is null and incomplete on the timesheet; the day row keeps 480
+    # spec: F73.ac53 — A closed-break control keeps its recorded minutes and review label
+    def test_unclosed_break_session_reports_null_recorded_minutes_in_both_views(self):
+        # BUG-107: 08:00 clock-in, 10:00 break-start, 16:00 clock-out, no break-end.
+        local = "2027-04-05T{}:00-04:00"
+        cases = (
+            # Each case lists its punches, approval status, expected session minutes and label.
+            ((("clock_in", "08:00"), ("break_start", "10:00"), ("clock_out", "16:00")),
+             "pending", None, "Pending review"),
+            ((("clock_in", "08:00"), ("break_start", "10:00"), ("break_end", "10:30"), ("clock_out", "16:00")),
+             "approved", 450, "Approved"),
+        )
+        for punches, status, recorded, label in cases:
+            with self.subTest(recorded=recorded), self.conn.transaction(force_rollback=True):
+                self.conn.execute("RESET ROLE")
+                ids = [self.conn.execute("""
+                    INSERT INTO time_entries (tenant_id, employee_id, kind, punched_at, source)
+                    VALUES (%s, 11, %s, %s, 'device') RETURNING id
+                """, (self.tenant, kind, datetime.fromisoformat(local.format(at)))).fetchone()[0]
+                    for kind, at in punches]
+                self.conn.execute("""
+                    INSERT INTO unscheduled_punch_approvals (tenant_id, employee_id, time_entry_id, manager_id, status,
+                        decided_at)
+                    VALUES (%s, 11, %s, %s, %s, CASE WHEN %s = 'pending' THEN NULL ELSE now() END)
+                """, (self.tenant, ids[0], self.actor, status, status))
+                self.as_role("app_ro")
+                manager, = [r for r in board(self.conn, None, DAY)["rows"] if r.location_id is None]
+                self.as_role("app_employee", 11)
+                employee, = [r for r in timesheet(self.conn, 11, DAY)["rows"] if r.location_id is None]
+                for view, row in (("board", manager), ("timesheet", employee)):
+                    session, = row.sessions
+                    self.assertEqual(session["clock_in_id"], ids[0], view)
+                    self.assertEqual(session["recorded_minutes"], recorded, view)
+                    self.assertEqual(session["incomplete"], recorded is None, view)
+                    self.assertEqual(row.incomplete, recorded is None, view)
+                    self.assertEqual((session["approval_status"], session["review_label"]), (status, label), view)
+                    self.assertTrue(row.unscheduled, view)
+                    # The aggregate day row keeps its existing total for both fixtures.
+                    self.assertEqual(row.actual_minutes, 480 if recorded is None else 450, view)
 
     # spec: F73.ac31
     # spec: F73.ac32

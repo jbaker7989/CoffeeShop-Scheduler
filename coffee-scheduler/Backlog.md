@@ -3693,7 +3693,7 @@ closing regression evidence.
 
 ### BUG-102 — Auto-logout closes a corrected session using the original clock-in
 
-- **Feature:** F73 · **Priority:** P0 · **Status:** Open · **Found:** Independent CS-111 baseline validation on `bc1f2fd`
+- **Feature:** F73 · **Priority:** P0 · **Status:** ✅ Done (2026-12-27) — validated resolved by the merged CS-111 auto-logout work; `_OPEN_STINTS` excludes a clock-in with a `corrected_from` replacement and caps from the effective 22:15 → 06:15. No production change needed; added failing-first regression guards (F73.ac43–ac47) in `test/test_cs075_time_entries.py` that fail if the `corrected_from` exclusion is removed. Verified on a disposable seeded PostgreSQL (all 8 offline gates, full suite green). · **Developer:** Claude worker (reproduce+guard) + Claude (verify) · **Found:** Independent CS-111 baseline validation on `bc1f2fd`
 - **Observed:** In a disposable PostgreSQL fixture, correcting an open 22:00 clock-in to 22:15 still produced a 06:00 system clock-out when the sweep ran at 06:01. A second sweep at 06:16 skipped the session. The employee lost 15 recorded minutes.
 - **Acceptance criteria:** The first sweep leaves the session open. The second inserts one 06:15 system clock-out and one alert linked to the effective clock-in. The recorded session reaches eight hours before any applicable break deduction. Repeating the sweep leaves both counts unchanged. Cover corrections and sweep concurrency under the CS-111 approval protocol.
 - **Release dependency:** Validate with CS-111 before closing the correction story.
@@ -3706,7 +3706,7 @@ closing regression evidence.
 
 ### BUG-104 — A punch correction can move an unpaired break outside its session
 
-- **Feature:** F73 · **Priority:** P0 · **Status:** Open · **Found:** Codex validation of CS-111 at `504566b`
+- **Feature:** F73 · **Priority:** P0 · **Status:** ✅ Done (2026-12-27) — validated resolved by the merged CS-111 correction-validation work; moving the break-end to 21:45 orphans it into a `missing_clock_in` session so preview returns `422 invalid_punch_order` and approval rejects with totals/audit unchanged, while an unrelated incomplete session still permits a valid edit. No production change needed; added failing-first regression guards (F73.ac48–ac50) that fail if the issue-set check is swapped for an incomplete-count. Verified on a disposable seeded PostgreSQL (all 8 offline gates, full suite green). · **Developer:** Claude worker (reproduce+guard) + Claude (verify) · **Found:** Codex validation of CS-111 at `504566b`
 - **Observed:** With a 22:00 clock-in, an unpaired 23:00 break-end and a 06:00 clock-out, preview and approval accepted moving the break-end to 21:45. Comparing the number of incomplete sessions missed the newly orphaned punch.
 - **Acceptance criteria:** Preview identifies the invalid order. Approval rejects it and leaves the effective punch, corrections, audit rows and recorded time unchanged. An existing unrelated incomplete session still permits an otherwise valid edit.
 
@@ -3724,7 +3724,7 @@ closing regression evidence.
 
 ### BUG-107 — An incomplete break shows a full duration for an unscheduled session
 
-- **Feature:** F73, CS-112 · **Priority:** P0 · **Status:** Open · **Found:** Independent PostgreSQL validation of `9603b5f`
+- **Feature:** F73, CS-112 · **Priority:** P0 · **Status:** ✅ Done (2026-12-27) — validated resolved by the merged CS-112 work; `_sessions` marks a session with an unclosed break incomplete and `_session_review` returns `recorded_minutes = None` for incomplete sessions in both the manager board and the employee timesheet, while the day aggregate still sums 480. No production change needed; added a failing-first regression guard (F73.ac51–ac53, both views + closed-break control) that fails if the `not session.incomplete` guard is removed. Verified on a disposable seeded PostgreSQL (all 8 offline gates, full suite green). · **Developer:** Claude worker (reproduce+guard) + Claude (verify) · **Found:** Independent PostgreSQL validation of `9603b5f`
 - **Observed:** For an 08:00 clock-in, a 10:00 break-start and a 16:00 clock-out with no break-end, the manager board and employee timesheet both flag the session as incomplete yet report 480 minutes for that session.
 - **Acceptance criteria:** Both views return `null` for the incomplete session’s `recorded_minutes` and show its incomplete state. The existing aggregate row still returns 480 minutes for this fixture. Complete sessions keep their calculated durations and review labels.
 
