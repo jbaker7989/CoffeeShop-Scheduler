@@ -573,6 +573,73 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
             preview_correction(self.conn, self.shift, str(self.actor), body)
         self.assertEqual(invalid.exception.detail["code"], "invalid_punch_order")
 
+    def edges(self, *edges):
+        self.as_role("app_rw")
+        return [self.conn.execute("""
+            INSERT INTO time_entries (tenant_id, employee_id, shift_id, kind, punched_at, source)
+            VALUES (%s, 11, %s, %s, %s, 'device') RETURNING id
+        """, (self.tenant, self.shift, kind, at)).fetchone()[0] for kind, at in edges]
+
+    def attendance_state(self):
+        rows = self.conn.execute("""
+            SELECT id, kind, punched_at, corrected_from FROM time_entries
+            WHERE tenant_id = %s ORDER BY punched_at, id
+        """, (self.tenant,)).fetchall()
+        return rows, board(self.conn, 1, DAY)["rows"], self.correction_audits()
+
+    def orphaned_break_end(self):
+        # BUG-104: 22:00 clock-in, unpaired 23:00 break-end, 06:00 clock-out.
+        _, break_end, _ = self.edges(("clock_in", START), ("break_end", START + timedelta(hours=1)),
+                                     ("clock_out", END))
+        return CorrectionRequest(employee_id=11, punch_id=break_end, punched_at=START - timedelta(minutes=15),
+                                 note="Move break before clock-in")
+
+    # spec: F73.ac43
+    def test_preview_flags_break_end_moved_before_clock_in(self):
+        from api.attendance import preview_correction
+        body = self.orphaned_break_end()
+        before = self.attendance_state()
+        self.assertTrue(before[1][0].incomplete)
+        with self.assertRaises(AttendanceError) as invalid:
+            preview_correction(self.conn, self.shift, str(self.actor), body)
+        self.assertEqual(invalid.exception.status, 422)
+        self.assertEqual(invalid.exception.detail["code"], "invalid_punch_order")
+        self.assertEqual(self.attendance_state(), before)
+
+    # spec: F73.ac44
+    def test_approval_rejects_orphaning_break_end_and_keeps_attendance(self):
+        from api.attendance import _review
+        body = self.orphaned_break_end()
+        # The pre-fix incomplete-session count is equal (one before, one after). Bind
+        # a genuine revision so only sequence validation can stop the approval.
+        revision = _review(self.conn, self.shift, body)[0]["review_revision"]
+        before = self.attendance_state()
+        with self.assertRaises(AttendanceError) as invalid:
+            correct(self.conn, self.shift, str(self.actor), body.model_copy(update={"review_revision": revision}))
+        self.assertEqual(invalid.exception.status, 422)
+        self.assertEqual(invalid.exception.detail["code"], "invalid_punch_order")
+        after = self.attendance_state()
+        self.assertEqual(after, before)
+        self.assertEqual(len(after[0]), 3)
+        self.assertTrue(all(row[3] is None for row in after[0]))
+        self.assertEqual(after[2], 0)
+
+    # spec: F73.ac45
+    def test_unrelated_incomplete_session_permits_valid_edit(self):
+        clock_in, _, stray = self.edges(("clock_in", START), ("clock_out", END),
+                                        ("break_end", END + timedelta(hours=1)))
+        reviewed, body = self.review(clock_in, START + timedelta(minutes=15))
+        projections = {p["day"]: p for p in reviewed["projections"]}
+        self.assertEqual(projections[DAY]["after"]["actual_minutes"], 465)
+        self.assertTrue(projections[DAY + timedelta(days=1)]["before"]["incomplete"])
+        self.assertTrue(projections[DAY + timedelta(days=1)]["after"]["incomplete"])
+        replacement = correct(self.conn, self.shift, str(self.actor), body)
+        self.assertEqual(replacement["corrected_from"], clock_in)
+        row, = board(self.conn, 1, DAY)["rows"]
+        self.assertEqual(row.actual_minutes, 465)
+        self.assertEqual(self.correction_audits(), 1)
+        self.assertIn(stray, {r[0] for r in self.attendance_state()[0]})
+
     # spec: F73.ac19
     def test_known_zero_actual_is_distinct_from_unavailable_or_missing(self):
         self.as_role("app_rw")

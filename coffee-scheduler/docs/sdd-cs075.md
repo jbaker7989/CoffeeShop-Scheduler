@@ -215,3 +215,29 @@ Cross-references: BUG-111, BUG-118, BUG-119, CS-111 (attendance lock), CS-112 (a
 0061, `api/attendance.py` `punch()`, `api/db.py` `fetch_tenant_managers()`, tests
 `test/test_bug111_reviewer_routing.py` and `test/test_bug111_reviewer_db.py`.
 Expected outcome: every new unscheduled clock-in has exactly one eligible reviewer and approval, or no rows.
+
+## BUG-104: a correction cannot orphan an unpaired break
+
+Description: with a 22:00 clock-in, an unpaired 23:00 break-end and a 06:00 clock-out, moving the
+break-end to 21:45 places it before the clock-in, where it becomes its own session without a clock-in.
+A comparison of incomplete-session counts saw one incomplete session before and after and accepted it.
+
+- **F73.ac43** Preview of a correction that moves an unpaired break-end before its session's clock-in returns `422 invalid_punch_order` and writes no punch or audit row.
+- **F73.ac44** Approval of that correction, even with a matching review revision, returns `422 invalid_punch_order` and leaves effective punches, corrections, audit rows and recorded time unchanged.
+- **F73.ac45** An unrelated pre-existing incomplete session in the same stream still permits an otherwise valid correction, which appends one replacement and one audit row.
+
+Design: `_sequence_valid` compares the identities of sequence issues (punch ID plus issue kind:
+missing clock-in or clock-out, nested break, missing break start or end) before and after the
+correction, rather than counting incomplete sessions. A proposal is rejected when it adds any issue
+that the original stream did not have. The moved break-end changes from `missing_break_start` to
+`missing_clock_in`, a new issue, so preview and approval both reject it. A stray punch elsewhere keeps
+the same issue identity, so it does not block an unrelated edit.
+
+Validation notes: the regression passed on `origin/main` (e1c4e62) without a production change; the
+CS-111 issue-set check already covered this defect. Temporarily replacing that check with an
+incomplete-session count reproduced the defect: F73.ac43 and F73.ac44 failed and F73.ac45 passed. The tests
+stay as a permanent guard.
+
+Cross-references: BUG-104, CS-111, F73.ac18, `api/attendance.py` `_sequence_valid`, tests in
+`test/test_cs075_time_entries.py`.
+Expected outcome: no approved correction leaves a punch outside the session it belonged to.
