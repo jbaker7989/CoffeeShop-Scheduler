@@ -594,7 +594,7 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
         return CorrectionRequest(employee_id=11, punch_id=break_end, punched_at=START - timedelta(minutes=15),
                                  note="Move break before clock-in")
 
-    # spec: F73.ac43
+    # spec: F73.ac48
     def test_preview_flags_break_end_moved_before_clock_in(self):
         from api.attendance import preview_correction
         body = self.orphaned_break_end()
@@ -606,7 +606,7 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
         self.assertEqual(invalid.exception.detail["code"], "invalid_punch_order")
         self.assertEqual(self.attendance_state(), before)
 
-    # spec: F73.ac44
+    # spec: F73.ac49
     def test_approval_rejects_orphaning_break_end_and_keeps_attendance(self):
         from api.attendance import _review
         body = self.orphaned_break_end()
@@ -624,7 +624,7 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
         self.assertTrue(all(row[3] is None for row in after[0]))
         self.assertEqual(after[2], 0)
 
-    # spec: F73.ac45
+    # spec: F73.ac50
     def test_unrelated_incomplete_session_permits_valid_edit(self):
         clock_in, _, stray = self.edges(("clock_in", START), ("clock_out", END),
                                         ("break_end", END + timedelta(hours=1)))
@@ -788,9 +788,9 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
                 self.assertNotIn("decided_by", employee.sessions[0])
                 self.assertNotIn("approval_id", employee.sessions[0])
 
-    # spec: F73.ac43 — An unclosed-break unscheduled session reports null recorded minutes on the board
-    # spec: F73.ac44 — The same session is null and incomplete on the timesheet; the day row keeps 480
-    # spec: F73.ac45 — A closed-break control keeps its recorded minutes and review label
+    # spec: F73.ac51 — An unclosed-break unscheduled session reports null recorded minutes on the board
+    # spec: F73.ac52 — The same session is null and incomplete on the timesheet; the day row keeps 480
+    # spec: F73.ac53 — A closed-break control keeps its recorded minutes and review label
     def test_unclosed_break_session_reports_null_recorded_minutes_in_both_views(self):
         # BUG-107: 08:00 clock-in, 10:00 break-start, 16:00 clock-out, no break-end.
         local = "2027-04-05T{}:00-04:00"

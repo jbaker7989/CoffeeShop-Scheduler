@@ -12,9 +12,9 @@ session boundaries remain authoritative; daily rows retain their current totals 
 - **F73.ac33** Concurrent decisions and lost-response retries produce one pending transition and one atomic audit entry, preserving the first actor and timestamp; opposite retries return a scoped conflict with the stored decision.
 - **F73.ac34** Tenant-scoped manager authority and employee self-scope prevent foreign metadata access or forged decisions, including direct employee inserts with decision fields.
 - **F73.ac35** Migration 0062 preserves pending and historic states across downgrade and re-upgrade, retains decision evidence in append-only audit, and permits new audited decisions with existing attendance payloads intact.
-- **F73.ac43** An unscheduled session with an unclosed break (08:00 clock-in, 10:00 break-start, 16:00 clock-out, no break-end) reports null recorded minutes and an incomplete state on the manager attendance board (BUG-107).
-- **F73.ac44** The same unclosed-break session reports null recorded minutes and an incomplete state on the self-scoped employee timesheet, while its daily row keeps the existing 480-minute aggregate (BUG-107).
-- **F73.ac45** A complete unscheduled session with a closed break keeps its calculated recorded minutes and review label in both views (BUG-107 control).
+- **F73.ac51** An unscheduled session with an unclosed break (08:00 clock-in, 10:00 break-start, 16:00 clock-out, no break-end) reports null recorded minutes and an incomplete state on the manager attendance board (BUG-107).
+- **F73.ac52** The same unclosed-break session reports null recorded minutes and an incomplete state on the self-scoped employee timesheet, while its daily row keeps the existing 480-minute aggregate (BUG-107).
+- **F73.ac53** A complete unscheduled session with a closed break keeps its calculated recorded minutes and review label in both views (BUG-107 control).
 - **F47.ac1** Migration 0062 round-trips the documented nullable tenant-scoped decision-actor foreign key without erasing historic review or audit rows.
 
 Presentation: attendance totals are labeled Recorded time. Each unscheduled session carries
@@ -225,9 +225,9 @@ Description: with a 22:00 clock-in, an unpaired 23:00 break-end and a 06:00 cloc
 break-end to 21:45 places it before the clock-in, where it becomes its own session without a clock-in.
 A comparison of incomplete-session counts saw one incomplete session before and after and accepted it.
 
-- **F73.ac43** Preview of a correction that moves an unpaired break-end before its session's clock-in returns `422 invalid_punch_order` and writes no punch or audit row.
-- **F73.ac44** Approval of that correction, even with a matching review revision, returns `422 invalid_punch_order` and leaves effective punches, corrections, audit rows and recorded time unchanged.
-- **F73.ac45** An unrelated pre-existing incomplete session in the same stream still permits an otherwise valid correction, which appends one replacement and one audit row.
+- **F73.ac48** Preview of a correction that moves an unpaired break-end before its session's clock-in returns `422 invalid_punch_order` and writes no punch or audit row.
+- **F73.ac49** Approval of that correction, even with a matching review revision, returns `422 invalid_punch_order` and leaves effective punches, corrections, audit rows and recorded time unchanged.
+- **F73.ac50** An unrelated pre-existing incomplete session in the same stream still permits an otherwise valid correction, which appends one replacement and one audit row.
 
 Design: `_sequence_valid` compares the identities of sequence issues (punch ID plus issue kind:
 missing clock-in or clock-out, nested break, missing break start or end) before and after the
@@ -238,7 +238,7 @@ the same issue identity, so it does not block an unrelated edit.
 
 Validation notes: the regression passed on `origin/main` (e1c4e62) without a production change; the
 CS-111 issue-set check already covered this defect. Temporarily replacing that check with an
-incomplete-session count reproduced the defect: F73.ac43 and F73.ac44 failed and F73.ac45 passed. The tests
+incomplete-session count reproduced the defect: F73.ac48 and F73.ac49 failed and F73.ac50 passed. The tests
 stay as a permanent guard.
 
 Cross-references: BUG-104, CS-111, F73.ac18, `api/attendance.py` `_sequence_valid`, tests in
