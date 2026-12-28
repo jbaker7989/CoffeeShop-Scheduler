@@ -12,6 +12,9 @@ session boundaries remain authoritative; daily rows retain their current totals 
 - **F73.ac33** Concurrent decisions and lost-response retries produce one pending transition and one atomic audit entry, preserving the first actor and timestamp; opposite retries return a scoped conflict with the stored decision.
 - **F73.ac34** Tenant-scoped manager authority and employee self-scope prevent foreign metadata access or forged decisions, including direct employee inserts with decision fields.
 - **F73.ac35** Migration 0062 preserves pending and historic states across downgrade and re-upgrade, retains decision evidence in append-only audit, and permits new audited decisions with existing attendance payloads intact.
+- **F73.ac43** An unscheduled session with an unclosed break (08:00 clock-in, 10:00 break-start, 16:00 clock-out, no break-end) reports null recorded minutes and an incomplete state on the manager attendance board (BUG-107).
+- **F73.ac44** The same unclosed-break session reports null recorded minutes and an incomplete state on the self-scoped employee timesheet, while its daily row keeps the existing 480-minute aggregate (BUG-107).
+- **F73.ac45** A complete unscheduled session with a closed break keeps its calculated recorded minutes and review label in both views (BUG-107 control).
 - **F47.ac1** Migration 0062 round-trips the documented nullable tenant-scoped decision-actor foreign key without erasing historic review or audit rows.
 
 Presentation: attendance totals are labeled Recorded time. Each unscheduled session carries

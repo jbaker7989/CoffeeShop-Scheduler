@@ -788,6 +788,47 @@ class TimeEntriesDatabaseTests(unittest.TestCase):
                 self.assertNotIn("decided_by", employee.sessions[0])
                 self.assertNotIn("approval_id", employee.sessions[0])
 
+    # spec: F73.ac43 — An unclosed-break unscheduled session reports null recorded minutes on the board
+    # spec: F73.ac44 — The same session is null and incomplete on the timesheet; the day row keeps 480
+    # spec: F73.ac45 — A closed-break control keeps its recorded minutes and review label
+    def test_unclosed_break_session_reports_null_recorded_minutes_in_both_views(self):
+        # BUG-107: 08:00 clock-in, 10:00 break-start, 16:00 clock-out, no break-end.
+        local = "2027-04-05T{}:00-04:00"
+        cases = (
+            # Each case lists its punches, approval status, expected session minutes and label.
+            ((("clock_in", "08:00"), ("break_start", "10:00"), ("clock_out", "16:00")),
+             "pending", None, "Pending review"),
+            ((("clock_in", "08:00"), ("break_start", "10:00"), ("break_end", "10:30"), ("clock_out", "16:00")),
+             "approved", 450, "Approved"),
+        )
+        for punches, status, recorded, label in cases:
+            with self.subTest(recorded=recorded), self.conn.transaction(force_rollback=True):
+                self.conn.execute("RESET ROLE")
+                ids = [self.conn.execute("""
+                    INSERT INTO time_entries (tenant_id, employee_id, kind, punched_at, source)
+                    VALUES (%s, 11, %s, %s, 'device') RETURNING id
+                """, (self.tenant, kind, datetime.fromisoformat(local.format(at)))).fetchone()[0]
+                    for kind, at in punches]
+                self.conn.execute("""
+                    INSERT INTO unscheduled_punch_approvals (tenant_id, employee_id, time_entry_id, manager_id, status,
+                        decided_at)
+                    VALUES (%s, 11, %s, %s, %s, CASE WHEN %s = 'pending' THEN NULL ELSE now() END)
+                """, (self.tenant, ids[0], self.actor, status, status))
+                self.as_role("app_ro")
+                manager, = [r for r in board(self.conn, None, DAY)["rows"] if r.location_id is None]
+                self.as_role("app_employee", 11)
+                employee, = [r for r in timesheet(self.conn, 11, DAY)["rows"] if r.location_id is None]
+                for view, row in (("board", manager), ("timesheet", employee)):
+                    session, = row.sessions
+                    self.assertEqual(session["clock_in_id"], ids[0], view)
+                    self.assertEqual(session["recorded_minutes"], recorded, view)
+                    self.assertEqual(session["incomplete"], recorded is None, view)
+                    self.assertEqual(row.incomplete, recorded is None, view)
+                    self.assertEqual((session["approval_status"], session["review_label"]), (status, label), view)
+                    self.assertTrue(row.unscheduled, view)
+                    # The aggregate day row keeps its existing total for both fixtures.
+                    self.assertEqual(row.actual_minutes, 480 if recorded is None else 450, view)
+
     # spec: F73.ac31
     # spec: F73.ac32
     def test_multiple_sessions_and_late_unrelated_clockout_do_not_share_review(self):
